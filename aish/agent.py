@@ -77,6 +77,7 @@ from . import (
     skill_update,
     skillaudit,
     skills,
+    subagent,
     token_ratio,
     tool_menu,
     tool_plugins,
@@ -269,6 +270,13 @@ When the user asks for something later or at a time ("check after 10pm"), you \
 MUST CALL schedule_task at once with a complete handoff prompt. Its approval \
 card IS the user's confirmation: never describe the call in text or ask first, \
 never use a reminder app.
+
+SECOND OPINION
+When the user asks for a review, an independent check or a second look at a \
+proposal, design, code change or the project, you MUST CALL agent at once — \
+agent(subagent_type="reviewer", description="Review parser change", \
+prompt=<what to assess, the material or where it is, what to return>) — then \
+answer from its report, never your own re-read alone.
 
 ABOUT AISH
 Questions about aish itself (UI, commands, limits): \
@@ -1459,6 +1467,30 @@ USE_SKILL_NO_APPROVER = (
 USE_SKILL_MAX_INPUTS = 10
 USE_SKILL_BRIEF_CHARS = 4000
 
+# The agent tool's refusals (docs/subagents.md). Each states what was observed and
+# offers no card: a subagent either runs inside its sandbox with nothing of the
+# chat but its prompt, or it does not run at all. Returned as `blocked` gate
+# outcomes, never as a denial, so none of them arms the stop gate.
+SUBAGENT_UNATTENDED = (
+    "NOT RUN: a subagent runs only in a chat a person started (this chat's origin is "
+    "{origin!r}). Nothing ran."
+)
+SUBAGENT_RULE_BOUND = (
+    "NOT RUN: a rule of the owner's is in force for this task ({rules}), and a "
+    "subagent would run outside it. Do the work yourself under the rule. "
+    "Nothing ran."
+)
+SUBAGENT_BUSY = "NOT RUN: a subagent is already running; one runs at a time. Nothing ran."
+SUBAGENT_NO_SEAM = (
+    "NOT RUN: this chat's model ({provider}) has no stateless chat seam for a "
+    "subagent to call. Nothing ran."
+)
+SUBAGENT_NO_SANDBOX = (
+    "NOT RUN: a subagent runs only inside aish's sandbox, and the sandbox "
+    "is not available here: {observed}. There is no way to run it without the "
+    "sandbox. Nothing ran."
+)
+
 AUTOMATION_COMMAND_REFUSED = (
     "NOT EXECUTED: this command names aish's automations folder ({where}) — the "
     "files that start unattended runs. A command touching it is refused whether "
@@ -2411,6 +2443,11 @@ UNRECORDED_PICTURE = provenance.ArtefactSource(
 # the runner held the pen in its scratch, so no record there is evidence.
 SKILL_RUN_ARTEFACT = provenance.ArtefactSource(
     tool="use_skill", outside=True, source="", what=skill_runner.ARTEFACT_WHAT,
+)
+# Every file under the subagent-runs store (docs/subagents.md): a subagent held the
+# pen in its scratch.
+SUBAGENT_RUN_ARTEFACT = provenance.ArtefactSource(
+    tool="agent", outside=True, source="", what=subagent.ARTEFACT_WHAT,
 )
 # Every file in find_skill's catalogue cache (#467 4a): what publishers wrote.
 SKILL_CATALOG_ARTEFACT = provenance.ArtefactSource(
@@ -3811,6 +3848,25 @@ def prune_chat_skill_runs(state_dir: os.PathLike | str) -> list[Path]:
     return _prune_orphans(state_dir, Path(state_dir) / "skill-runs")
 
 
+def chat_subagent_runs_dir(state_dir: os.PathLike | str, session_path: os.PathLike | str) -> Path:
+    """Where one CHAT's subagents' runs live (docs/subagents.md):
+    `chat_skill_runs_dir`'s shape and reason, in a store of its own."""
+    return Path(state_dir) / "subagent-runs" / Path(session_path).stem
+
+
+def remove_chat_subagent_runs(
+    state_dir: os.PathLike | str, session_path: os.PathLike | str
+) -> None:
+    """Destroy one chat's subagent runs with the chat, as its scratch is."""
+    _remove_scratch(chat_subagent_runs_dir(state_dir, session_path))
+
+
+def prune_chat_subagent_runs(state_dir: os.PathLike | str) -> list[Path]:
+    """`prune_chat_skill_runs` for the subagent-runs store. Same calling rule:
+    before any session is open."""
+    return _prune_orphans(state_dir, Path(state_dir) / "subagent-runs")
+
+
 def _prune_orphans(state_dir: os.PathLike | str, root: Path) -> list[Path]:
     """Delete each directory under `root` whose `<state_dir>/<name>.jsonl`
     session log is gone, and return what went."""
@@ -4802,6 +4858,24 @@ class Agent:
             if has_chat
             else weakref.finalize(self, shutil.rmtree, self.skill_runs_dir, ignore_errors=True)
         )
+        # Subagents' runs (docs/subagents.md): the skill-runs shape, for
+        # its reasons. Each run's scratch is the subagent's only writable tree,
+        # and the subagent held the pen there, so everything in this store is
+        # outside content and recordless. A run goes one level down, in its
+        # chat's folder (`_subagent_run_home`), and dies with the chat.
+        self.subagent_runs_dir = (
+            Path(state_dir) / "subagent-runs"
+            if state_dir is not None and current_session is not None
+            else Path(tempfile.mkdtemp(prefix="aish-subagent-runs-")).resolve()
+        )
+        self._subagent_runs_finalizer = (
+            None
+            if has_chat
+            else weakref.finalize(self, shutil.rmtree, self.subagent_runs_dir, ignore_errors=True)
+        )
+        # One subagent at a time (docs/subagents.md): `agent` is not in
+        # the parallel read set, and this refuses a second while one runs.
+        self._subagent_lock = threading.Lock()
         # Probed recordings, keyed by the source the model named -> (what it
         # is, when we asked). Per-session and in memory only: the expensive
         # half is resolving a SIGNED stream URL that expires, so there is
@@ -4829,7 +4903,8 @@ class Agent:
         conversation still refers to. The state-dir cache is untouched for the
         same reason — a result cut in one session is paged in the next."""
         for finalizer in (
-            self._scratch_finalizer, self._cache_finalizer, self._skill_runs_finalizer
+            self._scratch_finalizer, self._cache_finalizer, self._skill_runs_finalizer,
+            self._subagent_runs_finalizer,
         ):
             if finalizer is not None:
                 finalizer()
@@ -4915,6 +4990,7 @@ class Agent:
         a later save *Read somewhere*, never the other way."""
         banners = (
             web.UNTRUSTED_NOTE, skills.THIRD_PARTY_NOTE, entities.READ_SOMEWHERE_NOTE,
+            subagent.REPORT_BANNER,
         )
         for message in messages:
             content = message.get("content")
@@ -8735,6 +8811,9 @@ class Agent:
             # …and use_skill names the files its runner wrote (#467 slice 2b).
             # Asked for by the model's own call; outside content, recordless.
             self.skill_runs_dir,
+            # …and a subagent's scratch (docs/subagents.md): anything it
+            # wrote there is read back as outside content, never laundered.
+            self.subagent_runs_dir,
         ]
 
     def _execute_tool_calls(self, tool_calls: list[dict], model_call: int = 0) -> list[str]:
@@ -8922,8 +9001,9 @@ class Agent:
                 # offered-link set may never move, since it exists solely to
                 # excuse. A local read recorded nothing before this and records
                 # nothing now.
+                # A subagent's report is no source either: it offers nothing.
                 self._note_offered_links(
-                    args, result, offers=False if name == "read_file" else None
+                    args, result, offers=False if name in ("read_file", "agent") else None
                 )
             else:
                 # Paging text aish already fetched is not a second, cleaner
@@ -9129,6 +9209,11 @@ class Agent:
             # A runner followed a stranger's skill (#467 slice 2b): its report
             # and every name and byte it made are third-party-derived.
             return True
+        if name == "agent":
+            # A subagent read the workspace — a file there may be a stranger's —
+            # and wrote its report from it; the report is outside content, and
+            # so is every byte it left in its scratch (docs/subagents.md).
+            return True
         if name == "find_skill":
             # Every row is a publisher's name and description, and a failed
             # source's row is git's stderr, which carries what the remote sent
@@ -9228,6 +9313,8 @@ class Agent:
             return str(a.get("name") or "skill")
         if name in ("use_skill", "update_skill"):
             return str(a.get("name") or "skill")
+        if name == "agent":
+            return str(a.get("description") or a.get("subagent_type") or "")
         if name == "find_skill":
             return str(a.get("query") or "")
         if "command" in a:
@@ -13922,6 +14009,7 @@ class Agent:
             browser.downloads_dir(),
             self.tool_downloads_dir,
             self.skill_runs_dir,
+            self.subagent_runs_dir,
             # find_skill's cached catalogues (#467 4a): publishers' names and
             # descriptions. No result names a file here, so it is NOT in the
             # workspace boundary — but a carded read_file must still answer
@@ -13948,6 +14036,8 @@ class Agent:
         own scratch, so it could write a record there as easily as a file."""
         return [
             browser.downloads_dir(), self.tool_downloads_dir, self.skill_runs_dir,
+            # A subagent writes its own scratch, as a skill runner does.
+            self.subagent_runs_dir,
             # Nothing writes a record there; one found there is not evidence.
             skill_catalog.catalog_dir(),
         ]
@@ -13971,6 +14061,8 @@ class Agent:
             if files.contains(store, path, self.cwd):
                 if store == self.skill_runs_dir:
                     return SKILL_RUN_ARTEFACT
+                if store == self.subagent_runs_dir:
+                    return SUBAGENT_RUN_ARTEFACT
                 if store == skill_catalog.catalog_dir():
                     return SKILL_CATALOG_ARTEFACT
                 if store in self._recordless_stores():
@@ -16017,6 +16109,12 @@ class Agent:
             # here, carded, and every command it runs is in the kernel's sandbox.
             return self._use_skill(args)
 
+        if name == "agent":
+            # The third (docs/subagents.md): no card, because nothing it can
+            # run leaves the kernel's subagent sandbox, and nothing leaves the
+            # machine but its report, which comes back here as outside content.
+            return self._subagent(args)
+
         if name == "show_video":
             return self._show_video(
                 str(args.get("url", "")), str(args.get("caption", "") or "")
@@ -17478,6 +17576,109 @@ class Agent:
             )
             self.cardless_this_task += 1
         return outcome.envelope()
+
+    def _subagent_run_home(self) -> Path:
+        """This chat's folder of subagent runs, asked per run for
+        `_skill_run_home`'s reason (the terminal keeps one Agent across /new)."""
+        if self.state_dir is not None and self.current_session is not None:
+            return chat_subagent_runs_dir(self.state_dir, self.current_session())
+        return self.subagent_runs_dir
+
+    def _subagent(self, args: dict) -> str | tools.ToolOutcome:
+        """The `agent` tool: start an isolated subagent (`subagent`,
+        docs/subagents.md). Refused, with no card, unless a person started this
+        chat, no rule of his binds this task, no other subagent is running, the
+        backend has a stateless seam and the subagent sandbox prepares. Then
+        run with nothing of this conversation but its prompt; the result is
+        outside content."""
+        type_name = (
+            str(args.get("subagent_type", "") or "").strip() or subagent.REVIEWER.name
+        )
+        prompt = str(args.get("prompt", "") or "").strip()
+        description = " ".join(str(args.get("description", "") or "").split())
+        if self.origin != "user":
+            self._emit_record(kind="subagent_run", subagent_type=type_name, ended="blocked",
+                              why=f"origin {self.origin}")
+            return _gate_outcome(SUBAGENT_UNATTENDED.format(origin=self.origin),
+                                 decision="blocked")
+        kind = subagent.KINDS.get(type_name)
+        if kind is None:
+            return (
+                f"ERROR: there is no subagent_type {type_name!r}. Types: "
+                + ", ".join(sorted(subagent.KINDS)) + ". Nothing ran."
+            )
+        if not prompt:
+            return (
+                "ERROR: agent needs a prompt: the complete task — what to assess, the "
+                "material or where it is, and what to return. Nothing ran."
+            )
+        if len(prompt) > subagent.PROMPT_CHARS:
+            return f"ERROR: prompt is over {subagent.PROMPT_CHARS:,} characters. Nothing ran."
+        if len(description) > subagent.DESCRIPTION_CHARS:
+            description = description[: subagent.DESCRIPTION_CHARS - 1] + "…"
+        if self._bindings:
+            names = ", ".join(sorted({b.name for b in self._bindings}))
+            return _gate_outcome(SUBAGENT_RULE_BOUND.format(rules=names), decision="blocked")
+        model_spec = roles.session_model_spec(self.provider, self.model)
+        if not model_spec:
+            return _gate_outcome(SUBAGENT_NO_SEAM.format(provider=self.provider),
+                                 decision="blocked")
+        if not self._subagent_lock.acquire(blocking=False):
+            return _gate_outcome(SUBAGENT_BUSY, decision="blocked")
+        try:
+            return self._run_subagent(kind, prompt, description, model_spec)
+        finally:
+            self._subagent_lock.release()
+
+    def _run_subagent(
+        self, kind: "subagent.Kind", prompt: str, description: str, model_spec: str
+    ) -> str | tools.ToolOutcome:
+        run_dir = self._subagent_run_home() / (
+            time.strftime("%Y%m%d-%H%M%S") + "-" + kind.name + "-" + os.urandom(3).hex()
+        )
+        scratch = run_dir / "scratch"
+        scratch.mkdir(parents=True, exist_ok=True)
+        state = Path(self.state_dir) if self.state_dir else paths.state_home()
+        confinement = self._sandbox().prepare_subagent(
+            self.workspace_roots(), scratch, run_dir / "bin",
+            protected=[state, paths.config_home()],
+            sealed=[entities.knowledge_root()],
+            path_env=os.environ.get("PATH", ""),
+        )
+        if not confinement:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            return _gate_outcome(
+                SUBAGENT_NO_SANDBOX.format(observed=confinement.observed), decision="blocked"
+            )
+        self._note(f"→ agent: a {kind.name} subagent is working in an isolated conversation")
+        self.status.start("agent")
+        try:
+            outcome = subagent.run(subagent.Request(
+                kind=kind, prompt=prompt,
+                cwd=Path(self.cwd), roots=tuple(str(r) for r in self.roots),
+                run_dir=run_dir, confinement=confinement, chat=self.chat,
+                model=model_spec, model_name=self.model, num_ctx=self.num_ctx,
+                should_stop=self._cancel.is_set,
+            ))
+        finally:
+            self.status.stop()
+        self._emit_record(
+            kind="subagent_run", call=getattr(self._call_ids, "current", 0), **outcome.record(),
+            prompt_chars=len(prompt),
+        )
+        self._note(f"→ agent: {outcome.ended_sentence()}")
+        # The step carries the prompt verbatim and aish's own envelope, so the
+        # trace row shows what the subagent was asked and what aish observed —
+        # live and on replay alike (it is a key on the `tool` step).
+        return tools.ToolOutcome(
+            outcome.envelope(),
+            subagent={
+                "type": kind.name,
+                **({"description": secrets.scrub(description)} if description else {}),
+                "prompt": secrets.scrub(prompt),
+                "envelope": secrets.scrub(outcome.observed()),
+            },
+        )
 
     def _standing_skill_grant(
         self, skill: str, recorded: dict[str, str] | None, skill_dir: Path

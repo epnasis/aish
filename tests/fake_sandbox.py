@@ -53,6 +53,25 @@ class FakeSkillConfinement(FakeConfinement):
         return "it could read its inputs (test stand-in)"
 
 
+class FakeSubagentConfinement(FakeConfinement):
+    """A subagent-tier stand-in (docs/subagents.md): runs unconfined, says it is
+    a subagent confinement, and records what it was prepared with."""
+
+    tier = "subagent"
+
+    def __init__(self, owner: PassThroughSandbox, report: sandbox.RefusalReport, prepared: dict):
+        super().__init__(owner, report)
+        self.prepared = prepared
+        self.subagent_paths = sandbox.SubagentPaths(
+            roots=tuple(str(r) for r in prepared["roots"]), scratch=str(prepared["scratch"]),
+            protected=(), git=prepared.get("git", ""),
+        )
+        self.git_unavailable = "" if self.subagent_paths.git else "test stand-in has no git"
+
+    def describe(self) -> str:
+        return "it could read this chat's folders (subagent test stand-in)"
+
+
 class PassThroughSandbox:
     """Available; runs the command unconfined; records what went through it."""
 
@@ -61,6 +80,7 @@ class PassThroughSandbox:
         self.read: list[int | None] = []
         self.prepared: list[dict] = []
         self.skill_prepared: list[dict] = []
+        self.subagent_prepared: list[dict] = []
         self.report = report if report is not None else sandbox.RefusalReport()
 
     def prepare(self, roots, scratch, protected=(), path_env=None, sealed=()):
@@ -75,6 +95,13 @@ class PassThroughSandbox:
                     "interpreter": interpreter, "prefix": prefix}
         self.skill_prepared.append(prepared)
         return FakeSkillConfinement(self, self.report, prepared)
+
+    def prepare_subagent(self, roots, scratch, bin_dir, protected=(), sealed=(), path_env=None,
+                       git=None):
+        prepared = {"roots": list(roots), "scratch": scratch, "bin_dir": bin_dir,
+                    "protected": list(protected), "sealed": list(sealed), "git": git or ""}
+        self.subagent_prepared.append(prepared)
+        return FakeSubagentConfinement(self, self.report, prepared)
 
 
 class RefusingSandbox(PassThroughSandbox):
@@ -98,5 +125,10 @@ class UnavailableSandbox:
 
     def prepare_skill(self, scratch, skill, inputs=(), env="", interpreter="", prefix="",
                       path_env=None):
+        self.prepared += 1
+        return sandbox.Unavailable(self.observed)
+
+    def prepare_subagent(self, roots, scratch, bin_dir, protected=(), sealed=(), path_env=None,
+                       git=None):
         self.prepared += 1
         return sandbox.Unavailable(self.observed)

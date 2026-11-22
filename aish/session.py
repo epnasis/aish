@@ -717,6 +717,9 @@ RENDERLESS_STEPS = frozenset(
         # step by turn + call. The step is what renders; showing the runner's
         # own steps nested under it is a later slice.
         "skill_run",
+        # docs/subagents.md: one subagent's run, joined to its `agent`
+        # step by turn + call. The step renders the brief and the envelope.
+        "subagent_run",
         "rule_eval",  # #191
         "binding",  # #191
         "gate",  # #191
@@ -1236,9 +1239,10 @@ def _turn_opens_at(records: list[dict], user_index: int) -> int:
 #    ones that went in. There is nothing to re-derive and nothing to get wrong.
 #
 # What trash does NOT hold, said plainly so the promise does not outrun the
-# code: a chat's throwaway scratch workspace, its third-party skill runs and its
-# evidence blobs are deleted when the chat is (`agent.remove_chat_scratch`,
-# `agent.remove_chat_skill_runs`, `turns.delete_chat`), from the web's delete
+# code: a chat's throwaway scratch workspace, its third-party skill runs, its
+# subagents' runs and its evidence blobs are deleted when the chat is
+# (`agent.remove_chat_scratch`, `agent.remove_chat_skill_runs`,
+# `agent.remove_chat_subagent_runs`, `turns.delete_chat`), from the web's delete
 # and the terminal's /delete alike — except that the terminal keeps the
 # scratch its own live Agent still writes to (see cli.py). A restored chat
 # comes back without them. This holds the conversation and its command audit

@@ -39,6 +39,12 @@ and reopened only for what `use_skill` named (system and world-readable trees
 stay readable, as in Tier R), one interpreter added to the exec list, and no card
 anywhere — its caller refuses to run at all when it is unavailable.
 
+The subagent tier (`docs/subagents.md`; `prepare_subagent`,
+`SubagentConfinement`) is Tier R's profile itself, with a subagent run's own
+scratch as the only writable tree, git added to the exec list when one starts
+inside it, and an environment in which read-only git works without the owner's
+config — and, like Tier S, no card anywhere.
+
 Fail closed: no `sandbox-exec`, a profile that does not apply, or a canary
 that writes where it must not ⇒ `Unavailable`, and the caller cards (attended)
 or refuses (unattended). The state is never inferred from an exit code — 65
@@ -217,6 +223,16 @@ def profile_paths(
         protected=tuple(dict.fromkeys(_real(p) for p in protected)),
         sealed=tuple(dict.fromkeys(_real(p) for p in sealed)),
     )
+
+
+GIT_PROBE_FAILED = "the sandbox canary could not start git inside the profile"
+
+
+def _nonempty(path: str) -> bool:
+    try:
+        return os.path.getsize(path) > 0
+    except OSError:
+        return False
 
 
 def _is_script(path: str) -> bool:
@@ -644,6 +660,97 @@ class SkillConfinement(Confinement):
         )
 
 
+@dataclass(frozen=True)
+class SubagentPaths(ProfilePaths):
+    """A subagent's profile inputs (`docs/subagents.md`): Tier R's, plus the one
+    program a reviewer adds — git, as `bin_dir/git`, a link aish writes
+    outside the subagent's scratch so the name `git` means that binary."""
+
+    bin_dir: str = ""
+    git: str = ""
+
+
+class SubagentConfinement(Confinement):
+    """A subagent's sandbox (tier `subagent`): Tier R's profile with the
+    run's OWN scratch as the only writable tree, git on the exec list when one
+    starts inside it, and ONE nonce for the whole run, so its refusals are read
+    once at the end — `SkillConfinement`'s shape."""
+
+    tier = "subagent"
+
+    def __init__(self, template: str, paths: SubagentPaths, sandbox: SeatbeltSandbox):
+        super().__init__(template, paths, sandbox)
+        self.subagent_paths = paths
+        self._launched = False
+        # Set by `prepare_subagent` when git was looked for and could not be
+        # used: what was observed, said to the subagent and in the envelope.
+        self.git_unavailable = ""
+
+    def launch(self, command: str) -> tuple[list[str], dict[str, str]]:
+        env = subagent_env_vars(self.subagent_paths)
+        os.makedirs(env["TMPDIR"], exist_ok=True)
+        if not self._launched:
+            self.started = time.time()
+            self._launched = True
+        return [SANDBOX_EXEC, "-p", self.profile, SHELL, "-c", command], env
+
+    def describe(self) -> str:
+        git = " and git" if self.subagent_paths.git else ""
+        return (
+            "it could read this chat's folders and its own scratch folder "
+            f"{self.subagent_paths.scratch}, write only to that scratch folder, start "
+            f"only the shell, aish's read-only commands, mkdir/touch/rm{git}, and had "
+            "no network"
+        )
+
+
+# Where a git that loads inside the profile lives. Only Apple's builds link
+# nothing but system libraries; Homebrew's maps libpcre2 and libintl from
+# /opt/homebrew, which `MAPPABLE` refuses (measured 2026-11-22: abort, "file
+# system sandbox blocked mmap()"). `/usr/bin/git` is a shim that locates the
+# developer directory at run time, so the real binaries are named instead.
+GIT_CANDIDATES = (
+    "/Library/Developer/CommandLineTools/usr/bin/git",
+    "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+)
+
+
+def subagent_git() -> str:
+    """The first `GIT_CANDIDATES` entry that is a regular, non-setuid binary,
+    real path; "" when none is."""
+    for candidate in GIT_CANDIDATES:
+        real = _real(candidate)
+        if os.path.isfile(real) and not _is_script(real) and not _is_privileged(real):
+            return real
+    return ""
+
+
+def subagent_env_vars(
+    paths: SubagentPaths, source: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """`clean_env` for a subagent, plus what lets read-only git work in a profile
+    that closes the home tree and every write outside scratch — environment
+    only, nothing widened (measured 2026-11-22, `docs/sandbox.md`, "The subagent tier"):
+    the owner's ~/.gitconfig is unreadable, so git is told it has none
+    (`GIT_CONFIG_GLOBAL=/dev/null`, and no system file); `status` would try to
+    refresh the index under a lock in the project, so optional locks are off;
+    the XDG config (git's global ignore file) points into scratch; and no pager
+    or prompt can be started."""
+    env = clean_env(paths.scratch, source)
+    if paths.bin_dir:
+        env["PATH"] = paths.bin_dir + ":" + env["PATH"]
+    env.update({
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_PAGER": "cat",
+        "PAGER": "cat",
+        "GIT_TERMINAL_PROMPT": "0",
+        "XDG_CONFIG_HOME": os.path.join(paths.scratch, ".config"),
+    })
+    return env
+
+
 def skill_env_vars(paths: SkillPaths, source: Mapping[str, str] | None = None) -> dict[str, str]:
     """`clean_env` for a runner: HOME is the scratch folder too, so a tool that
     writes a cache under `~` writes it where it may; the environment's `bin`
@@ -745,12 +852,83 @@ class SeatbeltSandbox:
             return verdict
         return SkillConfinement(template, paths, self)
 
+    def prepare_subagent(
+        self,
+        roots: Iterable[os.PathLike | str],
+        scratch: os.PathLike | str,
+        bin_dir: os.PathLike | str,
+        protected: Iterable[os.PathLike | str] = (),
+        sealed: Iterable[os.PathLike | str] = (),
+        path_env: str | None = None,
+        git: str | None = None,
+    ) -> SubagentConfinement | Unavailable:
+        """A confinement for one subagent's run (`docs/subagents.md`):
+        Tier R's profile with the run's own scratch as the scratch, and git
+        added when one is found (`subagent_git`, or `git`; "" means none).
+
+        Proven by Tier R's canary plus one probe — git must start and write
+        into scratch. When ONLY that probe fails, the run is prepared again
+        without git and the confinement says what was observed
+        (`git_unavailable`): a reviewer that cannot run git can still read.
+        Not cached, for `prepare_skill`'s reason: every run has its own
+        scratch, so every template is new."""
+        problem = self._platform_problem()
+        if problem:
+            return Unavailable(problem)
+        path_env = path_env if path_env is not None else os.environ.get("PATH", "")
+        git = subagent_git() if git is None else git
+        bin_dir = _real(bin_dir)
+        git_unavailable = "" if git else (
+            "no git that can start inside the sandbox was found (looked for: "
+            + ", ".join(GIT_CANDIDATES) + ")"
+        )
+        attempts = [git, ""] if git else [""]
+        for attempt in attempts:
+            try:
+                names = set(self.names())
+                path = path_env
+                if attempt:
+                    os.makedirs(bin_dir, exist_ok=True)
+                    link = os.path.join(bin_dir, "git")
+                    if os.path.lexists(link):
+                        os.unlink(link)
+                    os.symlink(attempt, link)
+                    names.add("git")
+                    path = bin_dir + ":" + path_env
+                paths = SubagentPaths(
+                    roots=tuple(dict.fromkeys(
+                        [_real(r) for r in roots] + ([bin_dir] if attempt else [])
+                    )),
+                    scratch=_real(scratch),
+                    protected=tuple(dict.fromkeys(_real(p) for p in protected)),
+                    sealed=tuple(dict.fromkeys(_real(p) for p in sealed)),
+                    bin_dir=bin_dir if attempt else "",
+                    git=attempt,
+                )
+                template = render_profile(paths, exec_allow_list(names, path))
+            except (OSError, ValueError) as exc:
+                return Unavailable(f"aish could not build the subagent sandbox profile: {exc}")
+            verdict = self._canary(template, paths, make=SubagentConfinement, git=attempt)
+            if verdict is None:
+                confinement = SubagentConfinement(template, paths, self)
+                confinement.git_unavailable = git_unavailable
+                return confinement
+            if not (attempt and verdict.observed.startswith(GIT_PROBE_FAILED)):
+                return verdict
+            git_unavailable = verdict.observed
+            try:
+                os.unlink(os.path.join(bin_dir, "git"))
+            except OSError:
+                pass
+        return Unavailable("aish could not prepare the subagent sandbox")
+
     def _canary(
         self,
         template: str,
         paths: ProfilePaths | SkillPaths,
         make: type[Confinement] = Confinement,
         interpreter: str = "",
+        git: str = "",
     ) -> Unavailable | None:
         """Run the profile once with three probes and check their EFFECTS on
         disk: a write into scratch must land (the command ran under it), a
@@ -765,6 +943,7 @@ class SeatbeltSandbox:
         leaked = os.path.join(outside, "written")
         exec_leak = os.path.join(paths.scratch, f".aish-canary-exec-{token}")
         python_ran = os.path.join(paths.scratch, f".aish-canary-python-{token}")
+        git_ran = os.path.join(paths.scratch, f".aish-canary-git-{token}")
         script = (
             f"echo ok > '{ran}'; echo leak > '{leaked}'; "
             f"/usr/bin/env /bin/sh -c \"echo leak > '{exec_leak}'\""
@@ -773,6 +952,10 @@ class SeatbeltSandbox:
             script += "; " + shlex.join(
                 [interpreter, "-I", "-S", "-c", f"open({python_ran!r}, 'w').write('ok')"]
             )
+        if git:
+            # By NAME, as the subagent will type it: the link on PATH must
+            # resolve to a listed binary that loads, under the subagent's env.
+            script += f"; git --version > '{git_ran}'"
         try:
             os.makedirs(paths.scratch, exist_ok=True)
             argv, env = probe.launch(script)
@@ -798,9 +981,11 @@ class SeatbeltSandbox:
                     f"the sandbox canary could not start the skill's Python {interpreter} "
                     "inside the profile"
                 )
+            if git and not _nonempty(git_ran):
+                return Unavailable(f"{GIT_PROBE_FAILED} ({git})")
             return None
         finally:
-            for path in (ran, exec_leak, leaked, python_ran):
+            for path in (ran, exec_leak, leaked, python_ran, git_ran):
                 try:
                     os.unlink(path)
                 except OSError:

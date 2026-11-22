@@ -2868,6 +2868,7 @@ const TOOL_META = {
   create_rule: ["Wrote a rule", "knowledge", "--orange"],
   edit_rule: ["Changed a rule", "knowledge", "--orange"],
   retire_rule: ["Retired a rule", "knowledge", "--orange"],
+  agent: ["Asked a subagent", "doc", "--blue"],
 };
 
 // [TRACE-TAIL-START]
@@ -4092,6 +4093,7 @@ function toolFinish(t, step) {
     ref.main.appendChild(errWrap);
     renderErrorBox(errWrap, step.error);
   }
+  if (step.subagent) ref.main.appendChild(subagentDetail(step.subagent));
   // Last on the row, because it is the biggest thing on it and everything above
   // is what the step SAYS about itself. Pure function of the step, so a chat
   // redrawn from its log shows the same picture the live turn did (L2).
@@ -4099,6 +4101,33 @@ function toolFinish(t, step) {
   if (frame) ref.main.appendChild(frame);
   updateTraceHead(t);
 }
+
+// [SUBAGENT-STEP-START]
+// A subagent's row (docs/subagents.md): the prompt aish sent, verbatim — the
+// ONLY thing of the chat the subagent saw — and aish's own envelope of what it
+// observed; its short description is the row's summary. Both are keys on the
+// `tool` step, so live and replay draw the same thing (L2). Text only, never
+// markup: the prompt is the acting model's words and the envelope quotes paths
+// the subagent chose. The subagent's report is NOT drawn here; the answer
+// relays it, and the step screen has it whole.
+function subagentDetail(sub) {
+  const wrap = document.createElement("div");
+  wrap.className = "step-subagent";
+  const part = (label, text) => {
+    if (!text) return;
+    const head = document.createElement("span");
+    head.className = "step-sub step-subagent-head";
+    head.textContent = label;
+    const body = document.createElement("pre");
+    body.className = "step-subagent-text mono";
+    body.textContent = text;
+    wrap.append(head, body);
+  };
+  part("Prompt it was given", sub.prompt);
+  part("What aish observed", sub.envelope);
+  return wrap;
+}
+// [SUBAGENT-STEP-END]
 
 const WRAP_SVG = '<svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h12a3.25 3.25 0 0 1 0 6.5h-2.5m0 0 2.2-2.2m-2.2 2.2 2.2 2.2M4 18.5h5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -4521,6 +4550,7 @@ const TOOL_STATUS = {
   create_skill: (r) => "Saving skill: " + (r.summary || "…"),
   create_tool: () => "Creating a tool",
   import_skill: (r) => "Importing skill: " + (r.summary || "…"),
+  agent: (r) => "A subagent is working: " + (r.summary || "…"),
 };
 
 function toolStatusLine(r) {

@@ -101,8 +101,10 @@ from .agent import (
     environment_context,
     prune_chat_scratch,
     prune_chat_skill_runs,
+    prune_chat_subagent_runs,
     remove_chat_scratch,
     remove_chat_skill_runs,
+    remove_chat_subagent_runs,
     surface_slot,
 )
 from .approval import (
@@ -2123,6 +2125,8 @@ class WebServer:
         # The chat's skill runs are its own in the same sense (#467 slice
         # 2c), so the same moment and the same rule: log gone, folder goes.
         prune_chat_skill_runs(state_dir)
+        # And its subagents' runs (docs/subagents.md), by the same rule.
+        prune_chat_subagent_runs(state_dir)
         self.uploads_dir = state_dir / "uploads"
         # The share inbox survives a restart, and it has to: a photo shared from
         # the phone at lunchtime is claimed when the app is next opened, and
@@ -5300,6 +5304,8 @@ class WebServer:
         # And its third-party skill runs (#467 slice 2c), with the same
         # semantics: destroyed, not trashed, because the chat owns them.
         await asyncio.to_thread(remove_chat_skill_runs, self.state_dir, path)
+        # And its subagents' runs (docs/subagents.md), likewise.
+        await asyncio.to_thread(remove_chat_subagent_runs, self.state_dir, path)
         # And its evidence (#352, #177): the chat's directory in the per-chat
         # store holds every request its log referenced, and the chat is the
         # only thing that owns it.

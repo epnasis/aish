@@ -108,7 +108,12 @@ from aish import tools
 # measured, 42,886 -> 43,223; epic #467 slice 4c). Without it a newer version of
 # an installed skill is taken only by the owner deleting it by hand and the
 # model importing it again — with no diff against what he reviewed before.
-MAX_MENU_CHARS = 43_300
+# Raised 43,300 -> 44,300 on 2026-11-22 for ONE new tool, agent (+1,052 chars
+# measured, 43,223 -> 44,275; docs/subagents.md). The owner asked for an
+# independent review he can request in his chat; the description carries the
+# MUST, what a self-contained prompt holds (there are no separate fields to
+# fill) and one example, and the menu measurement there is with this text.
+MAX_MENU_CHARS = 44_300
 
 # One tool's description. The longest survivor of the cut (read_media) is 771;
 # a description that needs more than this is an essay wanting to be a doc.

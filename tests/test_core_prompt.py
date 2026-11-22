@@ -58,6 +58,10 @@ SECTION_CAPS = {
     # Apple Reminder; MUST + one example, because capability phrasing in this
     # prompt is measured to be ignored (docs/agent-core.md §Narration).
     "LATER": 275,
+    # docs/subagents.md (subagents, slice 1): the owner asks for an independent
+    # review and the model must reach for `agent`; MUST + one example, LATER's
+    # reason. The enforcing line is the tool itself.
+    "SECOND OPINION": 375,
     "ABOUT AISH": 225,
 }
 

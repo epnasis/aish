@@ -38,6 +38,10 @@ def _normalised(chat, agent, tmp_path) -> list:
     partial = getattr(agent_module, "PARTIAL_MENU_REMINDER", "")
     if partial:
         text = text.replace(json.dumps("\n" + partial)[1:-1], "")
+    # Likewise the core prompt's SECOND OPINION section (subagents, 2026-11-22):
+    # a whole section of the system message, unrelated to entity files. A
+    # no-op on the parent commit, which has no such section.
+    text = re.sub(r"SECOND OPINION\\n.*?\\n\\n", "", text)
     return json.loads(machine_neutral(text))
 
 

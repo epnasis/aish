@@ -2922,6 +2922,15 @@ button.step-after-held:active { opacity: 0.6; }
 .step-signin { margin-top: 8px; border-left: 2px solid var(--sep); padding-left: 8px; }
 .step-signin-head { font-style: italic; }
 .step-output { margin-top: 8px; }
+/* A subagent's prompt and aish's envelope (docs/subagents.md): verbatim
+   text, wrapped, and bounded so a long prompt scrolls in place. */
+.step-subagent { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+.step-subagent-head { font-style: italic; }
+.step-subagent-text {
+  margin: 0 0 6px; padding: 6px 8px; border-radius: 8px; font-size: 12.5px;
+  background: var(--ctp-base); border: 0.5px solid var(--sep);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow: auto;
+}
 /* empty stdout/stderr: a compact one-liner (with the exit code) instead of an
    empty box carrying copy/wrap/expand controls for nothing. */
 .out-empty { font-size: 13.2px; color: var(--dim); padding: 2px 0; }

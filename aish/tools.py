@@ -1764,6 +1764,37 @@ TOOL_SCHEMAS: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "agent",
+            "description": (
+                "Get an independent second opinion from a subagent: an isolated reviewer "
+                "that sees ONLY your prompt, reads this project's files, runs read-only "
+                "commands and git in a sandbox, and returns one report. When the user "
+                "asks to review, check, audit or take a second look at a proposal, "
+                "design, code change or the project, you MUST call agent rather than "
+                "review it yourself. The prompt MUST say what to assess, give the "
+                "material or where it is, and what to return. Example: "
+                "agent(subagent_type=\"reviewer\", description=\"Review parser change\", "
+                "prompt=\"Review the uncommitted change to src/parser.py (git diff) for "
+                "bugs. Return findings with path:line, most serious first.\")"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "subagent_type": {"type": "string", "enum": ["reviewer"]},
+                    "description": {"type": "string", "description": "A 3-5 word label."},
+                    "prompt": {
+                        "type": "string",
+                        "description": "Complete and self-contained: it sees nothing of "
+                        "this chat.",
+                    },
+                },
+                "required": ["subagent_type", "description", "prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "create_rule",
             "description": (
                 "Write a RULE — a standing instruction aish ENFORCES, unlike a "

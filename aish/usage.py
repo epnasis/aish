@@ -111,6 +111,9 @@ class SessionUsage:
     # calls the session's model on its own, and its spend is attributed here,
     # beside the acting loop's and never inside it — the role precedent.
     skill_runs: list[dict] = field(default_factory=list)
+    # Raw `subagent_run` records (docs/subagents.md): a subagent calls the
+    # session's model on its own; attributed beside, never inside, likewise.
+    subagent_runs: list[dict] = field(default_factory=list)
     # Raw `vocab` records (#322), likewise kept as written.
     vocab_calls: list[dict] = field(default_factory=list)
     contributors: list[Contributor] = field(default_factory=list)
@@ -242,6 +245,8 @@ def scan_session(path: Path) -> SessionUsage:
                 session.role_calls.append(dict(step))
             elif skind == "skill_run":
                 session.skill_runs.append(dict(step))
+            elif skind == "subagent_run":
+                session.subagent_runs.append(dict(step))
             elif skind == "vocab":
                 # #322, carried the same way and for the same reason: this
                 # module holds the raw records and `vocab.scan_counters` is the
@@ -622,6 +627,7 @@ def render(
     lines += _trend_rows(sessions, grouped, window)
     lines += _role_rows(sessions)
     lines += _skill_run_rows(sessions)
+    lines += _subagent_run_rows(sessions)
     lines += [""] + _caveats(sessions)
     lines.append(f"{DIM}  measures RECORDED usage — not a billing statement{RESET}")
     return "\n".join(lines)
@@ -689,6 +695,36 @@ def _skill_run_rows(sessions: list[SessionUsage]) -> list[str]:
     if not per:
         return []
     lines = ["", f"  {BOLD}third-party skill runs{RESET}"]
+    for name, row in sorted(per.items()):
+        lines.append(
+            f"    {name:<18} {row['runs']:>5} run{'' if row['runs'] == 1 else 's'}"
+            f" · {row['calls']} model calls · {human(row['in'])} in + {human(row['out'])} out"
+            + (f" {DIM}({row['unreported']} reported no usage){RESET}"
+               if row["unreported"] else "")
+        )
+    return lines
+
+
+def _subagent_run_rows(sessions: list[SessionUsage]) -> list[str]:
+    """What subagents spent (docs/subagents.md), per kind, beside the
+    acting model's figures — `_skill_run_rows`' shape and reasons."""
+    per: dict[str, dict] = {}
+    for session in sessions:
+        for run in session.subagent_runs:
+            if run.get("ended") == "blocked":
+                continue
+            row = per.setdefault(str(run.get("subagent_type") or "?"),
+                                 {"runs": 0, "calls": 0, "in": 0, "out": 0, "unreported": 0})
+            usage = run.get("usage") or {}
+            row["runs"] += 1
+            row["calls"] += int(run.get("model_calls") or 0)
+            row["in"] += int(usage.get("input") or 0)
+            row["out"] += int(usage.get("output") or 0)
+            if not usage:
+                row["unreported"] += 1
+    if not per:
+        return []
+    lines = ["", f"  {BOLD}subagents{RESET}"]
     for name, row in sorted(per.items()):
         lines.append(
             f"    {name:<18} {row['runs']:>5} run{'' if row['runs'] == 1 else 's'}"
