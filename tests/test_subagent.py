@@ -231,6 +231,21 @@ class TestTheEnvelope:
         assert outcome.model_calls == subagent.REVIEWER.max_model_calls
         assert "(the subagent gave no report)" in outcome.envelope()
 
+    def test_a_stop_between_two_calls_of_one_response_ends_it_there(self, tmp_path):
+        """One response may carry many tool calls, each allowed its whole
+        timeout: the stop and the time budget are asked before every one."""
+        project = tmp_path / "project"
+        three = [tool_call("run_command", command="touch stop-now")] + [
+            tool_call("run_command", command="true")
+        ] * 2
+        chat = Chat([model_says(tool_calls=three), model_says("never reached")])
+        outcome = subagent.run(request(
+            tmp_path, chat, should_stop=lambda: (project / "stop-now").exists(),
+        ))
+        assert outcome.ended == subagent.ENDED_CANCELLED
+        assert [command for command, _ in outcome.commands] == ["touch stop-now"]
+        assert len(chat.calls) == 1
+
     def test_a_stop_is_an_observed_ending(self, tmp_path):
         outcome = subagent.run(request(tmp_path, Chat([]), should_stop=lambda: True))
         assert outcome.ended == subagent.ENDED_CANCELLED
@@ -293,6 +308,24 @@ class TestTheAgentTool:
         assert cards == []
         assert results[0]["content"].startswith(subagent.ENVELOPE_HEAD)
         assert subagent.REPORT_BANNER in results[0]["content"]
+
+    def test_the_run_record_is_scrubbed_like_the_step_beside_it(self, tmp_path, monkeypatch):
+        """A command line may hold a stored secret, and the record reaches the
+        log as the step and the result do."""
+        monkeypatch.setattr(
+            agent_module.secrets, "scrub", lambda text: text.replace("hunter2", "[secret]")
+        )
+        _, _, steps, _, _ = self._run(
+            tmp_path,
+            [model_says(tool_calls=[agent_call()]),
+             model_says(tool_calls=[tool_call("run_command", command="true hunter2"),
+                                    tool_call("read_file", path="hunter2.txt")]),
+             model_says("ok"), model_says("done")],
+        )
+        runs = [s for s in steps if s.get("kind") == "subagent_run"]
+        assert len(runs) == 1
+        assert "hunter2" not in repr(runs[0])
+        assert "[secret]" in repr(runs[0])
 
     def test_the_result_taints_the_task_and_leaves_one_renderless_record(self, tmp_path):
         agent, _, steps, _, _ = self._run(

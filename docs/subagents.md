@@ -62,7 +62,7 @@ The subagent tier is Tier R's profile with the run's own scratch and git on the 
 - The chat was not started by a person (`origin != "user"`) — `SUBAGENT_UNATTENDED`, plus a `subagent_run` record `{ended: "blocked", why}`.
 - An unknown `subagent_type`, an empty prompt, a prompt over `PROMPT_CHARS` — an `ERROR` naming what is wrong.
 - **Any rule of the owner's is bound for this task** (`SUBAGENT_RULE_BOUND`, naming them). The smallest safe handling: the rules engine is not threaded into the subagent, so a subagent never runs while one is in force. Coarse by design — an unrelated rule refuses it too.
-- **A subagent is already running** (`SUBAGENT_BUSY`). One at a time, sequential: `agent` is not in the parallel read set, and a lock refuses a second.
+- **A subagent is already running** (`SUBAGENT_BUSY`). One at a time, sequential: `agent` is not in the parallel read set, and a lock refuses a second. The lock is per chat: two different chats can each run one at the same moment.
 - The backend has no stateless seam (claude-max) — `SUBAGENT_NO_SEAM`.
 - The sandbox is unavailable — `SUBAGENT_NO_SANDBOX`.
 

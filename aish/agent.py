@@ -17662,8 +17662,19 @@ class Agent:
             ))
         finally:
             self.status.stop()
+        # Scrubbed like the step and the result beside it: a path or a command
+        # line may hold a stored secret, and this record reaches the log too.
+        run_record = outcome.record()
+        run_record["reads"] = [secrets.scrub(item) for item in run_record["reads"]]
+        run_record["refused"] = [secrets.scrub(item) for item in run_record["refused"]]
+        run_record["commands"] = [
+            {**entry, "command": secrets.scrub(entry["command"])}
+            for entry in run_record["commands"]
+        ]
+        if "error" in run_record:
+            run_record["error"] = secrets.scrub(run_record["error"])
         self._emit_record(
-            kind="subagent_run", call=getattr(self._call_ids, "current", 0), **outcome.record(),
+            kind="subagent_run", call=getattr(self._call_ids, "current", 0), **run_record,
             prompt_chars=len(prompt),
         )
         self._note(f"→ agent: {outcome.ended_sentence()}")

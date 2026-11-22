@@ -46,9 +46,9 @@ from .skill_runner import _calls, _content, _int, flatten
 # The brief's caps (the acting model writes all three; it is the only thing
 # of the chat the subagent ever sees). The prompt holds what to assess, the
 # material (a pasted proposal, design or diff) or where it is in the
-# workspace, and what to return — 14,000 characters is about 3.5k tokens:
-# about 3k tokens, room for a design draft without turning the brief into a
-# transcript of the conversation.
+# workspace, and what to return — 14,000 characters is about 3.5k tokens,
+# room for a design draft without turning the brief into a transcript of the
+# conversation.
 PROMPT_CHARS = 14_000
 # The short label shown on the step; never sent to the subagent.
 DESCRIPTION_CHARS = 80
@@ -486,10 +486,21 @@ def run(request: Request) -> Outcome:
                 outcome.ended = ENDED_ANSWERED
                 break
             messages.append({"role": "assistant", "content": content, "tool_calls": calls})
+            # The budgets are asked again before EVERY call, not only before a
+            # model call: one response may carry many tool calls, and each may
+            # run a command for its whole timeout.
             for call in calls:
+                if request.should_stop():
+                    outcome.ended = ENDED_CANCELLED
+                    break
+                if time.monotonic() - started > kind.max_seconds:
+                    outcome.ended = ENDED_TIME
+                    break
                 name = call["function"]["name"]
                 result = subagent.dispatch(name, call["function"]["arguments"])
                 messages.append({"role": "tool", "tool_name": name, "content": result})
+            if outcome.ended in (ENDED_CANCELLED, ENDED_TIME):
+                break
     except Exception as exc:  # noqa: BLE001 — every ending is an Outcome
         outcome.ended = ENDED_ERROR
         outcome.error = flatten(f"{type(exc).__name__}: {exc}", 300)
