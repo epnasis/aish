@@ -230,6 +230,35 @@ def no_real_bank_sync(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_name_lookups(monkeypatch):
+    """A host NAME never reaches a real resolver.
+
+    `web._require_public` resolves every address it guards, and the guard now
+    also stands in front of the reads that go straight to Chrome — so tests
+    that stub the fetch and the browser were still asking the network where
+    `eon.pl` lives. A name answers with one fixed public address; an IP literal
+    and localhost keep the real call, which never leaves the machine. A test
+    about resolution patches `web.socket.getaddrinfo` itself and overrides this.
+    """
+    import ipaddress
+    import socket
+
+    real = socket.getaddrinfo
+
+    def lookup(host, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name is None or name == "localhost":
+            return real(host, *args, **kwargs)
+        try:
+            ipaddress.ip_address(str(name).split("%")[0])
+        except ValueError:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+
+
+@pytest.fixture(autouse=True)
 def no_real_notifications(monkeypatch, no_inherited_aish_env):
     """Never push to the developer's real phone.
 

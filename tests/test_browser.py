@@ -921,6 +921,28 @@ class TestASignedInHostIsReadAsTheOwner:
         monkeypatch.setattr(web_module, "_fetch", fetch)
         return fetched
 
+    def test_a_signed_in_name_that_resolves_inside_the_lan_never_reaches_chrome(
+        self, state, monkeypatch
+    ):
+        """This branch hands the address to Chrome before any fetch, so the
+        fetch's guard never saw it — and Chrome has none. A host on the sign-in
+        list that resolves to a private address was rendered unchecked."""
+        browser.note_signed_in("https://panel.example/")
+        monkeypatch.setattr(
+            web_module.socket,
+            "getaddrinfo",
+            lambda *a, **k: [(2, 1, 6, "", ("192.168.10.20", 0))],
+        )
+        rendered = []
+        monkeypatch.setattr(
+            browser, "read", lambda url, **kw: rendered.append(url) or None
+        )
+        fetched = self._no_fetch(monkeypatch)
+        result = web_module._read_url("https://panel.example/status")
+        assert rendered == [], "an internal address was handed to Chrome"
+        assert fetched == []
+        assert "192.168.10.20" in result and "public internet hosts" in result
+
     def test_the_eon_session_reads_the_account_not_the_login_form(
         self, state, monkeypatch
     ):
@@ -2152,6 +2174,36 @@ class TestEveryActionActuallyRuns:
         self._run(owner, monkeypatch, "fill", text="pw", secret=True, submit=True)
         assert owner.pending_signin == "example.com"
         assert owner.pending_nav == owner.navigations
+
+    def _sign_in_watched(self, monkeypatch, tmp_path, *, cold):
+        """A password went in, the page moved, and it stopped asking — the
+        whole observation, through `view_act`, not through the record helper."""
+        monkeypatch.setenv("AISH_STATE_DIR", str(tmp_path))
+        owner = self._owner()
+        owner.view_cold = cold
+        self._run(owner, monkeypatch, "fill", text="pw", secret=True, submit=True)
+        assert owner.pending_signin == "example.com"
+        owner.navigations = owner.pending_nav + 1
+        frame = self._run(owner, monkeypatch, "key", key="Enter")
+        assert frame.signin == "example.com", "the sign-in was not observed"
+
+    def test_a_sign_in_watched_in_the_anon_view_never_routes_the_owners_reads(
+        self, monkeypatch, tmp_path
+    ):
+        """The owner's record routes his `read_url` into his own profile. A
+        sign-in made as nobody landed there and left the search profile's
+        record empty: every earlier test of this drove the record helper
+        directly, so the view path was never asked."""
+        self._sign_in_watched(monkeypatch, tmp_path, cold=True)
+        assert browser.search_logged_in_hosts() == {"example.com"}
+        assert browser.seen_signed_in() == set()
+
+    def test_a_sign_in_watched_in_his_own_view_is_still_his(
+        self, monkeypatch, tmp_path
+    ):
+        self._sign_in_watched(monkeypatch, tmp_path, cold=False)
+        assert browser.seen_signed_in() == {"example.com"}
+        assert browser.search_logged_in_hosts() == set()
 
 
 class TestTheSearchProfile:

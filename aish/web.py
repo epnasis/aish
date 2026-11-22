@@ -2383,6 +2383,13 @@ def read_url(
     )
 
 
+PUBLIC_HOSTS_ONLY = (
+    "read_url only fetches public internet hosts. "
+    "For a local/internal service, use run_command with curl (it goes "
+    "through user approval)."
+)
+
+
 def _read_url(
     url: str,
     topic: str | None = None,
@@ -2424,6 +2431,13 @@ def _read_url(
     login_host = browser.host_of(url) if browser.host_of(url) in browser.seen_signed_in() else ""
     anonymous_why = ""
     if browser.host_of(url) in BROWSER_HOSTS or login_host:
+        # This branch hands the address to Chrome BEFORE any fetch, so the
+        # fetch's own guard never saw it: a listed name resolving into the LAN
+        # was rendered unchecked. Chrome has no guard of its own.
+        try:
+            _require_public(url)
+        except BlockedURLError as exc:
+            return f"ERROR: {exc} — {PUBLIC_HOSTS_ONLY}"
         rendered, why = _browser_read(url, signin_seen=signin_seen, page_seen=page_seen)
         if rendered is not None:
             return _present_rendered(
@@ -2438,11 +2452,7 @@ def _read_url(
     try:
         text, content_type, landed = _fetch(url)
     except BlockedURLError as exc:
-        return (
-            f"ERROR: {exc} — read_url only fetches public internet hosts. "
-            "For a local/internal service, use run_command with curl (it goes "
-            "through user approval)."
-        )
+        return f"ERROR: {exc} — {PUBLIC_HOSTS_ONLY}"
     except urllib.error.HTTPError as exc:
         # A block is where the browser earns its keep, so it is tried BEFORE
         # the third-party reader is suggested: Jina renders from a datacenter

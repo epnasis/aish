@@ -846,6 +846,27 @@ def _remember_logins(hosts: set[str], *, cold: bool = False) -> None:
     path.write_text("\n".join(sorted(known | hosts)) + "\n", encoding="utf-8")
 
 
+def _note_view_sign_in(owner: Any, url: str) -> None:
+    """Record a sign-in WATCHED in the remote view against the profile the view
+    was driving.
+
+    The owner's record routes his `read_url` of that host into his own
+    cookie-carrying profile, so a sign-in made in the search profile
+    (`/browser anon`) must never land there: it used to, which sent his reads
+    of a site through a session he had only established as nobody, and left
+    the search profile's own record permanently empty."""
+    if not getattr(owner, "view_cold", False):
+        note_signed_in(url)
+        return
+    host = host_of(url)
+    if not host:
+        return
+    try:
+        _remember_logins({host}, cold=True)
+    except OSError:  # bookkeeping — a frame must not fail because a note did not save
+        pass
+
+
 def forget_login(host: str) -> bool:
     """Forget what aish has observed about a site.
 
@@ -5684,7 +5705,7 @@ def view_act(action: str, **kwargs: Any) -> Frame:
             # OBSERVED, not asked. A password went in, the page moved, and it
             # has stopped asking for one — that is a sign-in, and there is
             # nothing left for a human to confirm about it.
-            note_signed_in(page.url)
+            _note_view_sign_in(owner, page.url)
             owner.signed_in_here.add(owner.pending_signin)
             owner.password_hosts.discard(owner.pending_signin)
             owner.pending_signin = ""
