@@ -1233,6 +1233,9 @@ class TestTheRunCommand:
         monkeypatch.setattr(replay, "config_home", lambda: corpus)
         monkeypatch.setattr(replay, "state_home", lambda: tmp_path / "no-state")
         monkeypatch.setenv("AISH_REPLAY_HOME", str(tmp_path / "replays"))
+        # The arms must differ for `run` to go ahead, and on a clean checkout
+        # HEAD against this tree does not: say the tree holds a change.
+        monkeypatch.setattr(replay, "candidate_code", lambda repo=None: "abc (uncommitted)")
         directory = _scenario(tmp_path)
         (directory / "stand-in.md").write_text("stand-in", encoding="utf-8")
         text = (directory / "scenario.toml").read_text(encoding="utf-8")
