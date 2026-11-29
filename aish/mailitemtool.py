@@ -306,6 +306,54 @@ def apply(
                          f"{'done' if done == 'resolved' else 'kept open'}.", act)
 
 
+# ---------------------------------------------------------------- the report's buttons
+
+BUTTON_DONE = "done"  # he resolved it
+BUTTON_OPEN = "open"
+BUTTON_GONE = "gone"  # no item carries that ref (it left the window, or never did)
+
+
+def button_states(state_dir: os.PathLike | str, refs: list[str],
+                  now: float | None = None) -> dict[str, str]:
+    """What the button on each ref's line should show, from ONE derivation:
+    `done` only when every item the ref names is resolved by HIM — a probable
+    settlement is aish's reading, and the button is his word."""
+    ctx = _context(state_dir, clock() if now is None else now)
+    out: dict[str, str] = {}
+    for ref in refs:
+        try:
+            rows = _matching(ctx, ref)
+        except ItemError:
+            out[ref] = BUTTON_GONE
+            continue
+        resolved = all(ctx.state_of(r.open_item).by_owner for r in rows)
+        out[ref] = BUTTON_DONE if resolved else BUTTON_OPEN
+    return out
+
+
+@dataclass
+class Pressed:
+    ok: bool = False
+    text: str = ""  # code's sentence: what changed, or why nothing did
+    confirm: str = ""  # set instead: the sentence he must confirm first
+
+
+def press(state_dir: os.PathLike | str, verb: str, ref: str, *, confirmed: bool,
+          source: dict[str, Any]) -> Pressed:
+    """One press of a report line's button: plan, then apply, as the tool
+    does. Resolving an item that is cautioned NOW is held for his
+    confirmation, whatever the line showed when it was drawn."""
+    try:
+        planned = plan(state_dir, {"action": verb, "ref": ref})
+    except ItemError as exc:
+        return Pressed(False, f"Not changed: {exc}.")
+    held = verb == mailitems.RESOLVE and planned.cautioned
+    if held and not confirmed:
+        return Pressed(confirm=planned.sentence)
+    applied = apply(state_dir, planned, source=source, now=clock(), carded=held)
+    return Pressed(applied.ok, planned.result if applied.ok else planned.unsaved)
+
+
 def _apply_vouch(state_dir: os.PathLike | str, planned: Plan, *, source: dict[str, Any],
                  now: float) -> Applied:
     """Called under the acts lock: re-check against the ledger as it is now."""

@@ -1671,6 +1671,8 @@ function handle(event) {
     case "session_changed": onSessionChanged(event); break;
     // The owner read a chat — here, or on the other device (#232).
     case "seen_marked": applySeenMarks(event.seen, event.floor); break;
+    case "item_states": onItemStates(event); break;
+    case "item_action_result": onItemActionResult(event); break;
     case "seen_ledger": onSeenLedger(event); break;
     case "pin_marked": applyPinMarks(event.pins); break;
     case "pin_ledger": onPinLedger(event); break;
@@ -2657,6 +2659,7 @@ function stableBoundary(text) {
 function closeAnswer(interim, answerId) {
   // A finished answer (streaming ends, or something else interrupts the
   // block) gets its copy/read-aloud row; mid-stream re-renders would clobber it.
+  const closed = answerEl;
   if (answerEl) {
     renderAnswerNow(); // flush any tokens still waiting on the next frame
     highlightFences(answerEl); // the answer is settled now — safe to tokenize fences once
@@ -2667,6 +2670,7 @@ function closeAnswer(interim, answerId) {
   }
   answerEl = null;
   answerText = "";
+  return closed; // the bubble just settled, for whoever must act on it ([MESSAGE-ACTIONS])
 }
 // [ANSWER-CLOSE-END]
 
@@ -2702,13 +2706,17 @@ function onDone(event) {
   // carries a real origin (it is what the live clock counts from), and the time
   // since then is the age of the transcript, not the length of the turn.
   answerTiming = !replaying && turnStart ? (Date.now() - turnStart) / 1000 : 0;
+  let answered = null;
   if (!sawAnswer && event.result) {
     const el = addMsg("answer md", "");
     el.replaceChildren(renderMarkdown(event.result));
     highlightFences(el);
     attachAnswerTools(el, event.result, lastUserPrompt, event.answer);
+    answered = el;
   }
-  closeAnswer(false, event.answer);
+  answered = closeAnswer(false, event.answer) || answered;
+  // [MESSAGE-ACTIONS]: armed after the last re-render, on this answer alone.
+  settleItemActions(event, answered);
   answerAbandoned = false; // this turn is over; the next one streams normally
   maybeSpeakReply(); // voice-in → voice-out: auto-read a reply to a dictated message (#97)
   // A `done` with no answer and no record to name ends the turn with nothing:
@@ -6218,7 +6226,11 @@ const INLINE_RE = new RegExp(
   // The model presses these; to the owner they render as a read-only chip so
   // the reading shows what is pressable, the way the real page does. Appended
   // LAST so no existing branch's group number moves (group 13 = the label).
-  "|\\[([^\\]\\n]+)\\]\\(press:c\\d+[^)\\n]*\\)"
+  "|\\[([^\\]\\n]+)\\]\\(press:c\\d+[^)\\n]*\\)" +
+  // A message action ([MESSAGE-ACTIONS]): [label](aish-action://verb ref hex).
+  // Appended last again — groups 14 (label), 15 (verb), 16 (ref). The verb and
+  // the ref's shape are closed HERE, so nothing else can ride the scheme.
+  "|\\[([^\\[\\]\\n]+)\\]\\(aish-action:\\/\\/(resolve|restore) ref ([0-9a-f]{12})\\)"
 );
 
 // Every external http(s) link the transcript renders opens in the user's real
@@ -6462,6 +6474,159 @@ function retireQuickReplies() {
     if (emptied) p.classList.add("spent");
   }
 }
+
+// [MESSAGE-ACTIONS-START]
+// Message actions: buttons that belong to a LINE of a message and stay there.
+// The industry's second mechanism beside one-shot suggested replies (Telegram
+// inline keyboards, Slack Block Kit buttons, Adaptive Cards Action.Execute): a
+// press goes to the server as the owner's own act — never into the chat as a
+// message, so no model turn runs and nothing is retired — and the line is
+// redrawn in place from the state the server answers with, with the inverse
+// act beside it (undo instead of a confirmation).
+//
+// Who may make one: only code. `[label](aish-action://…)` renders as inert
+// text wherever it appears; the buttons exist only once a turn's `done` says
+// `presented` — the answer was composed by aish's code, no model wrote it —
+// and only inside THAT answer. A model that writes the link gets its label as
+// plain words. (A quick reply a model writes can still SEND words; that path
+// keeps its own gates.)
+//
+// What a button shows is the item store's fact, never this screen's memory of
+// a press: `item_states` answers ref → "done" | "open" | "gone", pushed to
+// every device after a press and asked for again whenever a turn ends.
+const itemStates = new Map(); // ref → "done" | "open" | "gone"
+const itemPending = new Set(); // refs with a press on its way
+
+function itemActionMark(label, verb, ref) {
+  const mark = document.createElement("span");
+  mark.className = "item-action-mark";
+  mark.dataset.verb = verb;
+  mark.dataset.ref = ref;
+  mark.textContent = (label || "").trim();
+  return mark;
+}
+
+function armItemActions(answer) {
+  const refs = [];
+  for (const mark of answer.querySelectorAll("span.item-action-mark")) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "item-action";
+    btn.dataset.verb = mark.dataset.verb;
+    btn.dataset.ref = mark.dataset.ref;
+    btn.dataset.label = mark.textContent;
+    btn.textContent = mark.textContent;
+    btn.onclick = () => pressItemAction(btn.dataset.verb, btn.dataset.ref);
+    mark.replaceWith(btn);
+    drawItemAction(btn);
+    refs.push(btn.dataset.ref);
+  }
+  if (refs.length) send({ type: "item_states", refs: [...new Set(refs)] });
+}
+
+// One button, drawn from the store's state for its ref. A resolve button on
+// a resolved item is no longer a button to press but the record of the act,
+// with its inverse beside it.
+function drawItemAction(btn) {
+  const { verb, ref, label } = btn.dataset;
+  const state = itemStates.get(ref);
+  const pending = itemPending.has(ref);
+  const acted = verb === "resolve" && state === "done";
+  btn.classList.toggle("acted", acted);
+  btn.classList.toggle("pending", pending);
+  btn.disabled = pending || acted || state === "gone";
+  btn.textContent = acted ? `✓ ${label}` : label;
+  btn.title = state === "gone" ? "no longer among your inbox items" : "";
+  const row = btn.closest("li");
+  if (row) row.classList.toggle("item-acted", acted);
+  let undo = btn.nextElementSibling;
+  if (undo && !undo.classList.contains("item-action-undo")) undo = null;
+  if (acted && !undo) {
+    undo = document.createElement("button");
+    undo.type = "button";
+    undo.className = "item-action-undo";
+    undo.textContent = "undo";
+    undo.onclick = () => pressItemAction("restore", ref);
+    btn.after(undo);
+  } else if (!acted && undo) {
+    undo.remove();
+    undo = null;
+  }
+  if (undo) undo.disabled = pending;
+}
+
+function drawItemActions() {
+  for (const btn of messagesEl.querySelectorAll("button.item-action")) drawItemAction(btn);
+}
+
+function armedItemRefs() {
+  return [...new Set([...messagesEl.querySelectorAll("button.item-action")]
+    .map((btn) => btn.dataset.ref))];
+}
+
+// Shown at once, as pressed; the server's answer is what stays. A press that
+// never reaches the server, or is refused, puts the line back as it was.
+function pressItemAction(verb, ref, confirmed) {
+  if (itemPending.has(ref)) return;
+  const before = itemStates.get(ref);
+  const back = () => {
+    itemPending.delete(ref);
+    if (before === undefined) itemStates.delete(ref); else itemStates.set(ref, before);
+    drawItemActions();
+  };
+  itemPending.add(ref);
+  itemStates.set(ref, verb === "resolve" ? "done" : "open");
+  drawItemActions();
+  act({ type: "item_action", verb, ref, ...(confirmed ? { confirmed: true } : {}) },
+      { label: verb === "resolve" ? "Marking it done" : "Undo", lost: back });
+}
+
+// A turn ended. Code composed this answer → its buttons are real. Any other
+// live turn may have changed an item (the model's own tool), so ask again.
+function settleItemActions(event, answered) {
+  if (event.presented) {
+    if (answered) armItemActions(answered);
+    return;
+  }
+  if (replaying) return;
+  const refs = armedItemRefs();
+  if (refs.length) send({ type: "item_states", refs });
+}
+
+function onItemStates(event) {
+  for (const [ref, state] of Object.entries(event.states || {})) {
+    itemStates.set(ref, state);
+    itemPending.delete(ref);
+  }
+  drawItemActions();
+}
+
+function onItemActionResult(event) {
+  const { verb, ref } = event;
+  if (event.confirm) {
+    // The item carries a caution mark as of now: the server applied nothing
+    // and hands back its own sentence for him to confirm.
+    itemPending.delete(ref);
+    itemStates.set(ref, "open");
+    drawItemActions();
+    askConfirm({
+      title: "Mark as done?",
+      body: `This item carries a caution mark. ${event.confirm}`,
+      verb: "Mark as done",
+      action: () => pressItemAction(verb, ref, true),
+    });
+    return;
+  }
+  itemPending.delete(ref);
+  if (!event.ok) {
+    // The state to draw came beside this answer (`item_states`); if it did
+    // not, an optimistic "done" must not stay on a press that was refused.
+    if (verb === "resolve" && itemStates.get(ref) === "done") itemStates.set(ref, "open");
+    showToast(event.text || "that did not happen");
+  }
+  drawItemActions();
+}
+// [MESSAGE-ACTIONS-END]
 
 // Issue-draft card (#110): a ```aish-issue block is the finished feedback issue
 // — the ONE thing the user reviews and the EXACT text the backend files. Parse
@@ -7155,6 +7320,8 @@ function inlineMd(text) {
                        || document.createTextNode(match[0]));
     } else if (match[13] !== undefined) {
       frag.appendChild(controlChip(match[13]));
+    } else if (match[14] !== undefined) {
+      frag.appendChild(itemActionMark(match[14], match[15], match[16]));
     } else {
       const embed = embedForLink(match[5], match[6]);
       if (embed) {

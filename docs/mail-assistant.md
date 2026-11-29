@@ -1190,7 +1190,8 @@ reads, and the presented answer he reads — so `mailreport` now composes TWO te
   recorded EXACTLY ONE for that mail; a folded line says `(N mails)`, its earliest date and `(+N
   more dates)`. `who` is the display name only when the mail is authenticated and the sender is
   one he writes to (`Context.correspondent`) — otherwise the address, since a display name is the
-  sender's own words. `[done]` is the existing `aish-reply://resolve ref <12 hex>` chip built from
+  sender's own words. `[done]` was the `aish-reply://resolve ref <12 hex>` quick reply; **since 2026-11-29 it is
+  a message action**, `aish-action://resolve ref <12 hex>` (§The verbs — the button), built from
   the anchor; `[open]` the code-built Gmail link. **CAUTION stays on the line**, and a cautioned
   mail's Reader sentence is never shown; otherwise the sentence appears only under the
   subject-says-little rule, in the room left. A line aims at `BRIEF_LINE_TARGET` (140) VISIBLE
@@ -1422,6 +1423,72 @@ meta, unread, the kept note outside the task string, no model call, live == cold
 `TestTheServersFences`; `tests/test_mailreport_review.py` — `TestTheReportFindings`,
 `TestTheChatFindings` (each delivery-review finding pinned);
 `tests/test_mailreport_service.py` (the plist).
+
+## An unopened brief (2026-11-29) — combined into the next one, its chat replaced
+
+**Why.** The owner, 2026-11-29: *"if I don't read previous day daily inbox review you should use
+these in today's review — combine the output and remove older inbox review — I don't want to read
+7 days worth of reviews independently and try to merge/combine outcome."* Open lines already came
+back every morning; what did not was everything a brief says ONCE — the *New* section, the counts
+of mail that asks something with no fact behind it, a first-contact line, a dated Decide on the day
+after its date, a cautioned mail that asks nothing, a trust offer — and each brief sat in its own
+chat. A delivered brief counted as *shown* whether or not he ever opened it.
+
+**The rule: shown means he opened that chat.** One authority, the seen ledger (`seen.py`, the
+file aish-web writes; the report job only reads it). A delivered ledger entry is opened when the
+ledger holds a look at its chat at or after the brief was built, or — the ledger holding no look
+at that chat — its `floor` (the newest look it has forgotten) is at or after it. Everything else
+is `UNOPENED`, a status that exists only in what `mailreport.shown_ledger` hands the build and is
+never written to the file. `news_window` and `build` read the ledger through it and nothing else
+in the build reads the ledger a second way, so every "was this shown" question — the news floor,
+`digests`, `counted`, `followups`, trust offers, the miss counter — gets the one answer. What
+keeps reading the raw file: the "already delivered today" check in `run`, `health_lines`, and the
+bank sync's once-a-day check — a brief nobody opened was still delivered.
+
+- The news floor goes back to the last brief he OPENED (minus the same `LATE_GRACE_DAYS`); with
+  none opened, the first-report window.
+- A line that only unopened briefs listed is *new* again, and is placed as on its first morning.
+- A brief he opened that itself stood in for unopened ones recorded what it showed, so nothing is
+  said a third time.
+- **Both texts say so**, in one line under the headline (never in it — the push quotes the
+  headline, which stays counts only): *Covers N earlier brief(s) you had not opened (since <day>):
+  what they listed is listed here.* N is the unopened briefs since the last opened one
+  (`absorbed`); the delivered entry records their chats as `absorbed`.
+
+**Fail directions, stated.** No seen ledger, an unreadable one, or an entry that names no chat:
+the brief counts as shown — the side that repeats nothing and has nothing removed. A never-opened
+brief reads as opened once the seen ledger has forgotten `SEEN_MAX` (300) other looks (about five
+weeks on the owner's ledger, `seen.py`); accepted, since the next morning's brief absorbed it long
+before. "Opened" is not "read to the end": a chat he opened and closed counts as shown.
+
+**The older chats are removed by the server, never by the job.** The `/trigger` body carries
+`supersedes` — the chats of every unopened entry that no earlier delivery was told was removed
+(`mailreport.supersedes`; a `--since` run sends none). The server accepts the field only on a
+scheduled report delivery (`origin: schedule`, `meta.kind: report`, a `report`; at most
+`REPORT_SUPERSEDES_MAX` (31) names — anything else is refused): the licence to remove a chat is that this report
+repeats what it listed. Those fields are the caller's claim — any `/trigger` token holder can make it — so what protects a chat is the server's own check below, never the shape. The job names at most `SUPERSEDES_MAX` (31, the server's cap) chats a delivery, the newest, and stops naming a chat the server kept `SUPERSEDES_ASKS` (3) times (`supersede_asked` in the ledger), so a kept chat can neither be asked for forever nor grow the list past the cap and fail the day's delivery (delivery review). After the new chat exists,
+`server._supersede_reports` moves each named chat to Recently deleted (`_remove_chat`, the core
+his own delete uses: the log restorable for 30 days; its scratch and evidence blobs destroyed, as
+on any delete) ONLY when the server's own facts agree, whatever the caller said: no look in ITS
+seen ledger (held, or covered by the floor), not pinned, nobody viewing, idle, and a log that is
+exactly a delivered report with nothing since (`unopened_report_log`: scheduled origin, the
+`inbox_report` note, one task — anything typed, retried or run there keeps it). Anything else is
+left as it is. The answer names what was removed (`superseded`), the ledger records it, and the
+new chat says it under the provenance line, in the server's words and only when it removed any:
+*Replaced N earlier report chat(s) you had not opened; Recently deleted keeps them for 30 days.*
+
+**Races, by direction.** He opens an old brief between the build and the delivery: the build
+absorbed it, the server keeps it — said twice, never lost. The job's entry time is taken before
+delivery, so a look can only make an entry read as opened. A deduped delivery removes nothing.
+**What the server cannot check**: that the report really repeats those chats' content — a token
+holder can already forge a whole report, and the fences above bound what it can remove to report
+chats nobody opened or used.
+
+`TestAnUnopenedBriefIsNotShown` (tests/test_mailreport.py); `TestAReportReplacesTheUnopenedOnes`,
+`TestTheLogTest` (tests/test_mailreport_supersede.py).
+
+**Reviewed** (design, 2026-11-29): the binding of `supersedes` to report deliveries and the
+single ledger filter are the review's B2 and B3.
 
 ## The case verbs (2026-10-31) — the `cases` tool, `mailcasetool.py`
 
@@ -2023,6 +2090,36 @@ more. The card, when
 shown, is ONE code-composed sentence (*Mark as done: PAY from … It leaves your inbox reports; new
 mail in that conversation brings it back. Nothing in your mailboxes is changed.*).
 
+- **The brief's `[done]` is a button, not a message (2026-11-29).** The owner: *"the `done`
+  quick reply only works for first click — then disappears … we need a different mechanism … to
+  handle table/list of things with options/button to click on each and that will not disappear.
+  Don't invent the idea — find what industry does."* A quick reply is the one-shot kind (it posts
+  his words and every chip retires — Bot Framework `suggestedActions`, Telegram's reply keyboard,
+  Messenger quick replies); the kind that belongs to a line and stays is the message action
+  (Telegram inline keyboards and their callback queries, Slack Block Kit buttons, Adaptive
+  Cards `Action.Execute`, ChatKit widget actions): the press goes to a handler, not into the
+  conversation, and the message is redrawn in place. So the brief's `[done]` is
+  `aish-action://resolve ref <12 hex>` and a press is `server._item_action` → `mailitemtool.press`:
+  the SAME plan, lock and fresh derivation as this tool, with **no model call, no message and no
+  turn** — one press per line, as many lines as he likes, the chat busy or not. The act's
+  `source` says `via: button`. What the line then shows is the store's state
+  (`mailitemtool.button_states`: `done` only when HE resolved it — a probable settlement is aish's
+  reading, never his word — else `open`, or `gone` when no item carries the ref), pushed to every
+  client and asked for again when a turn ends, so a second device and a reopened chat agree. A
+  resolved line reads *✓ done · undo*; undo is `restore`. Pressed only in a chat that holds the
+  report note; the frontend arms the buttons only in an answer code composed
+  (`docs/web-frontend.md` §Message actions), so a model cannot make one.
+  **Caution, as of the press** (design review B1): the card law's reason — no MESSAGE proves he
+  named that item — does not reach a press on a code-built button, but the line may have been
+  drawn before a caution existed. So resolving an item cautioned NOW is never applied on the
+  press alone: the server answers with code's sentence, the client asks him in the shared
+  confirm dialog, and only `confirmed: true` applies it (recorded `carded: true`). Restore needs
+  none. **The model in that chat is told** in aish's voice, in words that carry nothing a
+  stranger wrote — the verb and the ref (`server.ITEM_ACTION_NOTE`, through `add_system_note`,
+  never `add_user_context`) — at once when the chat is idle, and when a turn is running there, held until that turn ends (`Session.item_notes`, `_finish_turn`): the turn's worker thread owns the conversation, and a note appended under it could land between a tool call and its result (delivery review). A press writes no `item_act` step: it belongs to no turn; the acts
+  ledger is its record. The working copy's `[restore]` / `[done]` (which he sees only when the
+  brief could not be built) are still quick replies. `TestThePress`, `TestTheBriefCarriesTheAction`, `TestThePresentedFlag`,
+  `TestTheButtonOverTheSocket` (tests/test_item_action_button.py), `tests/js/test_message_actions.js`.
 - **The result is code's sentence**, with how to undo it: *Marked done: <item in code's words>.
   Say “restore” to bring it back.* (`Plan.result`), under `ASKED_NOTE`; applied under the item
   acts' own lock against a fresh derivation (an item that changed since is refused); SAVED is the

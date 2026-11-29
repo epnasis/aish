@@ -110,6 +110,7 @@ function makeSandbox() {
     startStepTimer() {},
     stepOutput() {},
     closeAnswer() {},
+    settleItemActions() {},
     maybeSpeakReply() {},
     addSources() {},
     setBusy() {},

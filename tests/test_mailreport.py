@@ -888,10 +888,10 @@ class TestTheBrief:
         line = next(t for t in brief.splitlines() if t.startswith("- "))
         assert line.startswith("- Pay — Anna — “Pay the roofer now” — due ")
         # The only refs and links: the done chip and the Gmail link.
-        assert re.sub(r"\(aish-reply://resolve ref [0-9a-f]{12}\)", "", brief).count(
+        assert re.sub(r"\(aish-action://resolve ref [0-9a-f]{12}\)", "", brief).count(
             h.digest[:12]) == 0
         assert re.findall(r"\]\(([^)]*)\)", brief) == [
-            f"aish-reply://resolve ref {h.digest[:12]}",
+            f"aish-action://resolve ref {h.digest[:12]}",
             "https://mail.google.com/mail/u/0/?authuser=me%40example.org#all/abcdef12"]
         for machinery in ("the Reader:", "gmail,", "pref-", "did not weigh", "Probably"):
             assert machinery not in brief
@@ -1433,7 +1433,7 @@ class TestRenderSafety:
                                         clean=cli._mail_cell, account="me@example.org")
         assert not UNSAFE.search(clean.replace("\n", ""))
         for target in re.findall(r"\]\(([^)]*)\)", clean):
-            assert (re.fullmatch(r"aish-reply://resolve ref [0-9a-f]{12}", target)
+            assert (re.fullmatch(r"aish-action://resolve ref [0-9a-f]{12}", target)
                     or target.startswith("https://mail.google.com/mail/u/0/")), target
         assert server.presented_report(clean).count("](") == clean.count("](")
 
@@ -1639,3 +1639,181 @@ class TestHealthInMail:
         mailreport.append_ledger(tmp_path, {"at": NOW - 27 * 3600, "status": "delivered"})
         (severity, text), = mailreport.health_lines(tmp_path, NOW, identity)
         assert severity == "warn" and text.startswith("daily report: none delivered since")
+
+
+# ---------------------------------------------------------------- an unopened brief
+
+
+def looks(state, stamps: dict[str, float], floor: float = 0.0) -> None:
+    """The seen ledger as aish-web writes it."""
+    (state / "seen.json").write_text(json.dumps({"seen": stamps, "floor": floor}))
+
+
+class TestAnUnopenedBriefIsNotShown:
+    """The owner, 2026-11-29: a brief he did not open is combined into the
+    next one, and its chat is replaced."""
+
+    def pay(self, state, gid="a", subject="Pay the roofer now"):
+        h = add_mail(state, gid, frm=f"{gid}@x.example", subject=subject, at=NOW - 4 * DAY)
+        add_verdict(state, h, wanted="pay")
+        return h
+
+    def test_a_line_from_a_brief_he_never_opened_is_new_again(self, tmp_path):
+        fresh_health(tmp_path)
+        h = self.pay(tmp_path)
+        delivered(tmp_path, NOW - DAY, [h.digest], session="mon.jsonl")
+        looks(tmp_path, {"other.jsonl": NOW})
+        report = build(tmp_path)
+        # Listed as on its first morning (here: a sender he has not dealt with).
+        assert report.needs[0].new and report.brief_open == []
+        assert subjects(report.brief_first_contact) == ["Pay the roofer now"]
+        assert [e["session"] for e in report.absorbed] == ["mon.jsonl"]
+
+    def test_a_brief_he_opened_keeps_its_lines_shown(self, tmp_path):
+        fresh_health(tmp_path)
+        h = self.pay(tmp_path)
+        delivered(tmp_path, NOW - DAY, [h.digest], session="mon.jsonl")
+        looks(tmp_path, {"mon.jsonl": NOW - DAY + 60})
+        report = build(tmp_path)
+        assert not report.needs[0].new and report.absorbed == []
+        assert mailreport.absorbed_line(report) == ""
+
+    def test_a_look_before_the_brief_was_built_is_not_an_opening(self, tmp_path):
+        fresh_health(tmp_path)
+        h = self.pay(tmp_path)
+        delivered(tmp_path, NOW - DAY, [h.digest], session="mon.jsonl")
+        looks(tmp_path, {"mon.jsonl": NOW - 2 * DAY})
+        assert build(tmp_path).needs[0].new
+
+    def test_a_look_the_seen_ledger_forgot_counts_as_opened(self, tmp_path):
+        fresh_health(tmp_path)
+        h = self.pay(tmp_path)
+        delivered(tmp_path, NOW - DAY, [h.digest], session="mon.jsonl")
+        looks(tmp_path, {}, floor=NOW - DAY / 2)
+        assert not build(tmp_path).needs[0].new
+
+    @pytest.mark.parametrize("seen_file", [None, "not json", "[]"])
+    def test_with_no_readable_seen_ledger_every_brief_counts_as_shown(self, tmp_path,
+                                                                        seen_file):
+        fresh_health(tmp_path)
+        h = self.pay(tmp_path)
+        delivered(tmp_path, NOW - DAY, [h.digest], session="mon.jsonl")
+        if seen_file is not None:
+            (tmp_path / "seen.json").write_text(seen_file)
+        report = build(tmp_path)
+        assert not report.needs[0].new and report.absorbed == []
+
+    def test_an_entry_that_names_no_chat_counts_as_shown(self, tmp_path):
+        fresh_health(tmp_path)
+        h = self.pay(tmp_path)
+        delivered(tmp_path, NOW - DAY, [h.digest])
+        looks(tmp_path, {})
+        assert not build(tmp_path).needs[0].new
+
+    def test_mail_counted_only_in_an_unopened_brief_is_counted_again(self, tmp_path):
+        fresh_health(tmp_path)
+        h = add_mail(tmp_path, "a", frm="a@x.example", subject="a", at=NOW - 2 * DAY)
+        add_verdict(tmp_path, h, wanted="decide", disposition="hold")
+        delivered(tmp_path, NOW - DAY, [], counted=[h.digest], session="mon.jsonl")
+        looks(tmp_path, {})
+        assert subjects(build(tmp_path).counted_asks) == ["a"]
+
+    def test_the_news_floor_goes_back_to_the_last_brief_he_opened(self, tmp_path):
+        fresh_health(tmp_path)
+        delivered(tmp_path, NOW - 3 * DAY, [], session="read.jsonl")
+        delivered(tmp_path, NOW - 2 * DAY, [], session="tue.jsonl")
+        delivered(tmp_path, NOW - DAY, [], session="wed.jsonl")
+        looks(tmp_path, {"read.jsonl": NOW - 3 * DAY + 60})
+        report = build(tmp_path)
+        assert report.since == NOW - 3 * DAY
+        assert [e["session"] for e in report.absorbed] == ["tue.jsonl", "wed.jsonl"]
+
+    def test_what_an_opened_brief_absorbed_is_not_said_a_third_time(self, tmp_path):
+        fresh_health(tmp_path)
+        h = self.pay(tmp_path)
+        delivered(tmp_path, NOW - 2 * DAY, [h.digest], session="mon.jsonl")
+        delivered(tmp_path, NOW - DAY, [h.digest], session="tue.jsonl")
+        looks(tmp_path, {"tue.jsonl": NOW - DAY + 60})
+        report = build(tmp_path)
+        assert not report.needs[0].new and report.absorbed == []
+
+    def test_both_texts_say_what_this_brief_stands_in_for(self, tmp_path):
+        fresh_health(tmp_path)
+        delivered(tmp_path, NOW - 2 * DAY, [], session="tue.jsonl")
+        delivered(tmp_path, NOW - DAY, [], session="wed.jsonl")
+        looks(tmp_path, {})
+        report = build(tmp_path)
+        said = (f"Covers 2 earlier brief(s) you had not opened "
+                f"(since {mailreport.day_words(NOW - 2 * DAY)}): what they listed is listed here.")
+        brief = mailreport.render_brief(report, clean=identity).splitlines()
+        working = mailreport.render(report, clean=identity).splitlines()
+        # Under the headline, which the push quotes and stays counts only.
+        assert brief[1] == said and said in working and said not in (brief[0], working[0])
+
+    def test_the_delivery_names_the_unopened_chats_and_records_what_was_removed(self, tmp_path):
+        fresh_health(tmp_path)
+        delivered(tmp_path, NOW - 3 * DAY, [], session="read.jsonl")
+        delivered(tmp_path, NOW - 2 * DAY, [], session="tue.jsonl")
+        delivered(tmp_path, NOW - DAY, [], session="wed.jsonl")
+        looks(tmp_path, {"read.jsonl": NOW - 3 * DAY + 60})
+        post = FakePost([ok("thu.jsonl", superseded=["tue.jsonl"])])
+        assert run(tmp_path, post)[0] == 0
+        assert post.calls[0][1]["supersedes"] == ["tue.jsonl", "wed.jsonl"]
+        entry = mailreport.read_ledger(tmp_path)[-1]
+        assert entry["absorbed"] == ["tue.jsonl", "wed.jsonl"]
+        assert entry["superseded"] == ["tue.jsonl"]
+        # The next morning asks only for what was not removed yet.
+        post = FakePost([ok("fri.jsonl")])
+        assert run(tmp_path, post, now=NOW + DAY)[0] == 0
+        assert post.calls[0][1]["supersedes"] == ["wed.jsonl", "thu.jsonl"]
+
+    def test_a_chat_the_server_keeps_is_not_asked_for_forever_and_the_list_is_capped(
+        self, tmp_path
+    ):
+        fresh_health(tmp_path)
+        many = mailreport.SUPERSEDES_MAX + 4
+        for n in range(many, 0, -1):
+            delivered(tmp_path, NOW - n * DAY, [], session=f"old-{n:02}.jsonl")
+        looks(tmp_path, {})
+        asked = mailreport.supersedes(mailreport.shown_ledger(tmp_path))
+        # The newest, never more than the server accepts in one delivery.
+        assert len(asked) == mailreport.SUPERSEDES_MAX and asked[-1] == "old-01.jsonl"
+        assert "old-35.jsonl" not in asked
+        opened: dict[str, float] = {}
+        for day in range(mailreport.SUPERSEDES_ASKS):
+            post = FakePost([ok(f"new-{day}.jsonl")])  # the server removes none
+            assert run(tmp_path, post, now=NOW + day * DAY)[0] == 0
+            assert "old-01.jsonl" in post.calls[0][1]["supersedes"]
+            opened[f"new-{day}.jsonl"] = NOW + day * DAY + 60
+            looks(tmp_path, opened)
+        post = FakePost([ok("last.jsonl")])
+        run(tmp_path, post, now=NOW + mailreport.SUPERSEDES_ASKS * DAY)
+        # Asked three times and kept each time: dropped; the older ones get their turn.
+        assert post.calls[0][1]["supersedes"] == [f"old-{n:02}.jsonl" for n in (35, 34, 33, 32)]
+
+    def test_the_jobs_cap_is_the_servers(self):
+        assert mailreport.SUPERSEDES_MAX == server.REPORT_SUPERSEDES_MAX
+
+    def test_with_every_brief_opened_the_delivery_asks_for_no_removal(self, tmp_path):
+        fresh_health(tmp_path)
+        delivered(tmp_path, NOW - DAY, [], session="wed.jsonl")
+        looks(tmp_path, {"wed.jsonl": NOW})
+        post = FakePost([ok()])
+        run(tmp_path, post)
+        assert "supersedes" not in post.calls[0][1]
+
+    def test_a_since_run_asks_for_no_removal(self, tmp_path):
+        fresh_health(tmp_path)
+        delivered(tmp_path, NOW - DAY, [], session="wed.jsonl")
+        looks(tmp_path, {})
+        post = FakePost([ok()])
+        run(tmp_path, post, since=NOW - 3 * DAY)
+        assert "supersedes" not in post.calls[0][1]
+
+    def test_the_seen_ledger_is_only_read(self, tmp_path):
+        fresh_health(tmp_path)
+        delivered(tmp_path, NOW - DAY, [], session="wed.jsonl")
+        looks(tmp_path, {})
+        before = tree(tmp_path)
+        run(tmp_path, FakePost([]), dry_run=True)
+        assert tree(tmp_path) == before

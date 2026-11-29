@@ -227,6 +227,7 @@ function world() {
     renderMarkdown: (t) => ({ md: t }),
     highlightFences() {},
     attachAnswerTools() {},
+    settleItemActions() {},
     // dispatcher cases this file never reaches
     onHello() {}, onReplay() {}, settleFreshShares() {}, onToken() {}, onDelivery() {},
     addAnsiMsg() {}, traceStream() {}, onCommandStart() {}, onCommandEnd() {},

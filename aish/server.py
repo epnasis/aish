@@ -71,6 +71,8 @@ from . import (
     files,
     learning,
     mailcases,
+    mailitems,
+    mailitemtool,
     mailprefs,
     mailvouch,
     notify,
@@ -490,7 +492,10 @@ _REPORT_FOREIGN_LINK = re.compile(
     # `aish-reply:` and `](` before render. Its tap is his message; the change
     # is still his card.
     r"\]\((?!https://mail\.google\.com/mail/|aish-reply://(?:restore|resolve) ref "
-    r"[0-9a-f]{12}\)|aish-reply://vouch settler [a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])? "
+    # And the brief's `done` as a message action (`mailreport.ACTION_SCHEME`):
+    # the same verb and ref, pressed instead of sent.
+    r"[0-9a-f]{12}\)|aish-action://resolve ref [0-9a-f]{12}\)"
+    r"|aish-reply://vouch settler [a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])? "
     # The meanings come from their one authority, never a second literal.
     + "(?:" + "|".join(re.escape(m) for m in mailvouch.MEANINGS) + r")\)"
     # The fourth: the trust chip (`mailreport._trust_section`) — its address
@@ -501,12 +506,47 @@ _REPORT_FOREIGN_LINK = re.compile(
 )
 
 
-def presented_report(report: str) -> str:
+# How many chats one delivery may ask to have replaced: a month of mornings.
+REPORT_SUPERSEDES_MAX = 31
+
+
+def replaced_line(count: int) -> str:
+    """What the server did to the unopened report chats this one stands in
+    for — said only when it removed any, in its own words."""
+    return (f"*Replaced {count} earlier report chat(s) you had not opened; "
+            "Recently deleted keeps them for 30 days.*")
+
+
+def presented_report(report: str, replaced: int = 0) -> str:
     """The report as the chat shows it: its first line (the headline — the
     push quotes it), the server's provenance line, then the rest, with every
-    non-Gmail markdown link broken throughout."""
+    non-Gmail markdown link broken throughout. `replaced`: how many unopened
+    earlier report chats the server removed for this one."""
     head, _, rest = _REPORT_FOREIGN_LINK.sub("] (", report).partition("\n")
-    return f"{head}\n\n{REPORT_PROVENANCE_LINE}\n{rest}"
+    said = REPORT_PROVENANCE_LINE + (f"\n\n{replaced_line(replaced)}" if replaced else "")
+    return f"{head}\n\n{said}\n{rest}"
+
+
+def unopened_report_log(path: Path) -> bool:
+    """Is this log exactly one delivered inbox report and nothing since: a
+    scheduled chat holding the report note, with the delivery as its only
+    task. Anything typed, retried or run in it afterwards makes it a chat
+    somebody used, which is never removed for him. An unreadable line: no."""
+    origin, note, tasks = "", False, 0
+    try:
+        with path.open() as handle:
+            for line in handle:
+                record = json.loads(line)
+                kind = record.get("kind")
+                if kind == "origin":
+                    origin = str(record.get("origin") or "")
+                elif kind == "task_start":
+                    tasks += 1
+                elif kind == "message" and record.get("source") == REPORT_NOTE_SOURCE:
+                    note = True
+    except (OSError, ValueError, AttributeError):
+        return False
+    return origin == "schedule" and note and tasks == 1
 
 
 class RunProfileError(Exception):
@@ -982,6 +1022,17 @@ def _attachment_disposition(name: str) -> str:
 RENDER_ERROR_MAX = 6  # failures one report may name
 RENDER_ERROR_SRC_CHARS = 200
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# A message action (`docs/web-frontend.md` §Message actions): the button on a
+# line of the daily brief. Its click is the owner's own act on that item — no
+# message, no model call — and the model in that chat is TOLD, in aish's
+# voice, in words that carry nothing a stranger wrote: the verb and the ref.
+ITEM_ACTION_NOTE = (
+    "[aish: the owner pressed a button on the inbox report in this chat: item ref {ref} "
+    "is now {state}. Saved. inbox_items action=list shows the current state of every item.]"
+)
+ITEM_ACTION_NOT_HERE = "that button works only in an inbox report chat"
+ITEM_STATE_REFS_MAX = 200
+_ITEM_REF = re.compile(r"[0-9a-f]{12}")
 RENDER_NOTE = (
     "[aish: {count} {noun} in your last answer did not display for the user: "
     "{items}. Never paste an image link straight into an answer — call "
@@ -2016,6 +2067,9 @@ class Session:
         # stashed for a {type:create_issue} confirm (#110). Never model-derived
         # at click time — this is the exact text the user reviewed in the card.
         self.pending_issue: dict[str, str] | None = None
+        # What the model is told about buttons pressed on the brief while a
+        # turn was running; said when the turn ends (`_item_action`).
+        self.item_notes: list[str] = []
         # True while a text-only /feedback (block flow) is being drafted or
         # adjusted: an attachment arriving in that window auto-switches the
         # feedback to the classic upload-capable flow (#130). Cleared on the
@@ -3060,6 +3114,15 @@ class WebServer:
         elif kind == "create_issue":
             self._claim(client)
             await self._create_issue(client)
+        elif kind == "item_states":
+            # VIEW message: what the buttons on a brief should show. Reads the
+            # item store; changes and claims nothing.
+            await self._item_states(client, message)
+        elif kind == "item_action":
+            # His own act on one inbox item, from a button the report's code
+            # built. Not a turn: nothing is typed, no model runs, the chat is
+            # not claimed, and it works while that chat is busy.
+            await self._item_action(client, message)
         elif kind == "console_open":
             # Open/attach the GLOBAL console (spawns it if not already running).
             # Viewing the console is not a session action, so it does NOT claim
@@ -4121,6 +4184,10 @@ class WebServer:
             sources = [] if present else getattr(session.agent, "task_sources", [])
             if sources:
                 done["sources"] = list(sources)
+            if present:
+                # No model wrote this answer, so its message actions are
+                # code's: the client arms the buttons of THIS answer only.
+                done["presented"] = True
             session.bridge.emit(done)
             # The turn is over for the client at `done`, so it must be over
             # for the owner too (#397): busy clears in the `finally` below,
@@ -4604,6 +4671,84 @@ class WebServer:
         session.agent.add_user_context(f"[Shared from my interactive terminal:]\n{text}")
         session.bridge.emit({"type": "console_shared", "text": text})
 
+    def _mail_state_dir(self, session: Session) -> Path:
+        """Where the agent's own `inbox_items` reads and writes — one store."""
+        agent = getattr(session.agent, "inner", session.agent)
+        held = getattr(agent, "state_dir", None)
+        return Path(held) if held else self.state_dir
+
+    @staticmethod
+    def _tell_item_notes(session: Session, notes: list[str]) -> None:
+        for note in notes:
+            with contextlib.suppress(Exception):  # a note must never break a session
+                session.agent.add_system_note(note, source="item_action")
+
+    async def _item_states(self, client: Client, message: dict) -> None:
+        """Answer what each item button should show: `done` (he resolved it),
+        `open`, or `gone` (no item carries that ref any more). The store's
+        answer as of now, whatever the chat's text says."""
+        refs = message.get("refs")
+        session = client.viewing
+        if session is None or not isinstance(refs, list):
+            return
+        wanted = [r for r in dict.fromkeys(refs)
+                  if isinstance(r, str) and _ITEM_REF.fullmatch(r)][:ITEM_STATE_REFS_MAX]
+        if not wanted:
+            return
+        states = await asyncio.to_thread(
+            mailitemtool.button_states, self._mail_state_dir(session), wanted
+        )
+        client.outbox.put_nowait({"type": "item_states", "states": states})
+
+    async def _item_action(self, client: Client, message: dict) -> None:
+        """Apply one resolve / restore he pressed on a report line — a
+        USER-DIRECT action like `_create_issue`: the verb and ref are the
+        code-built button's, the sender is his authenticated socket, and no
+        model is between. The same plan, lock and fresh derivation as the
+        `inbox_items` tool (`mailitemtool`), so an item that changed since is
+        refused, not guessed at.
+
+        Resolving an item that carries a caution mark AS OF THE CLICK is not
+        applied on the press alone — the line he pressed may have been drawn
+        before the caution existed — but answered with code's sentence for
+        him to confirm (design review B1, 2026-11-29)."""
+        session = client.viewing
+        verb, ref = str(message.get("verb") or ""), str(message.get("ref") or "")
+        answer: dict[str, Any] = {"type": "item_action_result", "verb": verb, "ref": ref}
+        if (session is None or verb not in mailitems.VERBS or not _ITEM_REF.fullmatch(ref)
+                or not session.agent.holds_kept_outside_note()):
+            client.outbox.put_nowait({**answer, "ok": False, "text": ITEM_ACTION_NOT_HERE})
+            return
+        state_dir = self._mail_state_dir(session)
+        outcome = await asyncio.to_thread(
+            mailitemtool.press, state_dir, verb, ref,
+            confirmed=message.get("confirmed") is True,
+            source={"session": Path(session.name).stem, "via": "button"},
+        )
+        if outcome.confirm:
+            client.outbox.put_nowait({**answer, "confirm": outcome.confirm})
+            return
+        if outcome.ok:
+            state = mailitemtool.BUTTON_DONE if verb == mailitems.RESOLVE else (
+                mailitemtool.BUTTON_OPEN)
+            note = ITEM_ACTION_NOTE.format(
+                ref=ref, state="resolved (done)" if verb == mailitems.RESOLVE
+                else "open again (restored)")
+            if session.busy:
+                # A turn is running in a worker thread and owns the
+                # conversation: a note appended now could land between a tool
+                # call and its result. It waits for the turn to end.
+                session.item_notes.append(note)
+            else:
+                self._tell_item_notes(session, [note])
+            # To every client: the fact is the store's, not one screen's.
+            self._broadcast({"type": "item_states", "states": {ref: state}})
+        else:
+            # What the store says now — a press on another device may have won.
+            states = await asyncio.to_thread(mailitemtool.button_states, state_dir, [ref])
+            client.outbox.put_nowait({"type": "item_states", "states": states})
+        client.outbox.put_nowait({**answer, "ok": outcome.ok, "text": outcome.text})
+
     async def _create_issue(self, client: Client) -> None:
         """File the stashed feedback draft on the pinned repo (#110). This is a
         USER-DIRECT action: the title/body were reviewed in the card and are used
@@ -4660,6 +4805,9 @@ class WebServer:
         clear busy, apply a /cd requested mid-turn, then start the next queued
         message or signal a background session's return to idle."""
         session.busy = False
+        if session.item_notes:  # buttons pressed while the turn ran
+            held, session.item_notes = session.item_notes, []
+            self._tell_item_notes(session, held)
         # After a turn ends is one of the two places the evidence store is
         # swept (#352); the other is server start. Off the loop: it walks a
         # directory per chat.
@@ -5240,30 +5388,13 @@ class WebServer:
         )
         await self._show(client, session)
 
-    async def _delete_session(self, client: Client, name: str) -> None:
-        """Delete a chat — explicit and confirmed client-side, never bulk.
-        Replies with a refreshed session_list so the drawer re-renders.
-
-        Since #177 the log is MOVED to the trash rather than unlinked, so the
-        conversation and its command audit trail can be put back for 30 days.
-        Everything else about a delete is unchanged, including what it destroys
-        outright (the scratch workspace, the third-party skill runs, the
-        evidence blobs, the pin) — see the
-        trash section in session.py for why those are not held."""
+    async def _remove_chat(self, name: str, path: Path) -> bool:
+        """The delete itself, shared by the owner's own delete and a report
+        that replaces unopened ones: the log to the trash, the live session
+        closed, what the chat owned destroyed, every client told. False when
+        the log would not move — then nothing happened. The caller has already
+        decided the chat may go (idle, and whose word it is)."""
         session = self.sessions.get(name)
-        path = safe_session_path(self.state_dir, name)
-        if path is None or (session is None and not path.is_file()):
-            await client.ws.send_json(self._gone_error(name))
-            return
-        if session is not None and session.state() != "idle":
-            # Never kill work as a side effect of a delete.
-            await self._refuse(
-                client,
-                "task still running in that chat — "
-                "stop it (or let it finish) before deleting",
-                name=name,
-            )
-            return
         # The move comes FIRST, before any viewer is moved or the live session
         # closed, so a refusal here is a delete that truly did not happen: the
         # file is where it was, the session is open, every viewer is still on
@@ -5282,12 +5413,7 @@ class WebServer:
         if path.is_file():
             entry = await asyncio.to_thread(trash_session, self.state_dir, path)
             if entry is None:
-                # Nothing has happened yet, so say so rather than carrying on
-                # and broadcasting a deletion that did not take place.
-                await self._refuse(
-                    client, "could not delete that chat — its log file would not move", name=name
-                )
-                return
+                return False
         if session is not None:
             # Any client viewing the doomed session lands on a fresh empty one
             # (the ChatGPT/Claude-app mental model) — move each viewer so
@@ -5320,6 +5446,39 @@ class WebServer:
         self.pins.forget(name)
         self._roster_seq += 1
         self._broadcast({"type": "session_deleted", "name": name, "seq": self._roster_seq})
+        return True
+
+    async def _delete_session(self, client: Client, name: str) -> None:
+        """Delete a chat — explicit and confirmed client-side, never bulk.
+        Replies with a refreshed session_list so the drawer re-renders.
+
+        Since #177 the log is MOVED to the trash rather than unlinked, so the
+        conversation and its command audit trail can be put back for 30 days.
+        Everything else about a delete is unchanged, including what it destroys
+        outright (the scratch workspace, the third-party skill runs, the
+        evidence blobs, the pin) — see the
+        trash section in session.py for why those are not held."""
+        session = self.sessions.get(name)
+        path = safe_session_path(self.state_dir, name)
+        if path is None or (session is None and not path.is_file()):
+            await client.ws.send_json(self._gone_error(name))
+            return
+        if session is not None and session.state() != "idle":
+            # Never kill work as a side effect of a delete.
+            await self._refuse(
+                client,
+                "task still running in that chat — "
+                "stop it (or let it finish) before deleting",
+                name=name,
+            )
+            return
+        if not await self._remove_chat(name, path):
+            # Nothing has happened yet, so say so rather than carrying on
+            # and broadcasting a deletion that did not take place.
+            await self._refuse(
+                client, "could not delete that chat — its log file would not move", name=name
+            )
+            return
         await self._broadcast_trash()
         await self._send_sessions(client, "")
 
@@ -6235,9 +6394,23 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
                 {"error": f"brief over the {REPORT_NOTE_MAX_CHARS}-char cap"}, status_code=400
             )
 
+        # The unopened earlier report chats this report stands in for
+        # (`mailreport.supersedes`). Only a report delivery may name any: the
+        # licence to remove one is that this report repeats what it listed.
+        supersedes = body.get("supersedes")
+        if supersedes is not None:
+            if report is None or origin != "schedule" or meta.get("kind") != "report":
+                return JSONResponse({"error": "supersedes needs a scheduled report"},
+                                    status_code=400)
+            if (not isinstance(supersedes, list) or len(supersedes) > REPORT_SUPERSEDES_MAX
+                    or not all(isinstance(name, str) for name in supersedes)):
+                return JSONResponse(
+                    {"error": f"supersedes must be at most {REPORT_SUPERSEDES_MAX} chat names"},
+                    status_code=400)
+
         outcome = await self.launch_triggered(
             prompt, origin, meta, title=title, model_override=model_override,
-            report=report or "", brief=brief or "",
+            report=report or "", brief=brief or "", supersedes=tuple(supersedes or ()),
         )
         if outcome.status == scheduling.DEDUPED:
             return JSONResponse(
@@ -6258,7 +6431,9 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
             # prompt (which may aggregate private-session excerpts) on the
             # cloud default. 503 so the caller retries after fixing the model.
             return JSONResponse({"error": outcome.error}, status_code=503)
-        return JSONResponse({"session": outcome.session, "origin": origin})
+        return JSONResponse({"session": outcome.session, "origin": origin,
+                             **({"superseded": list(outcome.superseded)}
+                                if outcome.superseded else {})})
 
     async def launch_triggered(
         self,
@@ -6273,6 +6448,7 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
         psu_ua: str = "",
         report: str = "",
         brief: str = "",
+        supersedes: tuple[str, ...] = (),
     ) -> scheduling.TriggerOutcome:
         """THE ingress for a non-user session, past the token/origin gates.
         `POST /trigger` and the scheduler both come through here, so a
@@ -6341,6 +6517,7 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
                 source="monitor_snapshot",
             )
         present = ""
+        superseded: tuple[str, ...] = ()
         if report:
             # The daily inbox report (`mailreport`): it quotes strangers' mail
             # and the Reader's summaries of it, so it is OUTSIDE content — in
@@ -6353,7 +6530,10 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
             # And the turn's answer, composed by code: the owner reads the
             # brief (else, from an older sender, the report) as written, with
             # no model between (`Agent.present`), through the same sanitiser.
-            present = presented_report(brief or report)
+            # The new chat exists, so the unopened ones it stands in for can
+            # go — each only if this server's own facts say nobody used it.
+            superseded = await self._supersede_reports(supersedes, keep=session.name)
+            present = presented_report(brief or report, replaced=len(superseded))
         session.runner = asyncio.ensure_future(
             self._run_task(session, prompt, monitor=monitor, present=present)
         )
@@ -6361,7 +6541,41 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
             # Recorded only once the session actually exists, so a failed
             # open never poisons the key for the retry that would succeed.
             self._dedup_store(dedup_key, session.name)
-        return scheduling.TriggerOutcome(scheduling.STARTED, session=session.name)
+        return scheduling.TriggerOutcome(scheduling.STARTED, session=session.name,
+                                         superseded=superseded)
+
+    async def _supersede_reports(self, names: tuple[str, ...], *, keep: str) -> tuple[str, ...]:
+        """Remove the earlier report chats a new report stands in for (the
+        owner, 2026-11-29) — into Recently deleted, as his own delete would.
+        The caller's word that a chat is unopened is not enough: each must be,
+        by this server's own facts, a report chat he never looked at and
+        nobody used — no look in the seen ledger (one it still holds, or one
+        its floor says it forgot), no pin, nobody viewing it, idle, and a log
+        that is the delivery and nothing since. Anything else is left exactly as it
+        is. Returns the names removed."""
+        removed = []
+        for name in dict.fromkeys(names):
+            path = safe_session_path(self.state_dir, name)
+            if name == keep or path is None or not path.is_file():
+                continue
+            live = self.sessions.get(name)
+            if live is not None and (live.viewers or live.state() != "idle"):
+                continue
+            try:
+                last_write = path.stat().st_mtime
+            except OSError:
+                continue
+            if self.seen.stamp(name) or self.seen.floor() >= last_write:
+                continue
+            if self.pins.state(name):  # he pinned it: his word that it stays
+                continue
+            if not await asyncio.to_thread(unopened_report_log, path):
+                continue
+            if await self._remove_chat(name, path):
+                removed.append(name)
+        if removed:
+            await self._broadcast_trash()
+        return tuple(removed)
 
     async def fire_scheduled(self, request: scheduling.FireRequest) -> scheduling.TriggerOutcome:
         """The scheduler's way in: an ordinary `origin="schedule"` trigger

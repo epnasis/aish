@@ -72,6 +72,9 @@ class TriggerOutcome:
     status: str
     session: str = ""
     error: str = ""
+    # Unopened earlier report chats the seam removed for this one (the daily
+    # inbox report only; `docs/mail-assistant.md` §An unopened brief).
+    superseded: tuple[str, ...] = ()
 
     @property
     def opened(self) -> bool:

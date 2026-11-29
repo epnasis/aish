@@ -2394,6 +2394,10 @@ class SessionLog:
         from . import learning
 
         learning_chip = False
+        # The turn's answer was composed by CODE (`Agent.present`): its `done`
+        # says so, as it did live, which is what lets the client arm that
+        # answer's message actions and no other's (contract §3.22).
+        presented = False
 
         def model_call_edge(event: dict) -> str | None:
             kind = event.get("kind") if event.get("type") == "step" else None
@@ -2423,7 +2427,7 @@ class SessionLog:
 
         def flush() -> None:
             nonlocal steps, answer, open_turn, running_steps, failure, deliveries
-            nonlocal delivery_ids, delivery_shown, answer_id, learning_chip
+            nonlocal delivery_ids, delivery_shown, answer_id, learning_chip, presented
             if not open_turn:
                 return
             if deliveries and not failure:
@@ -2473,6 +2477,7 @@ class SessionLog:
                 steps, answer, open_turn, running_steps, failure = [], "", False, 0, ""
                 answer_id = ""
                 learning_chip = False
+                presented = False
                 return
             if running_steps > 0 and not answer:
                 # A step was still running and no final answer was reached — the
@@ -2491,6 +2496,8 @@ class SessionLog:
                 # refuse rather than guess at a cut point.
                 if answer_id:
                     done["answer"] = answer_id
+                if presented:
+                    done["presented"] = True
                 events.append(done)
             steps = []
             answer = ""
@@ -2498,6 +2505,7 @@ class SessionLog:
             open_turn = False
             running_steps = 0
             learning_chip = False
+            presented = False
 
         def emit_command(step: dict) -> None:
             """Splice a run_command's terminal-block framing around its `tool`
@@ -2632,6 +2640,8 @@ class SessionLog:
                     running_steps = max(0, running_steps - 1)
                 if sk == learning.LEARNING_STEP and open_turn:
                     learning_chip = bool(step.get("chip"))
+                if sk == "presented" and open_turn:
+                    presented = True
                 if sk in RENDERLESS_STEPS:
                     # Diagnostic / governance evidence, not transcript content:
                     # the browser telling the server it could not display

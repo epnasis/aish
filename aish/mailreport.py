@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any
 
 from . import mailcases, mailindex, mailreader, mailverdicts, mailview, paths, recipients, vocab
+from . import seen as seen_ledger
 
 Clean = Callable[[str], str]
 
@@ -115,6 +116,9 @@ FAILED = "failed"
 #: Only a delivery that made the chat records what it showed; a `deduped` answer
 #: means the day's chat was made earlier, by another attempt with its own report.
 SHOWN_STATUSES = (DELIVERED,)
+#: A delivered brief whose chat he never opened, as `shown_ledger` hands it to
+#: the build: what it listed was not shown to him. Never written to the file.
+UNOPENED = "unopened"
 TODAY_STATUSES = (DELIVERED, DEDUPED)  # a chat for the day exists
 #: The report's line in `/mail`: none delivered for this long after one
 #: existed is shown as a warning (one daily slot plus slack).
@@ -480,6 +484,8 @@ class Report:
     now: float
     since: float
     since_from: str  # "the last report" | "first report" | "--since"
+    # Delivered briefs he never opened, which this one stands in for.
+    absorbed: list[dict[str, Any]] = field(default_factory=list)
     needs: list[Item] = field(default_factory=list)  # one per LINE; folded mails ride on it
     yours: list[FollowUp] = field(default_factory=list)
     theirs: list[FollowUp] = field(default_factory=list)
@@ -894,7 +900,7 @@ def news_window(
     """(since, since_from, floor, shown): what counts as news for the next
     report — what it counts and the mail no line stands for. An open line is
     not news-gated (it is listed every morning while open)."""
-    ledger = read_ledger(state_dir)
+    ledger = shown_ledger(state_dir)
     strict = since is not None
     if since is None:
         last = last_shown(ledger)
@@ -946,7 +952,8 @@ def build(
     # reading membership as the items do: trusted only.
     closure = ctx.trusted_closure()
     report.judgements_unreadable = ctx.judgements_unreadable
-    ledger = read_ledger(state_dir)
+    ledger = shown_ledger(state_dir)
+    report.absorbed = absorbed(ledger)
     listed_before = ledger_digests(ledger, "digests")
     # Counted once, while news; kept apart from `digests` so that a counted
     # mail which later earns a fact still gets its line.
@@ -1887,6 +1894,8 @@ def render(report: Report, *, clean: Clean, account: str = "") -> str:
                      f"{report.unreadable_index} index file(s) could not be read and are "
                      "not in this report.")
     lines.append(_since_line(report))
+    if absorbed_line(report):
+        lines.append(absorbed_line(report))
     if miss_line(report):
         lines.append(miss_line(report))
     seen: dict[tuple[str, str], int] = {}
@@ -2134,9 +2143,15 @@ def _brief_what(line: Item, clean: Clean) -> str:
     return safe(clean, wanted, WORD_CHARS).capitalize()
 
 
+#: A message action: a button that belongs to its line and stays there — the
+#: press goes to the server as his own act on that item, never into the chat
+#: as a message (`docs/web-frontend.md` §Message actions).
+ACTION_SCHEME = "aish-action://"
+
+
 def _done_chip(anchor: str) -> str:
     ref = anchor[:REF_CHARS]
-    return (f" · [done](aish-reply://resolve ref {ref})"
+    return (f" · [done]({ACTION_SCHEME}resolve ref {ref})"
             if re.fullmatch(r"[0-9a-f]{12}", ref) else "")
 
 
@@ -2310,6 +2325,8 @@ def render_brief(report: Report, *, clean: Clean, account: str = "") -> str:
     now = report.now
     lines = [brief_headline(report)]
     lines += [f"WATCHER: {w}" for w in report.watcher_warnings]
+    if absorbed_line(report):
+        lines.append(absorbed_line(report))
     if report.unreadable_verdicts or report.unreadable_index:
         lines.append(f"{report.unreadable_verdicts + report.unreadable_index} store file(s) "
                      "could not be read and are not in this brief.")
@@ -2370,6 +2387,87 @@ def read_ledger(state_dir: os.PathLike | str) -> list[dict[str, Any]]:
         if isinstance(entry, dict):
             out.append(entry)
     return out
+
+
+def _looks(state_dir: os.PathLike | str) -> tuple[dict[str, float], float] | None:
+    """The seen ledger as its file says: (chat → when he last opened it, the
+    newest look it has forgotten). None when the file is absent or unreadable
+    — then nothing is known about any look. Read-only; aish-web writes it."""
+    try:
+        raw = json.loads(seen_ledger.ledger_path(Path(state_dir)).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("seen"), dict):
+        return None
+    stamps = {str(name): _f(at) for name, at in raw["seen"].items()}
+    return stamps, _f(raw.get("floor"))
+
+
+def shown_ledger(state_dir: os.PathLike | str) -> list[dict[str, Any]]:
+    """The ledger as the build reads it: a delivered brief whose chat he never
+    opened is `UNOPENED`, so nothing it listed counts as shown and the next
+    brief says it again (the owner, 2026-11-29: *"I don't want to read 7 days
+    worth of reviews independently"*). Opened is the seen ledger's fact — a
+    look at that chat at or after the brief was built, or a forgotten look the
+    ledger's floor covers. With no seen ledger, or an entry that names no
+    chat, the brief counts as shown: the side that repeats nothing and has
+    nothing removed."""
+    ledger = read_ledger(state_dir)
+    looks = _looks(state_dir)
+    if looks is None:
+        return ledger
+    stamps, floor = looks
+    out = []
+    for entry in ledger:
+        session, at = str(entry.get("session") or ""), _f(entry.get("at"))
+        opened = (stamps[session] >= at) if session in stamps else floor >= at
+        if entry.get("status") in SHOWN_STATUSES and session and at and not opened:
+            entry = {**entry, "status": UNOPENED}
+        out.append(entry)
+    return out
+
+
+def absorbed(ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The unopened briefs since the last one he opened — what this brief
+    stands in for — oldest first."""
+    out: list[dict[str, Any]] = []
+    for entry in reversed(ledger):
+        if entry.get("status") in SHOWN_STATUSES:
+            break
+        if entry.get("status") == UNOPENED:
+            out.append(entry)
+    return out[::-1]
+
+
+#: How many chats one delivery names (the server's own cap,
+#: `server.REPORT_SUPERSEDES_MAX`), and how many deliveries may name the same
+#: chat: one the server keeps (pinned, used, recovered) is not asked forever.
+SUPERSEDES_MAX = 31
+SUPERSEDES_ASKS = 3
+
+
+def supersedes(ledger: list[dict[str, Any]]) -> list[str]:
+    """The chats of unopened briefs the server is asked to remove (it
+    decides): not one an earlier delivery was told was removed, nor one
+    already asked for `SUPERSEDES_ASKS` times; the newest `SUPERSEDES_MAX`."""
+    gone = {name for entry in ledger for name in entry.get("superseded") or ()}
+    asked: dict[str, int] = {}
+    for entry in ledger:
+        for name in entry.get("supersede_asked") or ():
+            asked[name] = asked.get(name, 0) + 1
+    names = [str(e.get("session")) for e in ledger if e.get("status") == UNOPENED]
+    return [n for n in dict.fromkeys(names)
+            if n not in gone and asked.get(n, 0) < SUPERSEDES_ASKS][-SUPERSEDES_MAX:]
+
+
+def absorbed_line(report: Report) -> str:
+    """Said under the headline when this brief stands in for unopened ones."""
+    count = len(report.absorbed)
+    if not count:
+        return ""
+    since = day_words(_f(report.absorbed[0].get("at")))
+    return (f"Covers {count} earlier brief(s) you had not opened (since {since}): "
+            "what they listed is listed here.")
 
 
 def last_shown(ledger: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -2438,6 +2536,7 @@ class Delivery:
     session: str = ""
     error: str = ""
     attempts: int = 0
+    superseded: tuple[str, ...] = ()  # the chats the server says it removed
 
 
 Post = Callable[[str, bytes, int], tuple[int, Mapping[str, str], bytes]]
@@ -2461,6 +2560,7 @@ def deliver(
     sleep: Callable[[float], None] = time.sleep,
     key_suffix: str = "",
     brief: str = "",
+    supersedes: list[str] | None = None,
 ) -> Delivery:
     """`POST /trigger` — the guarded ingress. Retried on a 429/503 or a
     transport failure (`RETRY_WAITS_S`), because the next slot is a day away.
@@ -2476,6 +2576,9 @@ def deliver(
         "title": f"Inbox report — {day_words(report.now)}",
         "report": text,  # the working copy: the kept note the chat's model reads
         **({"brief": brief} if brief else {}),  # what the owner reads, presented
+        # Unopened earlier report chats this one stands in for; the server
+        # removes those its own facts agree on, and answers which.
+        **({"supersedes": supersedes} if supersedes else {}),
     }
     body = json.dumps(payload, ensure_ascii=False).encode()
     url = f"{base.rstrip('/')}/trigger?token={urllib.parse.quote(token)}"
@@ -2494,8 +2597,11 @@ def deliver(
                 except ValueError:
                     data = {}
                 data = data if isinstance(data, dict) else {}
+                removed = data.get("superseded")
                 return Delivery(DEDUPED if data.get("deduped") else DELIVERED,
-                                session=str(data.get("session") or ""), attempts=attempt)
+                                session=str(data.get("session") or ""), attempts=attempt,
+                                superseded=tuple(str(n) for n in removed)
+                                if isinstance(removed, list) else ())
             status_word, error = FAILED, f"POST /trigger answered HTTP {status}"
             if status not in (429, 503):
                 return Delivery(FAILED, error=error, attempts=attempt)
@@ -2620,13 +2726,16 @@ def run(
             entry["paysig"] = signatures
         if pairs_unrecorded:
             entry["bank"]["pairs_unrecorded"] = pairs_unrecorded
+        replaces = supersedes(shown_ledger(state_dir)) if since is None else []
         if not token:
             delivery = Delivery(FAILED, error="no /trigger token (Keychain aish/AISH_WEB_TOKEN "
                                               "or env) — nothing was sent")
         else:
             delivery = deliver(report, text, base=base, token=token, post=post, sleep=sleep,
                                brief=brief,
-                               key_suffix="" if since is None else f":since:{int(since)}")
+                               key_suffix="" if since is None else f":since:{int(since)}",
+                               # A `--since` run is an extra look, not the day's brief.
+                               supersedes=replaces)
         entry.update(status=delivery.status, session=delivery.session, error=delivery.error,
                      attempts=delivery.attempts)
         if delivery.status in SHOWN_STATUSES:
@@ -2636,6 +2745,12 @@ def run(
             if brief:
                 entry["brief"] = report.brief_sections()
             entry["trust_offers"] = report.trust_offer_keys(brief=bool(brief))
+            if report.absorbed:
+                entry["absorbed"] = [str(e.get("session")) for e in report.absorbed]
+            if delivery.superseded:
+                entry["superseded"] = list(delivery.superseded)
+            if replaces and delivery.status == DELIVERED:
+                entry["supersede_asked"] = replaces
         append_ledger(state_dir, entry)
         flush_counters(state_dir, now)
     out(json.dumps({k: v for k, v in entry.items()

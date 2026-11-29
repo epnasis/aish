@@ -241,6 +241,12 @@ function ledgerWorld({ socket = "open" } = {}) {
     // being a viewer of that chat. Neither leaves anything on screen for a
     // receipt to take back, and neither consents to anything (#295 P1).
     browser_watch: "fails safe",
+    // ASKS WHAT TO DRAW ([MESSAGE-ACTIONS]). The buttons of a brief are drawn
+    // from the item store's answer; a question that goes missing leaves them
+    // as they were drawn — open and pressable — and a press is answered with
+    // the store's state anyway. Nothing is claimed on screen ahead of the
+    // reply. The PRESS itself goes through act().
+    item_states: "fails safe",
   };
 
   const bare = [...src.matchAll(/send\(\{ type: "([a-z_]+)"/g)].map((m) => m[1]);

@@ -72,6 +72,7 @@ function shareWorld() {
       stripAttachmentNotes: (text) => text,
       highlightFences() {},
       attachAnswerTools() {},
+      settleItemActions() {},
       anchorAnswer() {},
       renderAnswerFrame() {},
       renderAnswerNow() {},

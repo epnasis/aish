@@ -773,6 +773,20 @@ The key row is Blink-SmarterKeys-style: sticky-left `esc`/`ctrl`/`tab`, sticky-r
 
 A chip's label and payload come from **model output**, and a chip sends on ONE TAP. `submitInput` routed any leading `/` through `handleSlash`, so under prompt injection a hostile fetched page could render a friendly *"Sign in to continue"* chip that opened aish's own remote-browser login sheet pointed at a credential-harvesting URL — borrowing precisely the trust that sheet is designed to have. Slash commands are privileged local actions and must be **typed by the human**: a chip carrying one is now sent as ordinary message text. `tests/js/test_chip_never_commands.js` pins both directions, since the typed path must keep working.
 
+## Message actions
+
+### `[MESSAGE-ACTIONS]` — a button that belongs to its line and stays
+
+The daily brief is a list, and each line carried a `[done]` quick reply. A quick reply is built to end a turn: tapping one sends its words as a message and `retireQuickReplies` removes every chip on screen — so the first `done` worked and the other seven vanished, and each press cost a model turn (the owner, 2026-11-29). That is the wrong mechanism, not a bug in it. Every chat platform has two: **suggested replies**, one-shot, posted as the user (Bot Framework `suggestedActions` — *"will disappear after the user makes a selection"*; Telegram's reply keyboard; Messenger quick replies), and **message actions**, attached to a message, persistent, whose press is an out-of-band event to a handler and whose message is then redrawn in place (Telegram inline keyboards: *"pressing buttons on inline keyboards doesn't send messages to the chat"*; Slack Block Kit buttons; Adaptive Cards `Action.Execute`; ChatKit widget actions). aish had only the first. This is the second, named as the industry names it.
+
+- **The link**: `[label](aish-action://<verb> ref <12 hex>)`, verbs `resolve` | `restore`, closed in `INLINE_RE` itself (groups 14–16, appended last so no group number moves).
+- **Who may make one: only code.** The link renders as inert text (`itemActionMark`, a span holding the label) on every render path. Buttons exist only after a turn's `done` carries `presented: true` — the answer was composed by aish's code with no model call (`Agent.present`; live from `_run_task`, cold from the `presented` record, trace contract §3.22) — and `armItemActions` runs on THAT answer's element alone, after its last re-render. A model that writes the link, in the same chat or any other, gets its label as plain words. The server's report allowlist admits only `aish-action://resolve ref <12 hex>`.
+- **A press is an action, never a message**: `{type: "item_action", verb, ref}` through `act` (so a press that never left says so). Nothing is typed, no turn starts, no quick reply is retired, the chat is not claimed.
+- **The state drawn is the server's, never this screen's memory of a press.** `item_states` (`ref → done | open | gone`) is asked for on arming and whenever a non-replayed turn ends, and pushed to every client after a press — one owner, one state. The press is drawn at once (pending) and the server's answer is what stays; a lost or refused press puts the line back and says why. `done` draws *✓ done · undo* and dims the line; `gone` disables the button with a title.
+- **Undo, not a confirmation** (the routine, reversible case). The one confirmation: the server answers `confirm` when the item carries a caution mark as of the press, and the shared `askConfirm` dialog shows the server's sentence.
+
+`tests/js/test_message_actions.js`, `tests/test_item_action_button.py`. Not handled: the terminal client prints the link as text.
+
 ## Remote browser view
 
 ### It is a browser, so it looks like one

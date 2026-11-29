@@ -63,6 +63,7 @@ function turnWorld() {
       stripAttachmentNotes: (text) => text,
       highlightFences() {},
       attachAnswerTools() {},
+      settleItemActions() {},
       anchorAnswer() {},
       renderAnswerFrame() {}, // replaced below, once renderAnswerNow's stub exists
       collapseTimelineForAnswering() {},

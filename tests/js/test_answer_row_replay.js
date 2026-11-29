@@ -227,6 +227,7 @@ function world() {
     renderMarkdown: (t) => ({ md: t, textContent: t }),
     highlightFences() {},
     attachAnswerTools() {},
+    settleItemActions() {},
     onHello() {}, onReplay() {}, settleFreshShares() {},
     addAnsiMsg() {}, traceStream() {}, onCommandStart() {}, onCommandEnd() {},
     addWorkspaceNote() {}, addRedactedMsg() {}, markRating() {}, onAck() {},
