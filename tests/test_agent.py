@@ -4649,6 +4649,23 @@ class TestPluginTools:
             for m in tool_messages(agent.messages)
         )
 
+    def test_nudge_sees_past_leading_env_assignments(self, tmp_path):
+        self._write_tool_wraps(tmp_path, "greeter", "echo hi")
+        agent, _ = make_agent(
+            [
+                model_says(tool_calls=[
+                    tool_call("run_command", command="env A=1 B_DIR=~/x echo hi there")
+                ]),
+                model_says("done"),
+            ],
+            cwd=str(tmp_path),
+        )
+        agent.run_task("go")
+        assert any(
+            "greeter" in m["content"] and "prefer" in m["content"]
+            for m in tool_messages(agent.messages)
+        )
+
     def test_wraps_no_nudge_when_command_differs(self, tmp_path):
         self._write_tool_wraps(tmp_path, "greeter", "echo hi")
         agent, _ = make_agent(

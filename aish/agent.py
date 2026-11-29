@@ -16467,7 +16467,16 @@ class Agent:
         """The name of an available plugin tool that declares (via `prefer_over`)
         it should be used instead of this raw command, or None. Nudges the model
         off re-composing a command a reliable tool already covers (issue #140)."""
-        cmd = " ".join(command.split())
+        # Past a leading `env` and `VAR=value` words: the gws skill tells the
+        # model to prefix every gws command with two of them, and a nudge
+        # matched on the first word never fired for one (owner session
+        # 2026-11-19: three raw `gws drive` commands, drive_list never named).
+        # A quoted value holding a space leaves a fragment and no match —
+        # silence, which is all a missed advisory costs.
+        words = command.split()
+        while words and (words[0] == "env" or _ASSIGNMENT.match(words[0])):
+            words.pop(0)
+        cmd = " ".join(words)
         for prefix, name in self._tool_prefer:
             p = " ".join(prefix.split())
             if p and (cmd == p or cmd.startswith(p + " ")):
