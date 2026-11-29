@@ -1703,8 +1703,8 @@ PARTIAL_MENU_REMINDER = (
 # message, by the same ranking a selected menu used to hand over as
 # definitions. Names only; `read_tool` is how the model looks.
 CLOSEST_TOOLS_REMINDER = (
-    "<system-reminder>Tools under MORE TOOLS whose descriptions are closest to "
-    "this message: {names}. If one fits, read_tool it and use it instead of "
+    "<system-reminder>Tools under MORE TOOLS that rank nearest this message by "
+    "name or description: {names}. If one fits, read_tool it and use it instead of "
     "improvising with run_command.</system-reminder>"
 )
 # Appended to the result of a card the owner answered WITH A COMMENT, when his
@@ -1715,6 +1715,13 @@ OWNER_WORDS_HINT_MENU = (
     "\n\n[aish: by name or description, the user's comment matches tools you were "
     "not handed: {names}. They are in your tool list from your next call. If one "
     "does what the comment asks, you MUST call it instead of a shell command.]"
+)
+# On a DENIED card: the stop gate refuses every call until a text answer ends
+# the task, so this names the tools and orders nothing.
+OWNER_WORDS_HINT_DENIED = (
+    "\n\n[aish: by name or description, the user's comment matches these tools: "
+    "{names}. Do not call anything now. Name them in your answer if one would do "
+    "what the comment asks.]"
 )
 OWNER_WORDS_HINT_INDEX = (
     "\n\n[aish: by name or description, the user's comment matches these tools "
@@ -4986,6 +4993,8 @@ class Agent:
         # chat's model never received (found in delivery review).
         self._held_harness.clear()
         self._drawn_at_start = []
+        # …and so do the tools a denied card's comment named for "the next task".
+        self._hinted_for_next = []
         self.context_fill = None
         # The terminal's /new and /resume reset and then switch the session
         # log, so the next estimate may look for evidence in a different chat.
@@ -8447,12 +8456,17 @@ class Agent:
         if not names:
             return ""
         listed = ", ".join(names)
+        if carry:
+            # A denial: every tool call is refused until the model answers in
+            # text, and that answer ends the task. So nothing is ordered now.
+            if not self._index_mode():
+                self._hinted_for_next = list(names)
+            self._note(f"⚑ the user's comment points at: {listed}")
+            return OWNER_WORDS_HINT_DENIED.format(names=listed)
         if self._index_mode():
             return OWNER_WORDS_HINT_INDEX.format(names=listed)
         for name in names:
             self._menu.admit(name, tool_menu.HINTED)
-        if carry:
-            self._hinted_for_next = list(names)
         self._note(f"⚑ the user's comment points at: {listed}; added to the menu")
         return OWNER_WORDS_HINT_MENU.format(names=listed)
 
@@ -8556,6 +8570,7 @@ class Agent:
         mode, via = tool_menu.requested_mode()
         if mode == tool_menu.MODE_ALL:
             self._menu = None
+            self._hinted_for_next = []  # everything is declared; nothing to carry
             if via in (tool_menu.VIA_CONFIG_UNREADABLE, tool_menu.VIA_CONFIG_UNKNOWN):
                 # Said, not only recorded: the owner asked for nothing, and is
                 # getting the full menu because his config could not be used.
@@ -8580,11 +8595,9 @@ class Agent:
             # yes, which arrives as the NEXT task; a menu without it would
             # have built that miss itself (docs/tool-menu.md, `core`).
             required.append("import_skill")
-        if self._hinted_for_next:
-            # His comment on a card he DENIED named these; the denial ended
-            # that task, so this is the first one that can hold them.
-            required += self._hinted_for_next
-            self._hinted_for_next = []
+        # His comment on a card he DENIED named these; the denial ended that
+        # task, so this is the first one that can hold them.
+        carried, self._hinted_for_next = self._hinted_for_next, []
         if self.holds_kept_outside_note():
             # The daily inbox report's chat (#142 W5): what the owner says
             # there is about his mail, its cases and his standing preferences,
@@ -8620,7 +8633,7 @@ class Agent:
             scores, error = self._tool_scorer()
             self._menu = tool_menu.select(
                 full, task, query,
-                core=core, required=required, continuity=continuity,
+                core=core, required=required, continuity=continuity, hinted=carried,
                 scores=scores, error=error,
             )
         self._menu_full_names = frozenset(_menu_names(full))

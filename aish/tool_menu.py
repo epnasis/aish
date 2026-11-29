@@ -311,7 +311,7 @@ def index_text(
         return ""
     return (
         "MORE TOOLS\n"
-        "Your tool list holds only the tools used most. aish has every tool below "
+        "Your tool list holds only some of aish's tools. aish has every tool below "
         "as well; they work exactly like the listed ones. To use one you MUST "
         f"first call {READ_TOOL} with its name to get its arguments, then call "
         f"{USE_TOOL} with that name and the arguments as a JSON object. Example: "
@@ -408,7 +408,10 @@ def unwrap(arguments: object) -> tuple[str, dict] | str:
     if not name:
         return f"ERROR: {USE_TOOL} needs name — the exact name of the tool to call."
     if name in (USE_TOOL, READ_TOOL):
-        return f"ERROR: call {name} directly, not through {USE_TOOL}."
+        return (
+            f"ERROR: {USE_TOOL} takes the name of a tool under MORE TOOLS, not "
+            f"{name}. Nothing ran."
+        )
     raw = args.get("arguments_json")
     if raw is None:
         raw = args.get("arguments", "{}")
@@ -434,7 +437,7 @@ def hint(
     scores: Callable[[str, list], dict | None] | None = None,
 ) -> list[str]:
     """Tools the owner's own words point at, most likely first; [] when they
-    point at none. A tool's name or family written out as a word always counts.
+    point at none. A tool's full name written out always counts.
     Similarity counts only above the calibrated floor AND when the best tool
     stands clear of the field — a comment that is close to everything names
     nothing. Never a menu change by itself, and never fed anything but words
@@ -444,7 +447,7 @@ def hint(
     if not lines or not text.strip():
         return []
     padded = skills._pad_words(text)
-    named = [line.name for line in lines if _name_hit(line.name, padded)]
+    named = [line.name for line in lines if _written_out(line.name, padded)]
     # Ranked over EVERY tool, the held ones included: whether the best tool
     # stands clear is a fact about the whole field, and a comment about a tool
     # the model already holds must not promote the next-nearest unheld one.
@@ -460,6 +463,18 @@ def hint(
         if top >= HINT_FLOOR and top - fifth >= HINT_PEAK:
             close = [name for score, _, name in ranked if score >= top - HINT_BAND]
     return [n for n in dict.fromkeys([*close, *named]) if n not in skip][:HINT_MAX]
+
+
+def _written_out(name: str, text_padded: str) -> bool:
+    """A tool's full name in the text, as written or with its `_` as spaces —
+    and only a name of two words or more. Narrower than `_name_hit` on purpose:
+    a comment is a sentence, and `plan`, `cases`, `agent` or a family prefix
+    like `drive` are ordinary words in one ("in both cases", "drive to the
+    office")."""
+    cf = name.casefold()
+    if "_" not in cf:
+        return False
+    return f" {cf} " in text_padded or f" {cf.replace('_', ' ')} " in text_padded
 
 
 def closest(
@@ -505,6 +520,7 @@ def select(
     core: Iterable[str] = CORE_TOOLS,
     required: Iterable[str] = (),
     continuity: Iterable[str] = (),
+    hinted: Iterable[str] = (),
     scores: Callable[[str, list], dict | None] | None = None,
     error: Callable[[], str | None] | None = None,
     top_k: int | None = None,
@@ -518,7 +534,9 @@ def select(
     order = {line.name: i for i, line in enumerate(lines)}
     k = RELEVANT_TOP_K if top_k is None else top_k
     selection = Selection(mode=MODE_LEXICAL, full_count=len(lines), top_k=k)
-    for how, names in ((CORE, core), (REQUIRED, required), (CONTINUITY, continuity)):
+    for how, names in (
+        (CORE, core), (REQUIRED, required), (CONTINUITY, continuity), (HINTED, hinted),
+    ):
         for name in names:
             if name in order:
                 selection.admit(name, how)
