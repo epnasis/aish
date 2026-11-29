@@ -832,6 +832,20 @@ class TestTheIndexArm:
         (result,) = [m for m in agent.messages if m.get("role") == "tool"]
         assert str(result["content"]).startswith(agent_module.tools.UNKNOWN_TOOL_PREFIX)
 
+    def test_guessed_arguments_are_refused_with_the_tools_definition(self, tmp_path):
+        agent, _, _ = logged_agent(
+            [model_says(tool_calls=[use_tool("drive_list", '{"q": "lease"}')]),
+             model_says("done")],
+            tmp_path,
+        )
+        agent._refresh_plugin_tools()
+        add_plugin(agent, "drive_list", "Search Google Drive files.")
+        agent.run_task("hello")
+        (result,) = [m for m in agent.messages if m.get("role") == "tool"]
+        text = str(result["content"])
+        assert "unknown arg 'q'" in text
+        assert "This is the tool's definition:\n## drive_list" in text
+
     def test_use_tool_cannot_name_a_meta_tool(self):
         said = tool_menu.unwrap({"name": tool_menu.USE_TOOL, "arguments_json": "{}"})
         assert isinstance(said, str) and "Nothing ran" in said

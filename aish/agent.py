@@ -16762,6 +16762,16 @@ class Agent:
         problem = tool_plugins.validate_args(tool, args)
         if problem is not None:
             self._note(f"→ {tool.name}: {problem}")
+            if self._index_mode() and self._menu is not None and tool.name not in self._menu.names:
+                # The model called a tool it holds no definition for and
+                # guessed its arguments (replay 20261129-224816: a local model
+                # never called read_tool, and ten such calls were refused one
+                # wrong name at a time). Hand it the definition with the
+                # refusal, so the next call is the right one.
+                definition, _missing = tool_menu.describe(
+                    self._full_menu(), [tool.name], self._menu_families
+                )
+                problem = f"{problem}\n\nThis is the tool's definition:\n{definition}"
             return tools.ToolOutcome(
                 problem,
                 status=tools.STATUS_FAILED,
