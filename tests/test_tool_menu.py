@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -728,3 +729,222 @@ class TestTheModelIsToldItsMenuIsPartial:
         assert "read_docs" not in sent_names(chat, 0)
         result = [m for m in agent.messages if m.get("role") == "tool"][0]
         assert "doc" in str(result["content"])
+
+
+def _index_mode():
+    home = config_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text('tool_menu = "index"\n')
+
+
+def use_tool(name: str, arguments_json: str):
+    return SimpleNamespace(function=SimpleNamespace(
+        name=tool_menu.USE_TOOL, arguments={"name": name, "arguments_json": arguments_json}
+    ))
+
+
+def _system(chat, call: int = 0) -> str:
+    return str(chat.calls[call]["messages"][0]["content"])
+
+
+class TestTheIndexArm:
+    """The fixed-prefix arm: core + two meta-tools declared, every other tool
+    one line of an index in the system message, read with `read_tool` and
+    called through `use_tool`. Nothing joins the tool list mid-task."""
+
+    @pytest.fixture(autouse=True)
+    def _index(self):
+        _index_mode()
+
+    def test_core_and_two_meta_tools_and_the_rest_in_the_system_message(self, tmp_path):
+        agent, chat, records = logged_agent([model_says("done")], tmp_path)
+        agent.run_task("search my gmail for invoices")
+        names = sent_names(chat)
+        assert names[-2:] == [tool_menu.READ_TOOL, tool_menu.USE_TOOL]
+        assert set(names[:-2]) <= set(tool_menu.CORE_TOOLS)
+        system = _system(chat)
+        assert "MORE TOOLS" in system
+        assert "\n- read_docs: " in system and "\n- read_url: " not in system
+        menu = of_kind(records, "context")[0]["menu"]
+        assert menu["mode"] == tool_menu.MODE_INDEX and menu["via"] == "config"
+
+    def test_the_head_of_the_request_is_the_same_bytes_for_every_task(self, tmp_path):
+        agent, chat, _ = logged_agent([model_says("one"), model_says("two")], tmp_path)
+        agent.run_task("search my gmail for invoices")
+        agent.run_task("what is the weather in Lisbon tomorrow")
+        assert json.dumps(chat.calls[0]["tools"]) == json.dumps(chat.calls[1]["tools"])
+        assert _system(chat, 0) == _system(chat, 1)
+
+    def test_read_tool_returns_the_definition_and_changes_nothing(self, tmp_path):
+        agent, chat, _ = logged_agent(
+            [
+                model_says(tool_calls=[tool_call(tool_menu.READ_TOOL, names="read_docs, nope")]),
+                model_says("done"),
+            ],
+            tmp_path,
+        )
+        agent.run_task("hello")
+        (result,) = [m for m in agent.messages if m.get("role") == "tool"]
+        text = str(result["content"])
+        assert "## read_docs" in text and '"command"' in text
+        assert 'use_tool(name="read_docs"' in text
+        assert "No such tool in this session: nope" in text
+        assert sent_names(chat, 0) == sent_names(chat, 1)
+
+    def test_use_tool_is_a_call_to_the_tool_it_names(self, tmp_path, read_docs_stub):
+        agent, chat, records = logged_agent(
+            [
+                model_says(tool_calls=[use_tool("read_docs", '{"command": "ls"}')]),
+                model_says("done"),
+            ],
+            tmp_path,
+        )
+        assert agent.run_task("hello") == "done"
+        (result,) = [m for m in agent.messages if m.get("role") == "tool"]
+        assert result["tool_name"] == "read_docs" and "doc" in str(result["content"])
+        (step,) = [r for r in records if r.get("kind") == "tool"]
+        assert step["name"] == "read_docs" and step["ok"] is True and step["off_menu"] is True
+        (call,) = [r for r in records if r.get("kind") == "call"]
+        assert call["name"] == "read_docs" and call["args"] == {"command": "ls"}
+        assert sent_names(chat, 0) == sent_names(chat, 1), "the tool list is fixed"
+
+    def test_arguments_that_are_not_json_run_nothing_and_say_so(self, tmp_path, monkeypatch):
+        ran = []
+        monkeypatch.setattr(agent_module.tools, "read_docs", lambda *a, **k: ran.append(a) or "x")
+        agent, _, _ = logged_agent(
+            [
+                model_says(tool_calls=[use_tool("read_docs", "{command: ls")]),
+                model_says("done"),
+            ],
+            tmp_path,
+        )
+        agent.run_task("hello")
+        (result,) = [m for m in agent.messages if m.get("role") == "tool"]
+        assert str(result["content"]).startswith("ERROR: arguments_json for read_docs")
+        assert ran == []
+
+    def test_an_unattended_session_is_neither_shown_nor_given_a_withheld_tool(self, tmp_path):
+        agent, chat, _ = logged_agent(
+            [
+                model_says(tool_calls=[tool_call(tool_menu.READ_TOOL, names="schedule_task")]),
+                model_says(tool_calls=[use_tool("schedule_task", "{}")]),
+                model_says("done"),
+            ],
+            tmp_path, origin="trigger", approve_tool=lambda *_a, **_k: True,
+        )
+        agent.run_task("hello")
+        system = _system(chat)
+        for name in ("schedule_task", "find_skill", "use_skill", "forget_memory"):
+            assert f"- {name}:" not in system
+        read, used = [str(m["content"]) for m in agent.messages if m.get("role") == "tool"]
+        assert "No such tool in this session: schedule_task" in read
+        assert used.startswith(agent_module.SCHEDULE_ONLY_FROM_OWNER)
+
+    def test_the_tools_nearest_his_message_are_named_only_for_his_task(self, tmp_path):
+        index = FakeIndex({"find the contract in my drive": {"read_docs": 0.9}})
+        agent, chat, _ = logged_agent(
+            [model_says("one"), model_says("two")], tmp_path, semantic=index
+        )
+        agent.run_task("find the contract in my drive")
+        reminder = "\n".join(str(m["content"]) for m in chat.calls[0]["messages"][1:])
+        assert "closest to this message: read_docs" in reminder
+        agent.task_from_owner = False
+        agent.run_task("find the contract in my drive")
+        later = "\n".join(str(m["content"]) for m in chat.calls[1]["messages"][-3:])
+        assert later.count("closest to this message") == 0
+
+    def test_outside_the_index_arm_the_meta_tools_do_not_exist(self, tmp_path):
+        (config_home() / "config.toml").unlink()
+        agent, _, _ = logged_agent(
+            [
+                model_says(tool_calls=[tool_call(tool_menu.READ_TOOL, names="read_docs")]),
+                model_says("done"),
+            ],
+            tmp_path,
+        )
+        agent.run_task("hello")
+        (result,) = [m for m in agent.messages if m.get("role") == "tool"]
+        assert str(result["content"]).startswith(agent_module.tools.UNKNOWN_TOOL_PREFIX)
+
+
+class TestTheOwnersWordsNameATool:
+    """A comment typed into a card is the owner's own words. When they point
+    at a tool the model is not holding, the result says so and — under a
+    selected menu — the tool joins it. Owner session 2026-11-19: "Google
+    drive", twice, and no Drive tool was ever handed over."""
+
+    COMMENT = "Google drive"
+
+    def _agent(self, tmp_path, decision, table, responses=None):
+        agent, chat, records = logged_agent(
+            responses or [
+                model_says(tool_calls=[tool_call("run_command", command="find ~ -name x")]),
+                model_says("done"),
+                model_says("done"),
+            ],
+            tmp_path, approve=lambda _cmd: decision,
+            semantic=FakeIndex({self.COMMENT: table}),
+        )
+        agent._refresh_plugin_tools()  # scanned once, so the stand-ins below stay
+        add_plugin(agent, "drive_list", "Search Google Drive files.")
+        add_plugin(agent, "drive_read", "Read one Google Drive file.")
+        return agent, chat, records
+
+    def test_an_approval_with_a_comment_hands_over_the_tools_it_names(self, tmp_path):
+        from aish.approval import Approved
+
+        agent, chat, _ = self._agent(
+            tmp_path, Approved(self.COMMENT), {"drive_list": 0.55, "drive_read": 0.52}
+        )
+        agent.run_task("check the tenant's lease")
+        assert "drive_list" not in sent_names(chat, 0)
+        (result,) = [m for m in agent.messages if m.get("role") == "tool"]
+        assert "matches tools you were not handed: drive_list, drive_read" in str(result["content"])
+        assert {"drive_list", "drive_read"} <= set(sent_names(chat, 1))
+        assert agent._menu.category["drive_list"] == tool_menu.HINTED
+
+    def test_words_close_to_everything_name_nothing(self, tmp_path):
+        from aish.approval import Approved
+
+        flat = {"drive_list": 0.55, "drive_read": 0.54, "read_docs": 0.53,
+                "remember": 0.52, "create_skill": 0.51, "write_file": 0.5}
+        agent, chat, _ = self._agent(tmp_path, Approved("why?"), flat)
+        agent._tool_index = FakeIndex({"why?": flat})
+        agent.run_task("check the tenant's lease")
+        (result,) = [m for m in agent.messages if m.get("role") == "tool"]
+        assert "[aish: by name or description" not in str(result["content"])
+        assert "drive_list" not in sent_names(chat, 1)
+
+    def test_a_tool_written_out_by_name_counts_with_no_embedder(self, tmp_path):
+        from aish.approval import Approved
+
+        agent, chat, _ = self._agent(tmp_path, Approved("use the drive tools"), {})
+        agent.semantic = None
+        agent._tool_index = None
+        agent.run_task("check the tenant's lease")
+        assert {"drive_list", "drive_read"} <= set(sent_names(chat, 1))
+
+    def test_a_denial_ends_the_task_so_the_next_one_holds_the_tools(self, tmp_path):
+        from aish.approval import Denied
+
+        agent, chat, _ = self._agent(
+            tmp_path, Denied(self.COMMENT), {"drive_list": 0.55},
+            responses=[
+                model_says(tool_calls=[tool_call("run_command", command="find ~ -name x")]),
+                model_says("understood"),
+                model_says("done"),
+            ],
+        )
+        agent.run_task("check the tenant's lease")
+        agent.run_task("go on")
+        assert "drive_list" in sent_names(chat, 2)
+
+    def test_under_the_index_arm_the_line_points_at_read_tool_and_nothing_joins(self, tmp_path):
+        from aish.approval import Approved
+
+        _index_mode()
+        agent, chat, _ = self._agent(tmp_path, Approved(self.COMMENT), {"drive_list": 0.55})
+        agent.run_task("check the tenant's lease")
+        (result,) = [m for m in agent.messages if m.get("role") == "tool"]
+        assert "under MORE TOOLS: drive_list" in str(result["content"])
+        assert sent_names(chat, 0) == sent_names(chat, 1)

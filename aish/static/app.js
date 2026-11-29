@@ -3175,6 +3175,7 @@ function replayedTurnStart(event) {
 const HARNESS_SOURCES = {
   prefer_tool: ["guide", "Pointed it at a tool instead of the raw command"],
   plan_denial: ["guide", "Asked it to revisit the plan after your denial"],
+  tool_hint: ["guide", "Pointed it at tools your comment matched"],
   answer_check: ["enforce", "Asked for the answer again — a check was not met"],
   image_check: ["inform", "Told it pictures in its answer will not display"],
   step_limit: ["enforce", "Stopped at the step limit"],

@@ -9,6 +9,7 @@ CALLABLE — only which schemas are sent.
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
@@ -72,6 +73,29 @@ MODE_LEXICAL = "lexical"
 MODE_CATALOG = "catalog"
 LOAD_TOOL = "load_tool"
 CATALOG_LINE_CHARS = 100
+#: The fixed-prefix arm: core as full definitions and nothing else declared
+#: but two meta-tools; every other tool is one line of an index in the system
+#: message, read with `read_tool` and called through `use_tool`. Nothing in the
+#: request's head changes between tasks or chats.
+MODE_INDEX = "index"
+READ_TOOL = "read_tool"
+USE_TOOL = "use_tool"
+INDEX_LINE_CHARS = 60
+#: How many of the tools closest to the owner's message a task's reminder names.
+INDEX_HINT_K = 8
+
+#: When the owner's own words name a tool (`hint`). Calibrated 2026-11-29 on
+#: the 161 distinct comments he had typed into approval cards, scored with
+#: embeddinggemma against the 72 tool lines: every comment at or above 0.50
+#: whose best tool stood 0.12 clear of its fifth was about that tool ("szukaj
+#: na gmail" 0.61, "Google drive" 0.55, "pobierz z mbank" 0.55, "Use browser
+#: instead" 0.53); below it sat "dodaj notatke … nie reminder" (0.49, best tool
+#: reminders_add — the tool he was refusing) and "It's aish" (0.47). The
+#: numbers belong to that embedding model; another model needs its own.
+HINT_FLOOR = 0.50
+HINT_PEAK = 0.12
+HINT_BAND = 0.10
+HINT_MAX = 4
 
 # Categories, in the order a name is claimed: a name is recorded under the
 # FIRST category that wants it.
@@ -80,7 +104,9 @@ CORE, REQUIRED, CONTINUITY, RELEVANT = "core", "required", "continuity", "releva
 FAMILY = "family"
 # Mid-task growth; never part of the selection made at task start.
 OFF_MENU, CREATED, LOADED = "off_menu", "created", "loaded"
-CATEGORIES = (CORE, REQUIRED, CONTINUITY, RELEVANT, OFF_MENU, CREATED, LOADED, FAMILY)
+# Named by the owner's own comment on a card (`hint`).
+HINTED = "hinted"
+CATEGORIES = (CORE, REQUIRED, CONTINUITY, RELEVANT, OFF_MENU, CREATED, LOADED, FAMILY, HINTED)
 
 # A family prefix shorter than this is too generic to be a name hit ("gh").
 _MIN_PREFIX = 4
@@ -216,7 +242,7 @@ def requested_mode() -> tuple[str, str]:
     value = str(data.get(MENU_CONFIG_KEY, "")).strip() if isinstance(data, dict) else ""
     if not value:
         return "", ""
-    if value in (MODE_ALL, MODE_CATALOG):
+    if value in (MODE_ALL, MODE_CATALOG, MODE_INDEX):
         return value, "config"
     return MODE_ALL, VIA_CONFIG_UNKNOWN
 
@@ -258,6 +284,196 @@ def load_tool_schema(full_menu: list[dict], loaded: Iterable[str]) -> dict:
             },
         },
     }
+
+
+def _gist(text: str, limit: int) -> str:
+    sentence = " ".join(text.split()).split(". ", 1)[0].rstrip(".")
+    if len(sentence) > limit:
+        sentence = sentence[: limit - 1].rstrip() + "…"
+    return sentence
+
+
+def index_text(
+    full_menu: list[dict], declared: Iterable[str], clean: Callable[[str], str] = str
+) -> str:
+    """The fixed index for the system message: every tool the session may use
+    that is NOT declared, one exact name and a few words each, in the full
+    menu's order. A function of the tool set alone, so its bytes change only
+    when a tool is installed, removed or re-described. `clean` disarms a
+    description before it is quoted: a plugin's is text a model may have
+    authored (`create_tool`)."""
+    skip = set(declared)
+    lines = [
+        f"- {line.name}: {clean(_gist(line.description, INDEX_LINE_CHARS))}"
+        for line in tool_lines(full_menu) if line.name not in skip
+    ]
+    if not lines:
+        return ""
+    return (
+        "MORE TOOLS\n"
+        "Your tool list holds only the tools used most. aish has every tool below "
+        "as well; they work exactly like the listed ones. To use one you MUST "
+        f"first call {READ_TOOL} with its name to get its arguments, then call "
+        f"{USE_TOOL} with that name and the arguments as a JSON object. Example: "
+        f'{READ_TOOL}(names="gmail_search"), then {USE_TOOL}(name="gmail_search", '
+        'arguments_json="{\\"query\\": \\"invoice\\"}"). Before you reach for '
+        "run_command or tell the user something cannot be done, you MUST check "
+        "this list for a tool that does it.\n" + "\n".join(lines)
+    )
+
+
+def index_schemas() -> list[dict]:
+    """The two meta-tools of the index arm. Static, so the tool list's bytes
+    never depend on the task. Scalar arguments only: some providers refuse an
+    object parameter that declares no properties."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": READ_TOOL,
+                "description": (
+                    "Get the full description and arguments of tools named under "
+                    "MORE TOOLS. You MUST call it before the first use_tool of a tool. "
+                    'Example: read_tool(names="drive_list, drive_read").'
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "names": {
+                            "type": "string",
+                            "description": "Exact tool names, comma-separated.",
+                        },
+                    },
+                    "required": ["names"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": USE_TOOL,
+                "description": (
+                    "Call a tool named under MORE TOOLS, after read_tool gave you its "
+                    'arguments. Example: use_tool(name="drive_list", '
+                    'arguments_json="{\\"query\\": \\"contract\\"}").'
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "The exact tool name."},
+                        "arguments_json": {
+                            "type": "string",
+                            "description": (
+                                "The tool's arguments as one JSON object, e.g. "
+                                '{"query": "contract"}. Use {} for none.'
+                            ),
+                        },
+                    },
+                    "required": ["name", "arguments_json"],
+                },
+            },
+        },
+    ]
+
+
+def describe(full_menu: list[dict], names: Iterable[str],
+             families: Mapping[str, tuple[str, ...]]) -> tuple[str, list[str]]:
+    """`read_tool`'s answer: each named tool's whole description and argument
+    schema, how to call it, and its siblings' names. Returns the text and the
+    names that are not on `full_menu`."""
+    by_name = {schema_name(s): s for s in full_menu}
+    parts, missing = [], []
+    for name in dict.fromkeys(names):
+        schema = by_name.get(name)
+        if schema is None:
+            missing.append(name)
+            continue
+        function = schema["function"]
+        siblings = [s for s in families.get(name, ()) if s != name]
+        parts.append(
+            f"## {name}\n{function.get('description') or ''}\n"
+            "Arguments (JSON Schema): "
+            + json.dumps(function.get("parameters") or {}, ensure_ascii=False)
+            + f'\nCall it: {USE_TOOL}(name="{name}", arguments_json="{{...}}")'
+            + (f"\nSame family: {', '.join(siblings)}" if siblings else "")
+        )
+    return "\n\n".join(parts), missing
+
+
+def unwrap(arguments: object) -> tuple[str, dict] | str:
+    """What a `use_tool` call asks for: (tool name, its arguments), or a
+    sentence saying why the call cannot be read."""
+    args = arguments if isinstance(arguments, dict) else {}
+    name = str(args.get("name") or "").strip()
+    if not name:
+        return f"ERROR: {USE_TOOL} needs name — the exact name of the tool to call."
+    if name in (USE_TOOL, READ_TOOL):
+        return f"ERROR: call {name} directly, not through {USE_TOOL}."
+    raw = args.get("arguments_json")
+    if raw is None:
+        raw = args.get("arguments", "{}")
+    if isinstance(raw, dict):
+        return name, raw
+    text = str(raw).strip() or "{}"
+    try:
+        inner = json.loads(text)
+    except ValueError as exc:
+        return (
+            f"ERROR: arguments_json for {name} is not valid JSON ({exc}). Send one JSON "
+            'object, e.g. {"query": "contract"}. Nothing ran.'
+        )
+    if not isinstance(inner, dict):
+        return f"ERROR: arguments_json for {name} must be a JSON object. Nothing ran."
+    return name, inner
+
+
+def hint(
+    full_menu: list[dict],
+    text: str,
+    exclude: Iterable[str] = (),
+    scores: Callable[[str, list], dict | None] | None = None,
+) -> list[str]:
+    """Tools the owner's own words point at, most likely first; [] when they
+    point at none. A tool's name or family written out as a word always counts.
+    Similarity counts only above the calibrated floor AND when the best tool
+    stands clear of the field — a comment that is close to everything names
+    nothing. Never a menu change by itself, and never fed anything but words
+    the owner typed."""
+    skip = set(exclude)
+    lines = tool_lines(full_menu)
+    if not lines or not text.strip():
+        return []
+    padded = skills._pad_words(text)
+    named = [line.name for line in lines if _name_hit(line.name, padded)]
+    # Ranked over EVERY tool, the held ones included: whether the best tool
+    # stands clear is a fact about the whole field, and a comment about a tool
+    # the model already holds must not promote the next-nearest unheld one.
+    sims = scores(text, lines) if scores is not None else None
+    close: list[str] = []
+    if sims:
+        ranked = sorted(
+            ((float(sims.get(id(line), 0.0)), i, line.name) for i, line in enumerate(lines)),
+            key=lambda row: (-row[0], row[1]),
+        )
+        top = ranked[0][0]
+        fifth = ranked[min(4, len(ranked) - 1)][0]
+        if top >= HINT_FLOOR and top - fifth >= HINT_PEAK:
+            close = [name for score, _, name in ranked if score >= top - HINT_BAND]
+    return [n for n in dict.fromkeys([*close, *named]) if n not in skip][:HINT_MAX]
+
+
+def closest(
+    full_menu: list[dict],
+    text: str,
+    exclude: Iterable[str],
+    scores: Callable[[str, list], dict | None] | None,
+    k: int = INDEX_HINT_K,
+) -> list[str]:
+    """The `k` undeclared tools nearest a task's message, name hits first —
+    the index arm's stand-in for the ranked part of a selected menu, as names
+    in the task's reminder instead of definitions in the tool list."""
+    picked = select(full_menu, text, text, core=exclude, scores=scores, top_k=k)
+    return [row["name"] for row in picked.relevant]
 
 
 def _name_hit(name: str, task_padded: str) -> bool:

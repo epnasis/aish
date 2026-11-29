@@ -1699,6 +1699,28 @@ PARTIAL_MENU_REMINDER = (
     "by name, or say you were not given it. Example: you used gmail_send earlier "
     "in this chat and it is not in your list now — call gmail_send.</system-reminder>"
 )
+# The index arm's per-task line: which undeclared tools sit nearest the owner's
+# message, by the same ranking a selected menu used to hand over as
+# definitions. Names only; `read_tool` is how the model looks.
+CLOSEST_TOOLS_REMINDER = (
+    "<system-reminder>Tools under MORE TOOLS whose descriptions are closest to "
+    "this message: {names}. If one fits, read_tool it and use it instead of "
+    "improvising with run_command.</system-reminder>"
+)
+# Appended to the result of a card the owner answered WITH A COMMENT, when his
+# words point at tools the model was not holding (`tool_menu.hint`). States
+# what was observed — a match on name or description — never that the tool is
+# what he meant.
+OWNER_WORDS_HINT_MENU = (
+    "\n\n[aish: by name or description, the user's comment matches tools you were "
+    "not handed: {names}. They are in your tool list from your next call. If one "
+    "does what the comment asks, you MUST call it instead of a shell command.]"
+)
+OWNER_WORDS_HINT_INDEX = (
+    "\n\n[aish: by name or description, the user's comment matches these tools "
+    "under MORE TOOLS: {names}. If one does what the comment asks, you MUST "
+    "read_tool it and call it with use_tool instead of a shell command.]"
+)
 RULES_UNCHANGED = (
     "RULES IN FORCE FOR THIS TURN: unchanged — exactly the rules listed in full "
     "in the most recent earlier reminder that lists them. The harness still "
@@ -1989,6 +2011,7 @@ def task_reminder(
     trigger_text: str = "",
     mention_text: str = "",
     partial_menu: bool = False,
+    closest_tools: Iterable[str] = (),
 ) -> str:
     """The per-task system reminder: always the current local time (issue #36
     — it lives here, not in the system prompt, so messages[0] stays
@@ -2016,6 +2039,8 @@ def task_reminder(
         time_note += "\n" + OBJECTIVE_REMINDER.format(objective=mention_text)
     if partial_menu:
         time_note += "\n" + PARTIAL_MENU_REMINDER
+    if closest_tools:
+        time_note += "\n" + CLOSEST_TOOLS_REMINDER.format(names=", ".join(closest_tools))
     if preload_text:
         return f"{time_note}\n{PRELOAD_REMINDER.format(knowledge=preload_text)}"
     return f"{time_note}\n{TASK_REMINDER}" if index else time_note
@@ -3730,6 +3755,7 @@ def compose_system_content(
     scratch_dir: os.PathLike | str | None = None,
     scratch_in_reminder: bool = False,
     identity: str = "",
+    tool_index: str = "",
 ) -> str:
     """The full system message: the core rendered for the surface the
     caller's context declares (`surface_slot`) + that context + the live
@@ -3748,6 +3774,10 @@ def compose_system_content(
         scratch_dir, scratch_in_reminder=scratch_in_reminder, surface=surface, identity=identity
     )
     content += f"\n\n{base_context}" if base_context else ""
+    # The tool index BEFORE the knowledge index: it changes only when a tool
+    # is installed or removed, the knowledge index whenever an entry is
+    # touched, and what is stable belongs earlier in a cached prefix.
+    content += f"\n\n{tool_index}" if tool_index else ""
     return content + (f"\n\n{index}" if index else "")
 
 
@@ -4744,6 +4774,13 @@ class Agent:
         self._entity_index: Any = None
         # Arm C's `load_tool` schema, built once per task (catalog mode only).
         self._catalog_schema: dict | None = None
+        # The index arm's two meta-tools while a task runs under it, else [].
+        self._index_schemas: list[dict] = []
+        # Tools the owner's comment on a DENIED card pointed at: a denial ends
+        # the task, so they are handed to the next one.
+        self._hinted_for_next: list[str] = []
+        # The index arm's per-task "closest tools" names (owner tasks only).
+        self._index_closest: list[str] = []
         # (command-prefix, tool-name) for exposed tools that declare
         # `prefer_over:` — lets the agent nudge the model toward a tool when it
         # runs a raw command the tool should be used instead of (issue #140).
@@ -4910,6 +4947,7 @@ class Agent:
             context, self.cwd, self.lessons_path, scratch_dir=self.scratch_dir,
             scratch_in_reminder=True,
             identity=identity_context(self.model, self.provider),
+            tool_index=self._tool_index_text(),
         )
         self.messages: list[dict] = [{"role": "system", "content": content}]
 
@@ -5695,6 +5733,7 @@ class Agent:
             self.base_context, self.cwd, self.lessons_path, scratch_dir=self.scratch_dir,
             scratch_in_reminder=True,
             identity=identity_context(self.model, self.provider),
+            tool_index=self._tool_index_text(),
         ))
 
     def _inject_pending_messages(self) -> None:
@@ -5765,6 +5804,8 @@ class Agent:
         # the boundary trim, which runs first, estimates with it (M7).
         self._menu = None
         self._catalog_schema = None
+        self._index_schemas = []
+        self._index_closest = []
         self._said_something = False
         self._speak_first_refused = []
         self._speak_first_asks = 0
@@ -6089,6 +6130,7 @@ class Agent:
             self.base_context, self.cwd, self.lessons_path, index, scratch_dir=self.scratch_dir,
             scratch_in_reminder=True,
             identity=identity_context(self.model, self.provider),
+            tool_index=self._tool_index_text(),
         ))
         earlier_reminders = [
             str(m.get("content", ""))
@@ -6256,7 +6298,8 @@ class Agent:
                 if take_surface(self.base_context)[0] == "cli"
                 else ""
             ),
-            partial_menu=self._menu is not None,
+            partial_menu=self._menu is not None and not self._index_mode(),
+            closest_tools=self._index_closest if self._index_mode() else (),
         )
         self.messages.append({"role": "system", "content": reminder})
         if rules_text:
@@ -6407,6 +6450,7 @@ class Agent:
             self.status.start("thinking")
             try:
                 content, tool_calls, usage, raw_blocks, thinking_text = self._chat_turn()
+                tool_calls = self._unwrap_use_tool(tool_calls)
             except TaskCancelled:
                 return self._finish_cancelled()
             finally:
@@ -8320,12 +8364,97 @@ class Agent:
         new = [name for name in _menu_names(full) if name not in self._menu_full_names]
         if not admit:
             sent = tool_menu.menu_for(full, self._menu.names | set(new))
-            return [*sent, self._catalog_schema] if self._catalog_schema is not None else sent
+            return [*sent, *self._meta_schemas()]
         for name in new:
             if self._menu.admit(name, tool_menu.CREATED):
                 self._note(f"⚑ {name} is new since this task's menu was chosen; added it")
         sent = tool_menu.menu_for(full, self._menu.names)
-        return [*sent, self._catalog_schema] if self._catalog_schema is not None else sent
+        return [*sent, *self._meta_schemas()]
+
+    def _meta_schemas(self) -> list[dict]:
+        """The meta-tools this task's mode adds after the real ones: the
+        catalog's `load_tool`, or the index arm's `read_tool` and `use_tool`."""
+        catalog = [self._catalog_schema] if self._catalog_schema is not None else []
+        return [*catalog, *self._index_schemas]
+
+    def _index_mode(self) -> bool:
+        return bool(self._index_schemas)
+
+    def _tool_index_text(self) -> str:
+        """The index of every authorized tool that is not declared, for the
+        system message — only under the index arm (`docs/tool-menu.md`). Built
+        from the authorized set, so it cannot name a tool this session may not
+        use; a plugin's description is disarmed before it is quoted."""
+        if tool_menu.requested_mode()[0] != tool_menu.MODE_INDEX:
+            return ""
+        self._refresh_plugin_tools()
+        return tool_menu.index_text(
+            self._full_menu(), tool_menu.CORE_TOOLS, clean=provenance.disarm_markers
+        )
+
+    def _unwrap_use_tool(self, tool_calls: list[dict]) -> list[dict]:
+        """Under the index arm, a `use_tool(name, arguments_json)` call IS a
+        call to the tool it names: rewritten here, before anything reads the
+        turn, so every gate, record and reader sees the real tool and its real
+        arguments. A call that cannot be read is left as it is and answered by
+        `_dispatch` with what was wrong."""
+        if not self._index_mode():
+            return tool_calls
+        out = []
+        for call in tool_calls:
+            function = call.get("function") or {}
+            if function.get("name") != tool_menu.USE_TOOL:
+                out.append(call)
+                continue
+            wanted = tool_menu.unwrap(function.get("arguments"))
+            if isinstance(wanted, str):
+                out.append(call)
+                continue
+            name, args = wanted
+            out.append({**call, "function": {**function, "name": name, "arguments": args}})
+        return out
+
+    def _read_tool(self, args: dict) -> str:
+        """The index arm's reader: the named tools' whole definitions, as text.
+        Reads the authorized set and nothing else; runs nothing."""
+        names = [n.strip() for n in str(args.get("names") or "").split(",") if n.strip()]
+        if not names:
+            return f"ERROR: {tool_menu.READ_TOOL} needs names — exact tool names, comma-separated."
+        text, missing = tool_menu.describe(self._full_menu(), names, self._menu_families)
+        if missing:
+            text += ("\n\n" if text else "ERROR: ") + (
+                f"No such tool in this session: {', '.join(missing)}. "
+                "The names under MORE TOOLS are exact."
+            )
+        return text
+
+    def _owner_words_hint(self, words: str, *, carry: bool = False) -> str:
+        """One line naming the tools the OWNER'S OWN WORDS point at, or "".
+
+        Only ever fed text he typed (a card comment): a hint drawn from a page
+        or a mail would let outside content steer what the model reaches for.
+        The names come from the authorized set, so a hint cannot name a tool
+        this session may not use. Under a selected menu the named tools also
+        join it, so the model holds their definitions on its next call; under
+        the index arm the line points at `read_tool`. `carry` is a denial: it
+        ends the task, so the tools are handed to the next one."""
+        if self._menu is None or not words.strip():
+            return ""
+        scores, _error = self._tool_scorer()
+        names = tool_menu.hint(
+            self._full_menu(), words, exclude=self._menu.names, scores=scores
+        )
+        if not names:
+            return ""
+        listed = ", ".join(names)
+        if self._index_mode():
+            return OWNER_WORDS_HINT_INDEX.format(names=listed)
+        for name in names:
+            self._menu.admit(name, tool_menu.HINTED)
+        if carry:
+            self._hinted_for_next = list(names)
+        self._note(f"⚑ the user's comment points at: {listed}; added to the menu")
+        return OWNER_WORDS_HINT_MENU.format(names=listed)
 
     def _admit_off_menu(self, name: str) -> bool:
         """The off-menu net (M6): a call to a tool that is on the full menu but
@@ -8336,6 +8465,11 @@ class Agent:
             return False
         if name not in _menu_names(self._full_menu()):
             return False
+        if self._index_mode():
+            # The tool list is fixed under the index arm: the call runs, and
+            # nothing joins. Counted, so a tool called outside the declared
+            # list is still visible in `aish tooluse`.
+            return True
         self._menu.admit(name, tool_menu.OFF_MENU)
         self._note(f"⚑ {name} was not on this task's menu; ran it and added it")
         return True
@@ -8348,7 +8482,7 @@ class Agent:
         seed: completing every SELECTED family measured +7 to +15 tools
         (+17% to +45% of the menu's characters) on the owner's 2026-11-16
         menus, most of it families never touched."""
-        if self._menu is None:
+        if self._menu is None or self._index_mode():
             return
         siblings = self._menu.admit_family(name, self._menu_families)
         if siblings:
@@ -8446,11 +8580,34 @@ class Agent:
             # yes, which arrives as the NEXT task; a menu without it would
             # have built that miss itself (docs/tool-menu.md, `core`).
             required.append("import_skill")
+        if self._hinted_for_next:
+            # His comment on a card he DENIED named these; the denial ended
+            # that task, so this is the first one that can hold them.
+            required += self._hinted_for_next
+            self._hinted_for_next = []
         if self.holds_kept_outside_note():
             # The daily inbox report's chat (#142 W5): what the owner says
             # there is about his mail, its cases and his standing preferences,
             # worded however he likes.
             required += list(MAIL_STORE_TOOLS)
+        if mode == tool_menu.MODE_INDEX:
+            # The fixed-prefix arm: core only, plus the two meta-tools. Rule-
+            # required and continuity tools are NOT declared — the index names
+            # them and `use_tool` reaches them — so the tool list is the same
+            # bytes for every task.
+            self._menu = tool_menu.select(full, "", "", core=core, top_k=0)
+            self._menu.mode = tool_menu.MODE_INDEX
+            self._index_schemas = tool_menu.index_schemas()
+            scores, _error = self._tool_scorer()
+            self._index_closest = (
+                tool_menu.closest(full, query, self._menu.names, scores)
+                if self.task_from_owner else []
+            )
+            self._menu_full_names = frozenset(_menu_names(full))
+            return {
+                **self._menu.record(), "via": via,
+                "closest": list(self._index_closest),
+            }
         if mode == tool_menu.MODE_CATALOG:
             # Arm C: nothing is ranked; the rest is a catalog the model loads
             # from. An empty task text means no name hit either.
@@ -9587,6 +9744,11 @@ class Agent:
             self._note_turn_call(name, args, result)
             # Before the step, which consumes `_run_meta` — and whether or not
             # anything records steps: the hold check acts on it.
+            verdict = {**(getattr(result, "meta", None) or {}), **(self._run_meta or {})}
+            commented = (
+                str(verdict.get("comment") or "")
+                if verdict.get("decision") in ("held", "denied") else ""
+            )
             replaces = self._track_hold(name, call_no, result)
             step = self._emit_tool_step(
                 name, args, result, elapsed, call_no, model_call, off_menu=bool(off_menu),
@@ -9606,6 +9768,17 @@ class Agent:
                 meta = getattr(result, "meta", None)
                 self._note_in_result("plan_denial", PLAN_TRIGGER_DENIAL.strip(), call_no)
                 text = str(result) + PLAN_TRIGGER_DENIAL
+                result = tools.ToolOutcome(text, **meta) if meta is not None else text
+            # His words on the card may name a tool the model was not holding
+            # (owner session 2026-11-19: "Google drive", twice, and the Drive
+            # tools were never handed over). Same funnel, same reason.
+            hint = self._owner_words_hint(
+                commented, carry=verdict.get("decision") == "denied"
+            ) if commented else ""
+            if hint:
+                meta = getattr(result, "meta", None)
+                self._note_in_result("tool_hint", hint.strip(), call_no)
+                text = str(result) + hint
                 result = tools.ToolOutcome(text, **meta) if meta is not None else text
             return result
         finally:
@@ -16025,6 +16198,17 @@ class Agent:
         if name == checklist.PLAN_TOOL and name in NATIVE_TOOL_NAMES:
             # Records the model's checklist and nothing else (#433).
             return self._plan_call(args)
+
+        if name == tool_menu.READ_TOOL and self._index_mode():
+            return self._read_tool(args)
+
+        if name == tool_menu.USE_TOOL and self._index_mode():
+            # Reached only when the call could not be read into the tool it
+            # names (`_unwrap_use_tool`): say what was wrong with it.
+            wanted = tool_menu.unwrap(args)
+            return wanted if isinstance(wanted, str) else (
+                f"ERROR: {tool_menu.USE_TOOL} could not be read. Nothing ran."
+            )
 
         if name == tool_menu.LOAD_TOOL and self._catalog_schema is not None:
             # Arm C (#444 H1): changes what the next call is handed, runs nothing.
