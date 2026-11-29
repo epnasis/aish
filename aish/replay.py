@@ -72,7 +72,7 @@ _SCENARIO_KEYS: dict[str, set[str]] = {
     "name": set(), "kind": set(), "description": set(), "model": set(), "runs": set(),
     "timeout_s": set(), "max_steps": set(), "num_ctx": set(), "source": set(), "turns": set(),
     "env": set(),
-    "corpus": {"tools"}, "cards": {"approve_commands", "approve_tools", "comment"},
+    "corpus": {"tools", "overlays"}, "cards": {"approve_commands", "approve_tools", "comment"},
     "checks": {"use", "target"}, "candidate": {"overlays"},
 }
 
@@ -111,6 +111,10 @@ class Scenario:
     checks: dict[str, CheckFn]
     targets: list[str]
     overlays: dict[str, Path] = field(default_factory=dict)  # candidate arm only
+    #: `[corpus.overlays]`: files replaced in BOTH arms' corpus — a stand-in the
+    #: scenario needs whatever the code (a tool's library pointed at a fake
+    #: store), never the change under test.
+    shared_overlays: dict[str, Path] = field(default_factory=dict)
     max_steps: int | None = None
     num_ctx: int | None = None
     source: dict = field(default_factory=dict)
@@ -277,6 +281,13 @@ def load_scenario(directory: Path) -> Scenario:
     cards = data.get("cards") or {}
     overlays = {rel: directory / src
                 for rel, src in ((data.get("candidate") or {}).get("overlays") or {}).items()}
+    shared = {rel: directory / src
+              for rel, src in ((data.get("corpus") or {}).get("overlays") or {}).items()}
+    both = sorted(set(shared) & set(overlays))
+    if both:
+        raise ReplayError(f"overlay {both[0]!r} is in both [corpus.overlays] and "
+                          "[candidate.overlays]: one file cannot be both the stand-in "
+                          "and the change")
     return Scenario(
         name=str(data.get("name") or directory.name), path=directory,
         model=str(data.get("model") or DEFAULT_MODEL),
@@ -287,7 +298,8 @@ def load_scenario(directory: Path) -> Scenario:
         approve_tools=[str(t) for t in cards.get("approve_tools") or []],
         corpus_tools=[str(t) for t in (data.get("corpus") or {}).get("tools") or []],
         env=env, checks={n: available[n] for n in names}, targets=targets,
-        overlays=overlays, max_steps=data.get("max_steps"), num_ctx=data.get("num_ctx"),
+        overlays=overlays, shared_overlays=shared,
+        max_steps=data.get("max_steps"), num_ctx=data.get("num_ctx"),
         source=dict(data.get("source") or {}), kind=kind,
         comment_rules=_comment_rules(cards.get("comment")),
     )
@@ -1063,7 +1075,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     overlays = {**scenario.overlays, **_parse_overlays(args.candidate_overlay or [])}
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     batch_dir = replay_home() / scenario.name / stamp
-    candidate = Arm("candidate", REPO_ROOT, f"this tree {candidate_code()}", overlays,
+    candidate = Arm("candidate", REPO_ROOT, f"this tree {candidate_code()}",
+                    {**scenario.shared_overlays, **overlays},
                     _parse_arm_env(args.candidate_env or [], "--candidate-env"),
                     _parse_path_first(args.candidate_path or [], "--candidate-path"))
     base_env = _parse_arm_env(args.baseline_env or [], "--baseline-env")
@@ -1082,8 +1095,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             and "uncommitted" not in candidate.code):
         shutil.rmtree(base_root)
         raise ReplayError("baseline and candidate would run identical code and corpus")
-    baseline = Arm("baseline", base_root, f"{args.baseline_ref} {sha[:12]}", {}, base_env,
-                   base_path)
+    baseline = Arm("baseline", base_root, f"{args.baseline_ref} {sha[:12]}",
+                   dict(scenario.shared_overlays), base_env, base_path)
     try:
         run_batch(scenario, runs=args.runs or scenario.runs, arms=[baseline, candidate],
                   corpus_source=config_home(), embeddings_source=state_home() / "embeddings.json",

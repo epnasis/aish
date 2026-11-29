@@ -1225,6 +1225,46 @@ class TestTheRunCommand:
         assert replay.main(["run", str(SCENARIO), "--baseline-ref", "HEAD"]) == 2
 
 
+    def test_a_corpus_overlay_reaches_both_arms(self, tmp_path, monkeypatch):
+        """`[corpus.overlays]` is a stand-in BOTH arms need (a tool library
+        pointed at a fake store, so a replay never touches the real one); the
+        change under test stays `[candidate.overlays]`."""
+        corpus = _corpus(tmp_path)
+        monkeypatch.setattr(replay, "config_home", lambda: corpus)
+        monkeypatch.setattr(replay, "state_home", lambda: tmp_path / "no-state")
+        monkeypatch.setenv("AISH_REPLAY_HOME", str(tmp_path / "replays"))
+        directory = _scenario(tmp_path)
+        (directory / "stand-in.md").write_text("stand-in", encoding="utf-8")
+        text = (directory / "scenario.toml").read_text(encoding="utf-8")
+        (directory / "scenario.toml").write_text(text.replace(
+            "[corpus]\n", '[corpus]\noverlays = { "skills/s.md" = "stand-in.md" }\n'),
+            encoding="utf-8")
+        assert replay.load_scenario(directory).shared_overlays
+        launch = FakeLaunch({"baseline": _failing_log(tmp_path),
+                             "candidate": _passing_log(tmp_path)})
+        real = replay.run_batch
+        monkeypatch.setattr(replay, "run_batch", lambda *a, **kw: real(*a, **kw, launch=launch))
+        assert replay.main(["run", str(directory), "--runs", "1",
+                            "--baseline-ref", "HEAD"]) == 0
+        for call in launch.calls:
+            config = call["run_dir"] / "config"
+            assert (config / "skills" / "s.md").read_text() == "stand-in", call["arm"]
+
+    def test_a_corpus_overlay_alone_does_not_make_the_arms_differ(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("AISH_REPLAY_HOME", str(tmp_path / "replays"))
+        monkeypatch.setattr(replay, "candidate_code", lambda repo=None: "abc")
+        monkeypatch.setattr(replay, "baseline_code", lambda ref, dest: dest.mkdir(
+            parents=True) or "abc")
+        directory = _scenario(tmp_path)
+        (directory / "stand-in.md").write_text("stand-in", encoding="utf-8")
+        text = (directory / "scenario.toml").read_text(encoding="utf-8")
+        (directory / "scenario.toml").write_text(text.replace(
+            "[corpus]\n", '[corpus]\noverlays = { "skills/s.md" = "stand-in.md" }\n'),
+            encoding="utf-8")
+        assert replay.main(["run", str(directory), "--baseline-ref", "HEAD"]) == 2
+
     def test_a_tool_build_reaches_the_candidate_only(self, tmp_path, monkeypatch, capsys):
         corpus = _corpus(tmp_path)
         monkeypatch.setattr(replay, "config_home", lambda: corpus)
