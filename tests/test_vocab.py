@@ -165,6 +165,12 @@ class TestTheCountingChangedNoMatching:
     #: entries. A new list is a change a reader must be told about as much as
     #: an edited one — the fence missed new lists until round-4 review.
     NEW = {
+        # Not a word list: aish's own tool names, each keyed to the sentence a
+        # session not authorized for it is told (the authorized set).
+        "aish/agent.py:NOT_OWNER_SESSION_SAYS": [
+            "schedule_task", "automations", "find_skill", "update_skill",
+            "use_skill", "agent", "forget_memory",
+        ],
         # Not word lists: aish's own tool names and record field names.
         "aish/agent.py:MAIL_STORE_TOOLS": ["cases", "inbox_preferences", "inbox_items"],
         "aish/agent.py:pref_act": ["kind", "action", "pref_kind"],

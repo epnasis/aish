@@ -39,6 +39,7 @@ import ollama
 from . import aliases as alias_map
 from . import (
     atomic_write,
+    authorization,
     automation_admin,
     backends,
     browse,
@@ -1569,6 +1570,7 @@ SCHEDULE_ONLY_FROM_OWNER = (
     "your answer so the user can schedule it."
 )
 
+
 BLOCKED_RESULT = (
     "BLOCKED by the safety denylist ({reason}) — NOT executed, and it cannot "
     "be approved through you at all. If the user truly intends this, they must "
@@ -1690,8 +1692,9 @@ OBJECTIVE_REMINDER = "<system-reminder>{objective}</system-reminder>"
 # are ignored).
 PARTIAL_MENU_REMINDER = (
     "<system-reminder>Your tool list is a SELECTION aish made for this task, "
-    "not every tool aish has. A tool that exists but is not in your list still "
-    "runs when you call it by its exact name. You MUST NOT tell the user a tool "
+    "not every tool aish has. A tool this session may use that is not in your "
+    "list still runs when you call it by its exact name. You MUST NOT tell the "
+    "user a tool "
     "or capability is unavailable because it is missing from your list: call it "
     "by name, or say you were not given it. Example: you used gmail_send earlier "
     "in this chat and it is not in your list now — call gmail_send.</system-reminder>"
@@ -3106,6 +3109,23 @@ FORGET_PROHIBITED = (
     "call, whatever the entry says. Instead, name {slug} in your report/summary "
     "with the reason it should go; the owner retires it in an attended session. "
     "Do NOT retry this call."
+)
+
+# What a call to a tool this session is not authorized for is told
+# (`authorization.OWNER_SESSION_ONLY`). The authorized set already keeps these
+# tools off every menu; this is the answer for a call made anyway — from a
+# name in the history or the prompt. `{origin}` is filled where a sentence has it.
+NOT_OWNER_SESSION_SAYS = {
+    "schedule_task": SCHEDULE_ONLY_FROM_OWNER,
+    "automations": AUTOMATIONS_ONLY_FROM_OWNER,
+    "find_skill": FIND_SKILL_UNATTENDED,
+    "update_skill": UPDATE_SKILL_UNATTENDED,
+    "use_skill": USE_SKILL_UNATTENDED,
+    "agent": SUBAGENT_UNATTENDED,
+    "forget_memory": FORGET_PROHIBITED,
+}
+NO_TOOL_APPROVER_SAYS = (
+    "ERROR: tool {name!r} is mutating and no tool approver is available; it cannot run."
 )
 
 REMEMBER_DENIED = (
@@ -4709,7 +4729,8 @@ class Agent:
         # approver is wired (fail-closed otherwise — never run ungated).
         self._plugin_sig: tuple | None = None
         self._plugin_tools: dict[str, tool_plugins.Tool] = {}
-        self._plugin_defs: list[dict] = []
+        self._authorized_set: authorization.Authorized | None = None
+        self._authorized_for: tuple | None = None
         self._plugin_warned: set[str] = set()
         # This task's selected tool menu (#444 H1, `docs/tool-menu.md`). None
         # means the full menu is sent: before selection runs, on claude-max,
@@ -8233,7 +8254,54 @@ class Agent:
         """Everything callable as a schema: native tools plus the EXPOSED
         plugin tools. Selection filters a copy of this and nothing else, so it
         can narrow what is sent and never widen what is callable (M1)."""
-        return tools.TOOL_SCHEMAS + self._plugin_defs
+        return list(self._authorized().schemas)
+
+    def _authorized(self) -> authorization.Authorized:
+        """The tools THIS session may use — the one source every presented
+        tool name comes from, and what `_authorization_gate` refuses outside
+        of (`authorization.py`). Derived from the session's facts each time it
+        is asked and remembered only while they hold, so an approver wired
+        after construction or a plugin rescan can never leave it stale."""
+        facts = authorization.SessionFacts(
+            origin=self.origin, can_card_tools=self.approve_tool is not None
+        )
+        key = (self._plugin_sig, facts)
+        if self._authorized_set is None or self._authorized_for != key:
+            self._authorized_set = authorization.authorize(
+                facts, tools.TOOL_SCHEMAS, self._plugin_tools.values()
+            )
+            self._authorized_for = key
+        return self._authorized_set
+
+    def _authorization_gate(self, name: str, args: dict) -> tools.ToolOutcome | None:
+        """Refuses a call to a tool that exists but this session is not
+        authorized for, in that tool's own sentence. The limit is the
+        session's, so no argument and no menu can lift it. A name that exists
+        nowhere is not this gate's: it stays the unknown-tool answer."""
+        self._refresh_plugin_tools()
+        why = self._authorized().why_not(name)
+        if why is None:
+            return None
+        if why == authorization.NO_TOOL_APPROVER:
+            return _gate_outcome(NO_TOOL_APPROVER_SAYS.format(name=name), decision="blocked")
+        slug = str(args.get("name", "") or "").strip() or "(unnamed)"
+        if name == "forget_memory":
+            self._note(f"✋ forget_memory refused in a {self.origin} session: {slug}")
+        elif name == "use_skill":
+            self._emit_record(kind="skill_run", skill=str(args.get("name", "") or "").strip(),
+                              ended="blocked", why=f"origin {self.origin}")
+        elif name == "agent":
+            self._emit_record(
+                kind="subagent_run",
+                subagent_type=(
+                    str(args.get("subagent_type", "") or "").strip() or subagent.REVIEWER.name
+                ),
+                ended="blocked", why=f"origin {self.origin}",
+            )
+        return _gate_outcome(
+            NOT_OWNER_SESSION_SAYS[name].format(origin=self.origin, slug=slug),
+            decision="blocked",
+        )
 
     def _sent_menu(self, refresh: bool = True, admit: bool = True) -> list[dict]:
         """The menu the next model call sends: the full one when no selection
@@ -11690,6 +11758,10 @@ class Agent:
         self.task_sources.append(source)
 
     def _read_needs_prompt(self, name: str, args: dict) -> bool:
+        if self._authorized().why_not(name) is not None:
+            # Refused in _dispatch by the authorization gate; the parallel
+            # thunks never enter _dispatch, so it leaves this path first.
+            return True
         if name == "read_file":
             path = str(args.get("path", ""))
             # A cache read is refused in _dispatch, and the parallel thunks
@@ -13645,9 +13717,6 @@ class Agent:
         ):
             return None
         slug = str(args.get("name", "") or "").strip() or "(unnamed)"
-        if name == "forget_memory" and not tainted_attended:
-            self._note(f"✋ forget_memory refused in a {self.origin} session: {slug}")
-            return _gate_outcome(FORGET_PROHIBITED.format(slug=slug), decision="blocked")
         if self.approve_tool is None:
             return _gate_outcome(REMEMBER_NO_APPROVER, decision="blocked")
         what = "save the memory" if name == "remember" else "delete the memory"
@@ -14371,7 +14440,7 @@ class Agent:
         """
         self._refresh_plugin_tools()
         names = set()
-        for schema in [*tools.TOOL_SCHEMAS, *self._plugin_defs]:
+        for schema in self._authorized().schemas:
             function: dict = schema["function"]
             names.add(str(function["name"]))
         names |= self._known_skill_names()
@@ -15928,6 +15997,13 @@ class Agent:
         if refusal is not None:
             return refusal
 
+        # Before the skill and rule gates: a tool this session may not use at
+        # all must not hold for a skill read, spend a rule's refusal round, or
+        # reach the owner through a rule's hold.
+        refusal = self._authorization_gate(name, args)
+        if refusal is not None:
+            return refusal
+
         refusal = self._skill_gate(name, args)
         if refusal is not None:
             if name == "run_command":  # so the trace shows why it was held, not a bare row
@@ -16443,12 +16519,12 @@ class Agent:
         self._plugin_sig = sig
         found, warnings = tool_plugins.discover(self.cwd)
         self._plugin_tools = {t.name: t for t in found}
-        gated_ok = self.approve_tool is not None
-        exposed = [t for t in found if not t.mutating or gated_ok]
-        self._plugin_defs = [tool_plugins.to_tool_def(t) for t in exposed]
+        authorized = self._authorized()
         # Only nudge toward tools the model can actually call. A tool may list
         # several command prefixes it should be preferred over.
-        self._tool_prefer = [(p, t.name) for t in exposed for p in t.prefer_over]
+        self._tool_prefer = [
+            (p, t.name) for t in found if t.name in authorized for p in t.prefer_over
+        ]
         for warning in warnings:
             if warning not in self._plugin_warned:
                 self._plugin_warned.add(warning)
@@ -16457,7 +16533,7 @@ class Agent:
         # the total exposed count drifts past TOOL_BUDGET. Same dedup as the
         # shadow warnings — once per rescan that changes the message, never
         # per step, and no tool is ever hidden.
-        exposed_names = [s["function"]["name"] for s in tools.TOOL_SCHEMAS + self._plugin_defs]
+        exposed_names = [s["function"]["name"] for s in authorized.schemas]
         budget_note = tool_plugins.budget_warning(exposed_names)
         if budget_note is not None and budget_note not in self._plugin_warned:
             self._plugin_warned.add(budget_note)
@@ -17289,9 +17365,6 @@ class Agent:
         aish's counts only: the diff, the file names and the auditor's
         findings reach the owner's card, never the model."""
         name = str(args.get("name", "") or "").strip()
-        if self.origin != "user":
-            return _gate_outcome(UPDATE_SKILL_UNATTENDED.format(origin=self.origin),
-                                 decision="blocked")
         if not name:
             return "ERROR: update_skill needs the installed skill's name."
         if self.approve_import is None:
@@ -17419,9 +17492,6 @@ class Agent:
         Echoed, refused in a chat no person started, and the result is
         outside content (`_brings_outside_content`)."""
         query = " ".join(str(args.get("query", "") or "").split())
-        if self.origin != "user":
-            return _gate_outcome(FIND_SKILL_UNATTENDED.format(origin=self.origin),
-                                 decision="blocked")
         if not query:
             return "ERROR: find_skill needs a query."
         # A boolean, or the usual spellings of one: true/yes/on/1.
@@ -17442,11 +17512,6 @@ class Agent:
         conversation. The result is outside content."""
         name = str(args.get("name", "") or "").strip()
         brief = str(args.get("brief", "") or "").strip()
-        if self.origin != "user":
-            self._emit_record(kind="skill_run", skill=name, ended="blocked",
-                              why=f"origin {self.origin}")
-            return _gate_outcome(USE_SKILL_UNATTENDED.format(origin=self.origin),
-                                 decision="blocked")
         if not name or not brief:
             return "ERROR: use_skill needs name and brief."
         if len(brief) > USE_SKILL_BRIEF_CHARS:
@@ -17605,11 +17670,6 @@ class Agent:
         )
         prompt = str(args.get("prompt", "") or "").strip()
         description = " ".join(str(args.get("description", "") or "").split())
-        if self.origin != "user":
-            self._emit_record(kind="subagent_run", subagent_type=type_name, ended="blocked",
-                              why=f"origin {self.origin}")
-            return _gate_outcome(SUBAGENT_UNATTENDED.format(origin=self.origin),
-                                 decision="blocked")
         kind = subagent.KINDS.get(type_name)
         if kind is None:
             return (
@@ -17837,8 +17897,6 @@ class Agent:
         changes against. No card: it reads aish's own config into the context,
         the way `recall` reads past chats; it is the shell and the file tools
         that stay fenced off the folder."""
-        if self.origin != "user":
-            return _gate_outcome(AUTOMATIONS_ONLY_FROM_OWNER, decision="blocked")
         now = datetime.datetime.now().replace(microsecond=0)
         state_dir = Path(self.state_dir) if self.state_dir else paths.state_home()
         listing = automation_admin.read_listing(
@@ -18113,11 +18171,6 @@ class Agent:
         writes the JSON), and written only through the diff-approval card,
         whose note says in words what will run and, for a change, what
         changes."""
-        if self.origin != "user":
-            # Early refusal, like the charter fence: no card exists to approve,
-            # because the property is that no triggered session ever authors
-            # the thing that triggers sessions.
-            return _gate_outcome(SCHEDULE_ONLY_FROM_OWNER, decision="blocked")
         if self.approve_write is None:
             return "ERROR: no write approver available; cannot schedule work."
         now = datetime.datetime.now().replace(microsecond=0)

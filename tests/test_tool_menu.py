@@ -8,6 +8,7 @@ called is either harmless or monkeypatched.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +18,20 @@ from aish import rules as rules_module
 from aish.paths import config_home
 from aish.session import SessionLog
 from tests.test_agent import FakeChat, make_agent, model_says, tool_call, write_rule
+
+
+def add_plugin(agent, name: str, description: str) -> None:
+    """A plugin tool that appeared since the last scan, as a manifest dropped
+    in mid-task would: on the agent's tool list, so the authorized set (the
+    only source of a menu's names) carries it."""
+    agent._plugin_tools = {
+        **agent._plugin_tools,
+        name: tool_plugins.Tool(
+            name=name, description=description, executable="true", mutating=False,
+            schema={}, timeout=5, body="", dir=Path("."),
+        ),
+    }
+    agent._authorized_for = None
 
 
 def schema(name: str, description: str) -> dict:
@@ -227,7 +242,7 @@ class TestTheMenuIsFrozenPerTask:
         agent._select_menu("hello", "hello", plan_open=False)
         assert agent._menu is not None
         before = dict(agent._menu.category)
-        agent._plugin_defs = [*agent._plugin_defs, schema("brand_new", "new.")]
+        add_plugin(agent, "brand_new", "new.")
         notes: list[str] = []
         agent._note = notes.append
         estimated = agent._sent_menu(refresh=False, admit=False)
@@ -272,7 +287,7 @@ class TestTheMenuIsFrozenPerTask:
         def refresh():
             real_refresh()
             if agent._menu is not None and agent._model_call >= 1:
-                agent._plugin_defs = [*agent._plugin_defs, schema("brand_new", "new.")]
+                add_plugin(agent, "brand_new", "new.")
 
         agent._refresh_plugin_tools = refresh
         agent.run_task("anything")

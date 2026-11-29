@@ -8212,13 +8212,13 @@ Answer from the material the user gave you.
 """
 
 RULE_SESSION = """---
-name: no-forget-when-triggered
-description: An unattended session never deletes the owner's knowledge.
+name: no-remember-when-triggered
+description: An unattended session never writes to the owner's knowledge.
 when:
   session:
     origin: automation
 then:
-  never_use: [forget_memory]
+  never_use: [remember]
 ---
 """
 
@@ -8604,7 +8604,7 @@ class TestRuleGate:
                     tool_calls=[
                         SimpleNamespace(
                             function=SimpleNamespace(
-                                name="forget_memory", arguments={"name": "some-fact"}
+                                name="remember", arguments={"note": "some fact"}
                             )
                         )
                     ]
@@ -8615,7 +8615,7 @@ class TestRuleGate:
             origin="schedule",
         )
         agent.run_task("tidy the corpus")
-        assert "no-forget-when-triggered" in tool_messages(agent.messages)[0]["content"]
+        assert "no-remember-when-triggered" in tool_messages(agent.messages)[0]["content"]
 
     def test_bindings_force_dispatch_off_the_parallel_path(self, tmp_path):
         """The parallel read-only fan-out bypasses _dispatch entirely, and

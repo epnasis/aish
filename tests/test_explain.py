@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from aish import agent as agent_module
-from aish import evidence
+from aish import evidence, tool_plugins
 from aish import explain as explain_mod
 from aish import session as session_module
 from aish.session import RENDERLESS_STEPS, SessionLog
@@ -209,16 +209,17 @@ class TestBriefWriter:
             ],
             tmp_path,
         )
-        extra = {
-            "type": "function",
-            "function": {"name": "late_tool", "description": "arrived mid-turn", "parameters": {}},
-        }
+        late_tool = tool_plugins.Tool(
+            name="late_tool", description="arrived mid-turn", executable="true",
+            mutating=False, schema={}, timeout=5, body="", dir=tmp_path,
+        )
         original = agent._refresh_plugin_tools
 
         def grow_on_second_call():
             original()
             if agent._model_call >= 1:
-                agent._plugin_defs = [extra]
+                agent._plugin_tools = {**agent._plugin_tools, "late_tool": late_tool}
+                agent._authorized_for = None
 
         agent._refresh_plugin_tools = grow_on_second_call
         agent.run_task("go")

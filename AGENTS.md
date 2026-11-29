@@ -66,7 +66,7 @@ This binds your own diagnoses too: a hypothesis is for designing the experiment 
 
 | Touching… | Read first |
 |---|---|
-| `agent.py`, `claude_max.py`, `approval.py`, `tools.py`, `files.py`, `web.py`, `backends.py`, `provenance.py`, `vouches.py`, `recipients.py`, `vault_writes.py`, `repetition.py` | `docs/agent-core.md` |
+| `agent.py`, `claude_max.py`, `approval.py`, `authorization.py`, `tools.py`, `files.py`, `web.py`, `backends.py`, `provenance.py`, `vouches.py`, `recipients.py`, `vault_writes.py`, `repetition.py` | `docs/agent-core.md` |
 | `sandbox.py`, `processes.py`, `tools.run_command`'s `confinement`, `approval.AutoApproved`, **anything that decides how or whether a shell command runs without a card** | `docs/sandbox.md` |
 | `browser.py`, `browse.py`, `signin.py`, `_browser_read`, `_login_gate`, `_browse_gate`, anything that renders or drives a page in Chrome | `docs/browser.md` |
 | `cli.py`, `prompt.py`, `aliases.py`, `dir_ignore.py`, `notify.py`, `automation_admin.py` | `docs/cli.md` |
@@ -113,6 +113,7 @@ Model execution is **stateless**: every `run_command` runs in the project direct
 - **`agent.py`** — the loop and the single execution point (`_dispatch`); approval verdicts, the stop gate, the progress-gated step budget. → `docs/agent-core.md`
 - **`backends.py`** — routes `--model` strings to a chat callable. Every backend (Ollama, Gemini, Claude API, OpenAI) is adapted to the *exact* `ollama.chat` calling convention (`chat(model, messages, tools, options, think, stream)`), so `agent.py` never knows which provider it's on. New backends must preserve this shape.
 - **`claude_max.py`** — the exception: routes through the Claude Agent SDK / local `claude` CLI login, stripping Claude Code to bare inference and injecting aish's own tools so the approval gate still applies. → `docs/agent-core.md`
+- **`authorization.py`** — the tools one session may USE, computed from its facts before anything is SHOWN: every menu, catalog and index is built from it, and one gate in `_dispatch` refuses outside it. A session-wide limit is a row in its table, never a check in a handler. → `docs/agent-core.md`
 - **`approval.py`** — conservative parser classifying commands as read-only for auto-approval, scoped to session roots. When touching this file, err toward prompting. → `docs/agent-core.md`
 - **`tools.py`** — `run_command` (approval-gated shell), `read_docs`, the denylist, and the `ToolOutcome` result envelope. → `docs/agent-core.md`
 - **`sandbox.py`** — the kernel boundary for every shell command that runs with NO card (epic #462): a Seatbelt profile (exact-path exec list, project read-only, writes to scratch only, no network), proven per profile by a canary judged on disk, and the kernel's refusals read back by a per-run nonce as a SAMPLE. No sandbox ⇒ no cardless shell. `run_command` has no default `confinement`; only `tools.Unsandboxed` runs with the owner's rights. → `docs/sandbox.md`

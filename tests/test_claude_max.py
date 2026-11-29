@@ -303,8 +303,12 @@ class TestConstructorWiring:
         because they all live in the inner Agent's _dispatch."""
         agent, fake = make_max_agent(monkeypatch, tmp_path, origin="email")
         assert agent.inner.origin == "email"
-        out = asyncio.run(fake.call("forget_memory", {"name": "stale"}))
+        out = asyncio.run(fake.call("remember", {"note": "a fact"}))
         assert out.startswith("NOT EXECUTED")
+        # A tool the session may not use at all is not registered with the SDK
+        # (the authorized set, docs/agent-core.md) — like a mutating plugin
+        # with no approver, below.
+        assert "forget_memory" not in fake.handlers
         # ...and an attended claude-max session still writes without a card.
         attended, fake2 = make_max_agent(monkeypatch, tmp_path)
         assert attended.inner.origin == "user"

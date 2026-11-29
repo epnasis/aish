@@ -358,7 +358,7 @@ class ClaudeMaxAgent:
         Agent._chat_turn exposes — mutating plugin tools appear only when a
         tool approver is wired (fail-closed in dispatch either way)."""
         self.inner._refresh_plugin_tools()
-        return tools.TOOL_SCHEMAS + self.inner._plugin_defs
+        return self.inner._full_menu()
 
     def _refresh_server(self) -> None:
         """Rebuild the SDK MCP server when the exposed tool set moved (a
