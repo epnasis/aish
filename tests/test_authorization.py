@@ -156,6 +156,13 @@ class TestNoSurfaceNamesAnUnauthorizedTool:
         assert asked == []
 
 
+def test_a_denial_still_outranks_the_authorization_answer(tmp_path):
+    agent, _ = _unattended([model_says("done")], tmp_path)
+    agent._arm_stop_gate("stop, explain first")
+    result = str(agent._dispatch("schedule_task", {}))
+    assert not result.startswith(agent_module.SCHEDULE_ONLY_FROM_OWNER)
+
+
 def test_every_owner_only_tool_has_its_sentence():
     assert set(agent_module.NOT_OWNER_SESSION_SAYS) == authorization.OWNER_SESSION_ONLY
 
@@ -187,7 +194,7 @@ def test_the_plugin_list_is_only_ever_looked_up_by_name():
     asked about ONE name (to run it, or to classify it). Walking it is how a
     surface would come to name a tool the session is not authorized for."""
     lookups = re.compile(
-        r"self\._plugin_tools\.get\(name\)|name in self\._plugin_tools"
+        r"self\._plugin_tools\.get\(name\)|\bif name in self\._plugin_tools:"
         r"|self\._plugin_tools: dict|self\._plugin_tools = \{t\.name: t for t in found\}"
         r"|tools\.TOOL_SCHEMAS, self\._plugin_tools\.values\(\)"
     )
@@ -196,6 +203,8 @@ def test_the_plugin_list_is_only_ever_looked_up_by_name():
         for number, line in enumerate(path.read_text().splitlines(), 1):
             if "._plugin_tools" in line.replace("_refresh_plugin_tools", ""):
                 assert lookups.search(line), f"{path.name}:{number}: {line.strip()}"
+    assert not lookups.search("for name in self._plugin_tools:")
+    assert not lookups.search("names = list(self._plugin_tools)")
 
 
 def test_the_raw_tool_lists_are_read_in_one_place():

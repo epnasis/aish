@@ -24,7 +24,18 @@ from pathlib import Path
 import pytest
 
 from aish import agent as agent_module
-from aish import approval, browse, browser, invoicefacts, provenance, ratelimit, usage, vocab, web
+from aish import (
+    approval,
+    browse,
+    browser,
+    invoicefacts,
+    paysig,
+    provenance,
+    ratelimit,
+    usage,
+    vocab,
+    web,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -649,6 +660,8 @@ class TestTheCatalogueIsTheInventory:
         # order the suite runs in: the sweep finds its call sites from source.
         assert vocab.CATALOGUE["invoicefacts._PAYABLE_WORDS"].size == len(
             invoicefacts._PAYABLE_WORDS)
+        assert vocab.CATALOGUE["paysig._OWN_TRANSFER_PHRASES"].size == len(
+            paysig._OWN_TRANSFER_PHRASES)
 
     def test_every_entry_declares_what_a_miss_costs(self):
         assert all(v.on_miss in vocab.VERDICTS for v in vocab.CATALOGUE.values())
