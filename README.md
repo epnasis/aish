@@ -147,6 +147,20 @@ maths. An expression that does not parse is shown exactly as written, never
 half-rendered. In the terminal, which cannot typeset, aish asks the model to
 write maths in plain Unicode instead (`∠TBP₁ = 90° − 10° = 80°`).
 
+**An answer can be checked against what aish actually read.** With the verifier
+switched on, an answer that used tools is held until one isolated model call has
+compared it with the record of the chat — your messages, every call and result, what
+aish knew about you — and flagged statements nothing there supports ("I verified…"
+with no call made, a price no page showed). If it flags any, aish is asked once to
+check each again with a tool, correct it, or say plainly that it is unverified, and
+you get that revised answer; the card says *Checking the answer against what was read…*
+while it runs. Such answers arrive whole instead of streaming. It only runs in your
+own chats, once per answer, only on a model it was examined on
+(`uv run python scripts/role-admission.py --model <model> verifier`); a check that
+fails or takes over a minute changes nothing. `AISH_VERIFY=0` turns it off, and
+`aish verifier` shows what it did — how often it ran, why not, how long it took,
+what it found. It checks support in the record, not truth.
+
 ![A finished answer with the exchange rate, sources, and quick-reply follow-up chips](docs/images/answer.png)
 
 ### A real terminal when you need one
@@ -1239,7 +1253,9 @@ detaches it into a background job that survives aish exiting (`/jobs` lists them
 older `/session` still works), `/help`, `/quit`.
 
 **Other commands**: `aish trash <list|restore NAME|delete NAME>` (see below),
-`aish secret`, `aish skill`, `aish explain`, `aish usage`, `aish personal`,
+`aish secret`, `aish skill`, `aish explain`, `aish usage`, `aish verifier`
+(whether the answer check ran on each task and what it found — `--since
+YYYY-MM-DD`, `--json`), `aish personal`,
 `aish paynotes` (the payment notes index aish-web builds from the vault's
 `Payments/` folder: counts, age and last outcome only; it reads the index and
 cannot refresh it — only aish-web can open the vault; `AISH_PAYNOTES=0` stops

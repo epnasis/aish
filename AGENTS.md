@@ -80,6 +80,7 @@ This binds your own diagnoses too: a hypothesis is for designing the experiment 
 | `skills.py`, `embeddings.py`, `curate.py`, `skill_import.py`, `skill_catalog.py`, `skill_outdated.py`, `skill_update.py`, `skill_runner.py`, `skill_env.py`, `skill_grants.py`, `use_skill`, `entities.py` | `docs/knowledge-layer.md` (+ `docs/sandbox.md` "Tier S" for the runner's profile) |
 | `rules.py`, `rule_compiler.py`, `seed_rules`, `_rule_gate` | `docs/rules-engine.md` |
 | `roles.py`, `aish/charters/`, `web_search`'s rendering, anything a role reads or a charter declares | `docs/roles.md` |
+| `verifier.py`, `verifier_report.py` (`aish verifier`), `_check_evidence`, the `evidence_check` record, anything that checks an answer against what the chat read | `docs/verifier.md` |
 | `objective.py`, the tracker charter, the `objective` record, the objective strip, anything that reads or writes what a chat is FOR | `docs/objective.md` |
 | `plan.py`, the `plan` tool, the `plan` record, the plan on the objective strip, `/plan` | `docs/plan.md` |
 | `learning.py`, the `learning` record, the "Save this as a lesson?" chip | `docs/learning-suggestions.md` |
@@ -183,6 +184,7 @@ Model execution is **stateless**: every `run_command` runs in the project direct
   counted against named thresholds; a tripped task the owner sent gets one "Save this as a lesson?"
   quick reply that sends `/learn`. Measured, never judged; it only ever adds, and every evaluation
   is a `learning` record. → `docs/learning-suggestions.md`
+- **`verifier.py`** — a tool-using answer in his chat is held unseen while one sealed role call checks it against the record of what the chat read; every quote is a validated substring; findings send it back once; every task end leaves `evidence_check`. Restrict-only. → `docs/verifier.md`
 - **`rule_compiler.py`** — the owner's plain language → rule field values (#205). Isolated because it is more accurate; safe because code validates it and the owner approves it. The acting model never learns the grammar. → `docs/rules-engine.md`
 - **`tool_plugins.py`** — droppable `TOOL.md` plugin tools, indistinguishable from native ones to the model and gated by the same `_dispatch`. → `docs/tools-layer.md`
 - **`secrets.py`** — local secret store backed by the macOS login Keychain; structurally un-committable. → `docs/tools-layer.md`

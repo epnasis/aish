@@ -968,6 +968,7 @@ Paired by case: A→D, 35 cases stopped crediting the user and 10 started; A→B
 | rule compiler (`rule_compiler.make_compiler`) | `outcome{of: rule_compile}` under the call, and the approval card |
 | meaning triggers and answer checks (embeddings, `rules.evaluate` / `rules.verify`) | `outcome{of: rules}` and `outcome{of: answer_check}`; the similarities are in `rule_eval` and `gate` |
 | objective tracker (`roles.run`, charter `tracker`) | `outcome{of: objective}` on the turn it read, and the objective strip |
+| verifier (`roles.run`, charter `verifier`, docs/verifier.md) | its ask as a harness row when it sends a draft back, and the silent-ending line on a delivered draft; no `outcome` row — the owner decided its findings go to the model, not to him |
 | knowledge preflight (embeddings) | the `knowledge` row (unchanged) |
 | retro-match on the rule approval card, `recall` ranking, the near-duplicate memory check (embeddings) | the card, the `recall` row, the `admission` record and the refusal text (unchanged) |
 | chat titler (`server._model_session_title`) | the chat's title in the sidebar only; the call itself leaves no record |
@@ -1116,6 +1117,46 @@ Written once per `use_skill` call that ran a runner, by `Agent._use_skill` throu
 Written once per `agent` call that ran a subagent, by `Agent._run_subagent` through `_emit_record` after `subagent.run` returns, and **renderless** (`RENDERLESS_STEPS`); `turn` and `call` join it to the `agent` step, whose `subagent` key (§3.4) carries the prompt verbatim and the envelope. `model` is the session's own spec; `usage` is the providers' reports summed over the subagent's calls, attributed here and never inside the acting model's (`aish usage`, "subagents"). `ended` is aish's observation: `answered`, `budget`, `time`, `cancelled`, `model_failed` (`error` carries it), `error`, or `unknown`. `reads` are the files a confined read returned; `commands` each command with its exit status (`null` when none was printed); `refused` every call aish did not run (a tool outside the closed set, an empty command, an unresolvable path) or that failed (a read whose confined `head` exited nonzero, with its stderr tail). `sandbox` is the run's kernel refusals read ONCE at its end with §3.4's meaning and sample caveat, or `{read: false, why}`. `git` is the binary on the exec list, empty when none; `git_unavailable` says what was observed when git was looked for and could not be used. `report_chars` / `report_cut` are the capped report's length and whether the cap cut it; the text is in the tool result, not here. A call refused for its origin writes `{kind, subagent_type, ended: "blocked", why}` and nothing else; the other refusals (a bad prompt, a bound rule, one already running, no seam, no sandbox) write no record — the `agent` step's result says which.
 
 **What it does NOT establish:** that the report is right, or that the subagent looked where its report says it did beyond the reads and commands listed; its own steps are in no record beyond these lists.
+
+### 3.29 · `evidence_check` — whether the verifier checked a task's answer, and what came of it (docs/verifier.md)
+
+```json
+{"kind": "evidence_check", "turn": 6, "ended": "answered", "ran": true, "held": true,
+ "model": "gemini:gemini-flash-latest", "answer_chars": 1210,
+ "shape": {"tool_calls": 4, "outside_reads": 3, "tools": {"web_search": 1, "read_url": 3},
+           "draft_chars": 1480},
+ "check": {"status": "ok", "ms": 17250, "role_ms": 17190, "attempts": 1,
+           "usage": {"input": 31800, "output": 410}, "verdict": "gaps",
+           "kept": {"unsupported": 1}, "dropped": {"claim_not_in_draft": 1},
+           "record_chars": 96000, "record_parts": 14, "left_out": 0, "trimmed": 0, "cut": false},
+ "outcome": "sent_back", "delay_ms": 31900,
+ "rework": {"model_calls": 2, "usage": {"input": 64000, "output": 900}, "tool_calls": 1,
+            "tools": ["read_url"], "answered": true, "note": false,
+            "claims": [{"kind": "unsupported", "present": false}],
+            "draft_chars": 1480, "delivered_chars": 1210}}
+```
+
+Written ONCE per task end by `Agent._record_evidence` through `_emit_record` — from
+`run_task`'s `finally` on the native loop (every ending: an answer, the loop detector /
+stall cap / ceiling, a Stop, an exception) and from `verify_final` on claude-max — and
+**renderless** (`RENDERLESS_STEPS`). A task that did not run the check carries `ran:
+false`, `skip` (one of `verifier.SKIP_REASONS`) and, for a structural reason, `why` (the
+admission phrase, the charter's load error, the origin), plus `shape` for the whole task
+and `answer_chars`: absence is never the evidence. A task that ran carries `check`,
+`outcome` (`clean` \| `sent_back` \| `failed` \| `timed_out` \| `cancelled`), `delay_ms`
+(perf-counter, from the checked draft's completion to the delivery, rework included;
+absent when the task did not end with a delivery), `superseded` when owner messages
+arrived during a clean check, and on `sent_back` the `rework` facts. `check.status` is a
+`roles.Status`, `timed_out` / `cancelled`, or `error` (aish's own check code raised; `why`
+names it); `check.ms` is wall time including the
+watchdog, `role_ms` the role's own. `shape` is counted from `_turn_calls` (a call that
+raised inside aish before reaching it is not among them). `rework.claims[].present` is a
+string comparison after whitespace normalisation — an observation, not a judgement of
+whether the claim was fixed. Read by `aish verifier` (`verifier_report.py`).
+
+**What it does NOT establish:** that a flagged claim was false, that a clean check means
+a supported answer, or anything about tokens an abandoned (timed-out) call spent after
+the watchdog let it go.
 
 ### 3.20 · `mail_verdict` — the inbox assistant's verdict on one mail (#142 W5)
 
@@ -1383,6 +1424,24 @@ Checks a text-only answer while an action the owner approved WITH a comment is s
 ### 6.17 · Speak-first rescue at delivery (2026-11-08) — `_check_speak_first` · ✓ *(new)*
 
 Checks a text-only answer while a call the speak-first gate refused (`must_first: answer`) was never proposed again — the model complied with the refusal's words ("say something") and abandoned the work, which a text-only reply then ends the task over (observed: qwen3:8b answered the refusal with a hallucination plus "I will now fetch", session-20261108-143917). Writes `gate{gate:"speak_first.verify", at:"verify", call:0, tool:"", action:{}, tier:0, round, max_rounds: SPEAK_FIRST_MAX_ASKS, evidence:{abandoned:[...]}}` with verdict `refused` (the answer was sent back; `message` carries the ask naming the refused calls; asked only when the model HAS said something, since that fact is the ask's own sentence, and once per task) or `advised` (the answer shipped carrying the line that the refused calls never ran — past the one ask, with nothing yet said, under a denial's stop gate which outranks the rescue, or on claude-max, where `verify_final` runs the may-not-ask pair exactly as it does for holds). An asking pass records only the ask; a draft another check sends back in the same pass records nothing here, and `_finish_stopped`'s wrap-up writes nothing. `evidence.abandoned` lists the refused calls as `- tool(args)` summaries. The working set drops a tool's entries the moment a call to that SAME tool passes the speak-first gate itself (the model has spoken, or the gate's rounds are exhausted and the call proceeds in silence); a call to a different tool stands nothing down, a guidance read (exempt, not a re-proposal) nothing at all, and a call another gate later refuses has still passed this one. While the set is non-empty, each subsequent model call on the native loop starts with the answer buffer armed (`_arm_hold_buffer`), so the abandoning answer is genuinely withheld and reworked unseen, as a hold's is; the SDK path has no buffer, which is what scopes it to the advised note above. Known gap, pre-existing: on the SDK path `_said_something` is never set, so the gate there refuses its rounds even after streamed text; the rescue on that path is the advised note only. Armed only while refused calls are outstanding at a text-only answer; not armed, no record.
+
+### 6.18 · Verifier at delivery — `_check_evidence` · ✓ *(new)*
+
+Checks a held, tool-using answer in the owner's own chat against the record of what the
+chat read and did, through the `verifier` role; see `docs/verifier.md`. Runs only when
+the image, hold and speak-first checks have nothing to ask, and before the rules'
+delivering pass. Writes `gate{gate:"evidence.verify", at:"verify", call:0, tool:"",
+action:{}, tier:0, round: 0|1, max_rounds: 1, evidence:{status, verdict?, kept:{kind:n},
+dropped:{reason:n}, cut}}` with verdict `refused` (sent back; `message` carries the ask),
+`allowed` (the check sent nothing back: nothing kept, or no usable answer —
+`evidence.status` says `ok`, `unavailable`, `invalid`, `unadmitted`, `timed_out`,
+`cancelled` or `error`; the draft may still be superseded by his messages or sent back
+by a rule on the same pass, so `allowed` is not "delivered"), or
+`advised` (the model replied to the ask with no text, and the sent-back draft shipped
+carrying aish's line naming the flagged claims). The check's `role` record (§D7) also
+carries `draft: {chars, digest}` — the second input's bytes in the evidence store, R7.
+Armed only when the check ran; every
+task end's `evidence_check` (§3.29) says why it did not.
 
 ## 7 · Ledger counters
 

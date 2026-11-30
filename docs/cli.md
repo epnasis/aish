@@ -172,5 +172,6 @@ What a toggle means is the scheduler's, already shipped: a disable stops future 
 - `aish secret <set|get|list|rm>` — the Keychain store (`docs/tools-layer.md`).
 - `aish skill <import|approve|list|discard|revoke>` — staged import with review in your own editor; `revoke NAME` withdraws an "Always for this skill" grant by appending a tombstone (`docs/knowledge-layer.md`).
 - `aish trash <list|restore NAME|delete NAME>` — Recently deleted for the terminal (above).
+- `aish verifier [--since YYYY-MM-DD] [--json]` — whether the answer check ran on each task, why not, its duration and the delay it added, cost, findings and what the rework did: raw counts from the `evidence_check` records, never a verdict (`docs/verifier.md`). No slash command, like `aish usage` and `aish tooluse`.
 
-All three are intercepted before the main argument parser.
+All of these are intercepted before the main argument parser.

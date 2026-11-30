@@ -4568,10 +4568,16 @@ function toolStatusLine(r) {
   return "Running " + r.name + (r.summary ? ": " + r.summary : "");
 }
 
+// The verifier's phase word (aish/verifier.py STATUS_LABEL, the same string,
+// pinned by tests/test_verifier.py). It runs while the answer turn's thinking row
+// is still open, so it ranks above the gist and "Thinking…" that row would show.
+const VERIFIER_STATUS_LABEL = "checking the answer against what was read";
+
 function traceStatusLine(t) {
   if (t.stopping) return "Stopping…";
   if (t.waitingApproval) return "Waiting for approval…";
   if (t.answering) return "Answering…";
+  if (t.liveLabel === VERIFIER_STATUS_LABEL) return "Checking the answer against what was read…";
   if (t.running.length) {
     // Model words describe the whole turn; without them, name the newest
     // in-flight tool (read-only tools run in parallel — count the rest).

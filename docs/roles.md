@@ -43,6 +43,15 @@ Issue #297, stage 1 of the epic in #295.
 > card and the lock, never an acting context. A fifth output shape, `findings`, delegated to
 > `skillaudit.py`.
 
+> **The fifth caller (2026-11-30): `verifier`**, called by the acting loop itself, ON the
+> interactive path — the first role a held answer waits for (`Agent._check_evidence`,
+> `docs/verifier.md`). `session` class, `judge`, degradation `skip`, a watchdog around
+> `roles.run` because nothing under it times out. A sixth output shape, `gaps`, delegated
+> to `verifier.py`; the second entry in `roles.WIRINGS` (`claim`, `evidence` into the
+> ask); and one framework addition, `roles.Partial`: a validator that can keep the valid
+> part of an answer raises it to buy the one corrective retry, and the kept part is
+> returned when the retry does no better. No other validator raises it.
+
 > ## Read this first: no role is called today, and the thing that replaced one was reverted
 >
 > The framework shipped with one customer — the snippet reader, wired to every

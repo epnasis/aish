@@ -85,6 +85,7 @@ from . import (
     tools,
     turns,
     vault_writes,
+    verifier,
     vocab,
     vouches,
     web,
@@ -3498,6 +3499,13 @@ TRIMMED_RECOVERABLE = (
     ' read_tool_output(continuation="{key}", page=1) and keep paging to the end.'
     " Do NOT re-run the tool.]"
 )
+# How the verifier's record tells a result that is a stub NOW (docs/verifier.md):
+# the two notes a trimmed tool result ends with, up to the key the second one
+# carries. Derived from the notes themselves so a rewording cannot drift apart.
+VERIFIER_TRIMMED_MARKERS = (
+    TRIMMED_NOTE.strip(),
+    TRIMMED_RECOVERABLE.strip()[: TRIMMED_RECOVERABLE.strip().index("{")],
+)
 # The second lever on a `local:` window (#415), reached only once every tool
 # output that may be stubbed already is: an earlier turn's own words. Without
 # it the budget is a target, not a bound — the system prompt, the owner's
@@ -3564,6 +3572,19 @@ CHARS_PER_TOKEN_BUDGET = 3
 # (128k) are already below it, and Ollama's num_ctx is far below it, so the
 # local path is unchanged by construction.
 HISTORY_TOKEN_CEILING = 300_000
+
+# How the verifier's record tells aish's notes from his messages: wrapped in the
+# reminder tag by `_append`, or a bare `[aish:` / `[I moved…` / `[I added…` line.
+# Not any `[`: he may open a message with a markdown link. A list of aish's own
+# openings, so a note written with a new opening reads as OWNER MESSAGE until it
+# is added here — a labelling miss in the checker's record, nothing more.
+VERIFIER_NOTE_PREFIXES = ("<system-reminder>", "[aish:", "[I moved", "[I added")
+# The verifier's record (docs/verifier.md) is sized from the same window: what
+# the acting model holds, less the draft and room for the charter's own text
+# (about 8k characters today), and never below a floor that keeps a small
+# window's record meaningful.
+VERIFIER_PROMPT_RESERVE_CHARS = 20_000
+VERIFIER_RECORD_FLOOR_CHARS = 20_000
 
 # How much of what aish is holding it gives back when the provider rejects a
 # request as too large for the model's context window (#388).
@@ -4737,6 +4758,15 @@ class Agent:
         # then produces nothing still delivers it — with its note — instead of
         # a placeholder over an answer that existed.
         self._last_rejected: str | None = None
+        # The verifier's per-task facts (docs/verifier.md): whether the check
+        # may run, whether it held the answer, what it found, what the rework
+        # did. Written once per task as the `evidence_check` record.
+        self._ev = verifier.TaskFacts()
+        # How the task ended, for that record: (ended, delivered text, when).
+        self._ev_end: tuple[str, str, float] | None = None
+        # A test's scripted chat for the verifier's role call; None means
+        # `roles.run` builds the session's own seam, as for every role.
+        self.verifier_chat: Callable[..., Any] | None = None
         # Harness-written lines for rules that could not be satisfied — appended
         # to the answer at delivery so a failure is never silent.
         self._not_followed: list[str] = []
@@ -5825,6 +5855,8 @@ class Agent:
         self._held_answer = None
         self._held_entry = None
         self._last_rejected = None
+        self._ev = verifier.TaskFacts()
+        self._ev_end = None
         self._not_followed = []
         self._cardless = _Cardless()
         self.cardless_this_task = 0
@@ -6103,6 +6135,7 @@ class Agent:
             raise
         finally:
             self._in_task = False
+            self._record_evidence()
             self._settle_refusal_reads()
             self._flush_vocab()
 
@@ -6466,6 +6499,7 @@ class Agent:
                 self.status.stop()
             if tool_calls:
                 self._flush_hold_buffer(content)
+            self._ev.note_model_call(usage)
             turn_secs = time.perf_counter() - turn_start
             tokens_in += usage[0]
             tokens_out += usage[1]
@@ -6599,6 +6633,10 @@ class Agent:
                     )
 
             if late:
+                if self._ev.ran:
+                    # The answer now delivered is to a changed question: its
+                    # delay and rework facts are not this check's alone.
+                    self._ev.superseded = True
                 self._answer_superseded(content, proposal)
                 self._emit_step(
                     kind="thinking_cancel", secs=turn_secs, tokens=list(usage),
@@ -6608,6 +6646,8 @@ class Agent:
                 continue
 
             if not tool_calls:
+                if content.strip() and self._ev.outcome == verifier.OUTCOME_SENT_BACK:
+                    self._ev.rework_answers += 1
                 result = content if content.strip() else empty_answer(*empty_facts)
                 checked, may_ask = result, not was_stopped
                 if not content.strip() and self._last_rejected is not None:
@@ -6648,14 +6688,43 @@ class Agent:
                 # never proposed again, and this answer would end the task
                 # over it (the qwen3:8b abandonment, 2026-11-08).
                 rescue_ask = self._check_speak_first(may_ask=may_ask)
+                # The verifier (docs/verifier.md): only on a draft no other
+                # check is sending back, so one model call is not spent on an
+                # answer that is going back anyway — and BEFORE the rules'
+                # delivering pass, which writes its verdicts once, for the
+                # answer that ships (design review, the once-only pass).
+                verifier_ask = None
+                if image_ask is None and hold_ask is None and rescue_ask is None:
+                    checked_before = self._ev.ran
+                    verifier_ask = self._check_evidence(
+                        checked, content=content, may_ask=may_ask, step=step, ceiling=ceiling,
+                    )
+                    if verifier_ask is None and self._ev.ran and not checked_before:
+                        # The check took seconds, not milliseconds: what he sent
+                        # meanwhile supersedes the answer exactly as a message
+                        # sent while it was written would (`late` above).
+                        later = self._take_pending_messages()
+                        if later:
+                            self._ev.superseded = True
+                            self._image_removal = None
+                            self._hold_advice = None
+                            self._speak_first_advice = None
+                            self._answer_superseded(content, proposal)
+                            self._emit_step(
+                                kind="thinking_cancel", secs=turn_secs, tokens=list(usage),
+                                answered=False, **self._fill_field(),
+                            )
+                            self._inject_messages(later)
+                            continue
                 asks = [
                     image_ask,
                     hold_ask,
                     rescue_ask,
+                    verifier_ask,
                     self._verify_answer(
                         checked, ask=may_ask,
                         delivering=image_ask is None and hold_ask is None
-                        and rescue_ask is None,
+                        and rescue_ask is None and verifier_ask is None,
                     ),
                 ]
                 unmet = "\n\n".join(a for a in asks if a) or None
@@ -6707,6 +6776,9 @@ class Agent:
                 self._link_unlinked_reports(result)
                 self._commit_hold_advice()
                 self._commit_speak_first_advice()
+                self._verifier_silent_note(
+                    not content.strip() and self._last_rejected is not None
+                )
                 was_held = self._held_answer is not None
                 # A released hold streams itself, notes included; an unbound
                 # silent turn streams its placeholder here, BEFORE the release
@@ -6715,6 +6787,7 @@ class Agent:
                     self.on_token(result + "\n")
                 result = self._release_held(text=result)
                 self._log_held_entry(result)
+                self._ev_end = ("answered", result, time.perf_counter())
                 self._note(f"✓ answered in {format_secs(turn_secs)}{_tokens_note(usage)}")
                 total = time.perf_counter() - task_started
                 self._note(
@@ -6803,6 +6876,10 @@ class Agent:
             # After every result is appended, never between two of them: the
             # pictures belong to the turn, not to one call in it.
             self._deliver_tool_media(tool_calls, results)
+            # The verifier holds the answer from the first tool call of a task it
+            # may check (docs/verifier.md): only an answer the owner has not
+            # seen can be sent back.
+            self._arm_verifier()
             for call in tool_calls:
                 repeats.add(call["function"]["name"], call["function"].get("arguments") or {})
             ending = stuck or (not progressed and stall + 1 >= MAX_STALL_STEPS)
@@ -6882,6 +6959,9 @@ class Agent:
             content, tool_calls, raw_blocks = "", [], None
         finally:
             self.status.stop()
+        self._ev.note_model_call(usage)
+        if content.strip() and self._ev.outcome == verifier.OUTCOME_SENT_BACK:
+            self._ev.rework_answers += 1
         # The wrap-up turn is a real answer turn: it costs time and tokens like
         # any other, and without this step the trace header reports a total that
         # excludes the very turn the user is reading.
@@ -6920,9 +7000,11 @@ class Agent:
         # say — note-only, because there is no turn left to ask into and asking
         # here would restart the very loop the terminator just concluded.
         checked = content
+        fell_back = False
         if not content.strip() and self._last_rejected is not None:
             # Same fallback as the loop's: the wrap-up said nothing, and an
             # answer a rule held back earlier in the turn is not thrown away.
+            fell_back = True
             checked = self._last_rejected
             content = REJECTED_DRAFT_DELIVERED + "\n\n" + checked
         stripped, _ = self._check_images(checked, may_ask=False)
@@ -6931,6 +7013,7 @@ class Agent:
         self._verify_answer(checked, ask=False)
         self._commit_image_removal()
         self._link_unlinked_reports(content)
+        self._verifier_silent_note(fell_back)
         # Every exit releases the hold, or a bound turn that ends at the loop
         # detector, the stall cap or the ceiling delivers NOTHING: the wrap-up
         # text sits in the buffer and the client shows a dead turn. The note
@@ -6950,12 +7033,14 @@ class Agent:
             })
         if not content and self.on_token:
             self.on_token(headline + "\n")
+        self._ev_end = ("budget", content, time.perf_counter())
         return f"{headline}\n\n{content}" if content else headline
 
     def _finish_cancelled(self) -> str:
         """History stays model-consumable: an assistant note closes the turn."""
         # Stopping the turn does not undo a change that already ran.
         self.announce_cardless_apart()
+        self._ev_end = ("cancelled", "", time.perf_counter())
         self._append({"role": "assistant", "content": CANCELLED_RESULT})
         if self.on_token:
             self.on_token(CANCELLED_RESULT + "\n")
@@ -10304,7 +10389,9 @@ class Agent:
             _CATALOGUE["loaded"] = found
         return _CATALOGUE["loaded"]
 
-    def _record_role(self, charter: roles.Charter, result: roles.Result) -> None:
+    def _record_role(
+        self, charter: roles.Charter, result: roles.Result, extra: dict | None = None
+    ) -> None:
         """The §D7 record: which charter, which version, the input BYTES, the
         output verbatim, the model, and what it cost.
 
@@ -10340,7 +10427,7 @@ class Agent:
         if result.value is not None:
             record["output"] = result.value.as_json()
             record["flags"] = roles.tally_flags(charter.output, result.value)
-        self._emit_record(**record)
+        self._emit_record(**record, **(extra or {}))
 
     def _record_role_skip(self, charter_name: str, why: str) -> None:
         """A charter that would not LOAD. Recorded as its own outcome: "the
@@ -10357,6 +10444,352 @@ class Agent:
             attempts=0,
             ms=0,
         )
+
+    # ------------------------------------------------------- the verifier
+
+    def _verifier_gate(self) -> str:
+        """The task-level reason the verifier may not run, or "" when it may.
+
+        Computed once per task: the kill switch, the owner's own chat (v1
+        scope), a seam for the session's own model, a charter that loads, and
+        a current exam pass for exactly that model. Admission is the switch —
+        a fresh install has none, and then nothing here changes anything."""
+        ev = self._ev
+        if ev.gate is not None:
+            return ev.gate
+        ev.gate, ev.gate_why = "", ""
+        if verifier.switched_off():
+            ev.gate = verifier.SKIP_OFF
+        elif not self.task_from_owner:
+            ev.gate, ev.gate_why = verifier.SKIP_ORIGIN, f"origin {self.origin}"
+        elif not (spec := self._role_model("session")):
+            ev.gate = verifier.SKIP_NO_SEAM
+        else:
+            ev.model = spec
+            try:
+                charter = self._catalogue()[verifier.VERIFIER]
+            except (roles.CharterError, KeyError, OSError) as exc:
+                ev.gate, ev.gate_why = verifier.SKIP_CHARTER, f"{exc}"[:300]
+            else:
+                why = roles.admitted(charter, spec, self._verifier_state_dir())
+                if why:
+                    ev.gate, ev.gate_why = verifier.SKIP_NOT_ADMITTED, why
+        return ev.gate
+
+    def _verifier_state_dir(self) -> Path:
+        return Path(self.state_dir) if self.state_dir else paths.state_home()
+
+    def _arm_verifier(self) -> None:
+        """Arm the answer buffer at the first tool call of a task the verifier
+        may check, so the answer that ends it is held unseen until the check
+        has run (`_arm_hold_buffer`). Not before: whether a task used a tool is
+        knowable only once it has."""
+        ev = self._ev
+        try:
+            if not ev.armed and not ev.ran and self._turn_calls and self._verifier_gate() == "":
+                ev.armed = True
+        except Exception as exc:  # noqa: BLE001 — restrict-only: never worth the task
+            ev.gate, ev.gate_why = verifier.SKIP_ERROR, f"{type(exc).__name__}: {exc}"[:300]
+
+    def _verifier_holding(self) -> bool:
+        """Is the buffer held for the verifier? Before the check, so it can
+        send the draft back unseen; and after a send-back too, so the reply to
+        the ask — or the sent-back draft shipped when that reply is empty, with
+        its note — is released and LOGGED through the held entry like any
+        checked answer (review of the build: an unheld empty reply logged an
+        empty answer while the owner read the draft). After a clean check
+        nothing is left to hold it for."""
+        ev = self._ev
+        return ev.armed and (not ev.ran or ev.outcome == verifier.OUTCOME_SENT_BACK)
+
+    def _evidence_skip(
+        self, checked: str, *, content: str, may_ask: bool, step: int, ceiling: int
+    ) -> str:
+        """Why this answer pass does not run the check, or "". One closed
+        vocabulary (`verifier.SKIP_REASONS`), most structural first."""
+        gate = self._verifier_gate()
+        if gate:
+            return gate
+        if not self._turn_calls:
+            return verifier.SKIP_NO_TOOL
+        if not content.strip():
+            # aish's placeholder, or the silent model shipping a draft another
+            # check held back: neither is the model's answer to check now.
+            return (
+                verifier.SKIP_SILENT if self._last_rejected is not None
+                else verifier.SKIP_NO_TEXT
+            )
+        if not may_ask:
+            return verifier.SKIP_DENIED  # deny means stop (#81): nothing is asked
+        if step >= ceiling - 1:
+            # The rework's "check it now with a tool" needs a step to run in;
+            # at the ceiling the wrap-up turn's calls are never run.
+            return verifier.SKIP_NEAR_CEILING
+        if len(checked.strip()) < verifier.MIN_DRAFT_CHARS:
+            return verifier.SKIP_SHORT
+        if self._held_answer is None or self._held_entry is None:
+            # Streamed already: sending it back would show him two answers.
+            return verifier.SKIP_NOT_HELD
+        return ""
+
+    def _check_evidence(
+        self, checked: str, *, content: str, may_ask: bool, step: int, ceiling: int
+    ) -> str | None:
+        """The verifier's ask, or None (docs/verifier.md). ONE check per task;
+        the revision it asks for is never re-checked. Every way the check can
+        fail returns None and leaves the draft exactly as it was."""
+        ev = self._ev
+        if ev.ran:
+            return None
+        try:
+            reason = self._evidence_skip(
+                checked, content=content, may_ask=may_ask, step=step, ceiling=ceiling
+            )
+            ev.skip = reason
+            if reason:
+                return None
+            return self._run_evidence_check(checked)
+        except Exception as exc:  # noqa: BLE001 — restrict-only (V1): aish's own fault
+            # in the check must cost the answer nothing. Said in the record.
+            why = f"{type(exc).__name__}: {exc}"[:300]
+            if ev.ran:
+                ev.outcome = verifier.OUTCOME_FAILED
+                ev.findings, ev.sent_back = (), None
+                ev.check = {**ev.check, "status": "error", "why": why}
+                try:
+                    self._record_evidence_gate("allowed")
+                except Exception:  # noqa: BLE001 — the record above already says it
+                    pass
+            else:
+                ev.gate, ev.gate_why = verifier.SKIP_ERROR, why
+            return None
+
+    def _verifier_record_cap(self, draft_chars: int) -> int:
+        """How much of the chat the record may carry: the window the acting
+        model works in, in the history budget's characters, less the draft and
+        room for the charter. The record is what the acting model holds, so on
+        any backend it fits whenever the acting call did."""
+        window, _ = backends.context_window(self.provider, self.num_ctx)
+        budget = min(window, HISTORY_TOKEN_CEILING) * CHARS_PER_TOKEN_BUDGET
+        return max(VERIFIER_RECORD_FLOOR_CHARS,
+                   budget - draft_chars - VERIFIER_PROMPT_RESERVE_CHARS)
+
+    def _run_evidence_check(self, checked: str) -> str | None:
+        ev = self._ev
+        ev.ran = True
+        ev.draft_chars = len(checked)
+        ev.draft_done = time.perf_counter()
+        ev.calls_at_check = len(self._turn_calls)
+        charter = self._catalogue()[verifier.VERIFIER]
+        if self.provider == "ollama":
+            # `num_ctx` is the window ON OLLAMA (and ignored by every cloud
+            # backend): the verifier reads what the acting model holds, so it
+            # gets the acting model's window — never a bigger one on his box.
+            charter = dataclasses.replace(charter, num_ctx=self.num_ctx)
+        state_dir = self._verifier_state_dir()
+        record = verifier.compose_record(
+            self.messages[1:],
+            exclude=self._held_entry,
+            environment=take_surface(self.base_context)[1],
+            cap_chars=self._verifier_record_cap(len(checked)),
+            reminder_mark=TASK_REMINDER_MARK,
+            note_prefixes=VERIFIER_NOTE_PREFIXES,
+            trimmed_markers=VERIFIER_TRIMMED_MARKERS,
+        )
+        inputs = {verifier.RECORD_INPUT: record.text, verifier.DRAFT_INPUT: checked}
+        timeout = verifier.TIMEOUT_SECS
+        self._note("⚖ verifier: " + verifier.STATUS_LABEL)
+        self.status.start(verifier.STATUS_LABEL)
+        started = time.perf_counter()
+        try:
+            state, value = verifier.run_with_watchdog(
+                lambda stop: roles.run(
+                    charter, inputs, (), model_spec=ev.model, chat=self.verifier_chat,
+                    state_dir=state_dir, should_stop=stop,
+                    wait_ceiling=timeout,
+                ),
+                timeout,
+                self._cancel.is_set,
+            )
+        finally:
+            self.status.stop()
+        ms = int((time.perf_counter() - started) * 1000)
+        if state == "done" and isinstance(value, roles.Result):
+            result = value
+        else:
+            # No answer to read: the role record still says the call was made
+            # and how it ended, with the bytes it was given (R7).
+            why = {
+                "timed_out": f"no answer within {timeout:g} s; the call was abandoned",
+                "cancelled": "the owner stopped the task while the check ran",
+            }.get(state, f"{type(value).__name__}: {value}"[:300])
+            result = roles.Result(
+                charter=charter.name, version=charter.version,
+                status=roles.Status.UNAVAILABLE, model=ev.model, why=why, ms=ms,
+                input_digest=evidence.put(record.text, state_dir),
+                input_chars=len(record.text), input_name=verifier.RECORD_INPUT,
+                input_trust=charter.inputs[0].trust,
+            )
+        gaps = result.value if isinstance(result.value, verifier.Gaps) else None
+        # Written BEFORE the ask is composed, so a process killed after the
+        # call still leaves its evidence (design review, restart mid-check).
+        self._record_role(charter, result, extra={
+            "draft": {"chars": len(checked), "digest": evidence.put(checked, state_dir)},
+        })
+        kinds: dict[str, int] = {}
+        for finding in gaps.findings if gaps else ():
+            kinds[finding.kind] = kinds.get(finding.kind, 0) + 1
+        ev.check = {
+            "status": {"timed_out": "timed_out", "cancelled": "cancelled"}.get(
+                state, result.status),
+            "ms": ms,
+            "role_ms": result.ms,
+            "attempts": result.attempts,
+            **({"usage": dict(result.usage)} if result.usage else {}),
+            **({"why": result.why[:300]} if result.why else {}),
+            **({"verdict": gaps.status} if gaps else {}),
+            "kept": kinds,
+            "dropped": gaps.dropped_by_reason() if gaps else {},
+            "record_chars": len(record.text),
+            "record_parts": record.parts,
+            "left_out": record.left_out,
+            "trimmed": record.trimmed,
+            "cut": record.partial,
+        }
+        if state == "timed_out":
+            ev.outcome = verifier.OUTCOME_TIMED_OUT
+        elif state == "cancelled":
+            ev.outcome = verifier.OUTCOME_CANCELLED
+        elif gaps is None:
+            ev.outcome = verifier.OUTCOME_FAILED
+        elif gaps.findings:
+            ev.outcome = verifier.OUTCOME_SENT_BACK
+        else:
+            ev.outcome = verifier.OUTCOME_CLEAN
+        if ev.outcome != verifier.OUTCOME_SENT_BACK:
+            self._record_evidence_gate("allowed")
+            if ev.outcome != verifier.OUTCOME_CLEAN:
+                self._note(f"⚖ verifier: did not answer ({ev.check['status']}) — "
+                           "the answer goes on unchecked")
+            return None
+        assert gaps is not None
+        ev.findings = gaps.findings
+        ev.sent_back = checked
+        ask = verifier.compose_ask(gaps.findings)
+        self._record_evidence_gate("refused", message=ask)
+        self._note(f"⚖ verifier: {len(gaps.findings)} statement(s) flagged — "
+                   "answer held for rework")
+        return ask
+
+    def _record_evidence_gate(self, verdict: str, *, message: str = "") -> None:
+        """One `gate` record at the verify point, logged only when ARMED — the
+        check ran (trace contract §6.18). `refused` = sent back, `allowed` =
+        delivered as it was (the check found nothing, or did not answer),
+        `advised` = the silent-reply note was written on the delivered draft."""
+        ev = self._ev
+        check = ev.check
+        self._emit_record(
+            kind="gate", call=0, at="verify", gate="evidence.verify", binding=None,
+            rule=None, tool="", action={}, verdict=verdict, tier=0,
+            evidence={
+                "status": check.get("status", ""),
+                **({"verdict": check["verdict"]} if "verdict" in check else {}),
+                "kept": check.get("kept", {}),
+                "dropped": check.get("dropped", {}),
+                "cut": bool(check.get("cut")),
+            },
+            round=int(ev.outcome == verifier.OUTCOME_SENT_BACK), max_rounds=1,
+            escalated=False,
+            **({"message": message[: rules.GATE_MESSAGE_CHARS]} if message else {}),
+        )
+
+    def _verifier_silent_note(self, fell_back: bool) -> None:
+        """The draft the verifier sent back is being delivered because the
+        model then replied with no text: the delivered answer carries a line
+        aish writes naming what the check flagged, so the owner is not handed
+        it as if nothing had been found (the rules' advice path)."""
+        ev = self._ev
+        if (
+            not fell_back or ev.note or ev.outcome != verifier.OUTCOME_SENT_BACK
+            or self._last_rejected != ev.sent_back
+        ):
+            return
+        ev.note = True
+        self._not_followed.append(verifier.unaddressed_note(ev.findings))
+        self._record_evidence_gate("advised")
+
+    def _task_shape(self, calls: list[dict]) -> dict[str, Any]:
+        tools_used: dict[str, int] = {}
+        outside = 0
+        for call in calls:
+            name = str(call.get("tool") or "")
+            tools_used[name] = tools_used.get(name, 0) + 1
+            if self._what_a_source_is(name, call.get("args")) in (READ_THE_WEB, READ_MAIL):
+                outside += 1
+        return {"tool_calls": len(calls), "outside_reads": outside, "tools": tools_used}
+
+    def _record_evidence(self) -> None:
+        """The `evidence_check` record: one per task end, whatever happened —
+        so "did the check run, and if not why" is a fact in the log, never an
+        absence (trace contract §3.29). Facts only (L8): durations measured,
+        tokens as the providers reported them, claims present or not by string
+        comparison — no judgement of whether the answer got better.
+
+        Must not raise: it runs in `run_task`'s `finally`, and masking the
+        task's own failure would cost more than one record."""
+        ev = self._ev
+        if ev.written:
+            return
+        ev.written = True
+        try:
+            ended, delivered, at = self._ev_end or ("task_failed", "", time.perf_counter())
+            calls = list(self._turn_calls)
+            facts: dict[str, Any] = {
+                "kind": "evidence_check",
+                "ended": ended,
+                "ran": ev.ran,
+                "held": ev.armed,
+                "model": ev.model,
+                "answer_chars": len(delivered),
+            }
+            if ev.ran:
+                facts["shape"] = {
+                    **self._task_shape(calls[: ev.calls_at_check]),
+                    "draft_chars": ev.draft_chars,
+                }
+                facts["check"] = ev.check
+                facts["outcome"] = ev.outcome
+                if ended in ("answered", "budget"):
+                    facts["delay_ms"] = int((at - ev.draft_done) * 1000)
+                if ev.superseded:
+                    facts["superseded"] = True
+                if ev.outcome == verifier.OUTCOME_SENT_BACK:
+                    after = calls[ev.calls_at_check:]
+                    facts["rework"] = {
+                        "model_calls": ev.rework_calls,
+                        "usage": {"input": ev.rework_usage[0], "output": ev.rework_usage[1]},
+                        "tool_calls": len(after),
+                        "tools": [str(c.get("tool") or "") for c in after],
+                        "answered": ev.rework_answers > 0,
+                        "note": ev.note,
+                        "claims": verifier.still_present(ev.findings, delivered),
+                        "draft_chars": ev.draft_chars,
+                        "delivered_chars": len(delivered),
+                    }
+            else:
+                gate = self._verifier_gate()
+                skip = gate or {
+                    "budget": verifier.SKIP_BUDGET,
+                    "cancelled": verifier.SKIP_CANCELLED,
+                    "task_failed": verifier.SKIP_FAILED,
+                }.get(ended) or ev.skip or verifier.SKIP_NO_TEXT
+                facts["skip"] = skip
+                if gate and ev.gate_why:
+                    facts["why"] = ev.gate_why
+                facts["shape"] = {**self._task_shape(calls), "draft_chars": len(delivered)}
+            self._emit_record(**facts)
+        except Exception:  # noqa: BLE001 — see docstring
+            pass
 
     def _read_only_call(self, name: str, args: dict) -> tuple[str, Callable[[], str]]:
         """(echo label, execution thunk) for a READ_ONLY_TOOLS member — split
@@ -14823,7 +15256,7 @@ class Agent:
         `_check_speak_first` could ask about it — and an empty reply to the
         ask would then re-deliver, as "held back", an answer he had already
         read (review finding 1, 2026-11-08)."""
-        if self._open_holds() or self._speak_first_refused:
+        if self._open_holds() or self._speak_first_refused or self._verifier_holding():
             if self._held_answer is None:
                 self._held_answer = []
                 self._hold_buffered = True
@@ -15129,9 +15562,14 @@ class Agent:
         self._link_unlinked_reports(answer)
         notes, self._not_followed = self._not_followed, []
         notes = notes + self._cardless.take()
-        if not notes:
-            return answer
-        return (answer + "\n\n" + "\n".join(notes)).strip()
+        final = (answer + "\n\n" + "\n".join(notes)).strip() if notes else answer
+        # The SDK owns this loop: there is no seam for a role and no turn to
+        # ask into, so the verifier's record says so (`no_seam`). The task's
+        # shape is still observed: `_turn_calls` is fed by `_dispatch`, which
+        # the SDK path shares.
+        self._ev_end = ("answered", final, time.perf_counter())
+        self._record_evidence()
+        return final
 
     def note_intent(self, said: str) -> None:
         """Stash what the model said alongside THIS step's tool calls, for the

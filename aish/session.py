@@ -740,6 +740,10 @@ RENDERLESS_STEPS = frozenset(
         # renders nowhere live and is skipped on replay, which is the pair
         # `_emit_record` requires — either half alone is the empty-live-card bug.
         "role",  # #297
+        # docs/verifier.md. One per task end: whether the verifier ran, why
+        # not, how long it took, what it found, what the rework did. Evidence
+        # for `aish verifier`, never a step the owner watches; same pair.
+        "evidence_check",
         # #322. How often each word list was asked and how often it matched:
         # governance evidence about the harness's own matching, never a step the
         # owner watches. One per task, log-only, skipped on replay — the pair

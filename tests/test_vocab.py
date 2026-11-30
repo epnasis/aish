@@ -176,6 +176,12 @@ class TestTheCountingChangedNoMatching:
     #: entries. A new list is a change a reader must be told about as much as
     #: an edited one — the fence missed new lists until round-4 review.
     NEW = {
+        # Not a word list: the openings aish itself writes on its own notes
+        # (the reminder tag, `[aish:`, the /cd note), which the verifier's
+        # record uses to label a note as aish's and not the owner's.
+        "aish/agent.py:VERIFIER_NOTE_PREFIXES": [
+            "<system-reminder>", "[aish:", "[I moved", "[I added",
+        ],
         # Not a word list: aish's own tool names, each keyed to the sentence a
         # session not authorized for it is told (the authorized set).
         "aish/agent.py:NOT_OWNER_SESSION_SAYS": [
@@ -190,6 +196,8 @@ class TestTheCountingChangedNoMatching:
         # (the page-reading tools) and a record's field names — not word lists.
         "aish/agent.py:PAGE_READERS": ["browse", "browse_act", "browse_fill"],
         "aish/agent.py:sandbox_meta": ["confined", "tier"],
+        # docs/verifier.md: the `evidence_check` record's field names.
+        "aish/agent.py:facts": ["kind", "ended", "ran", "held", "model", "answer_chars"],
         # #467 slice 3: not a word list — path names of aish's own stores (the
         # third-party tree, the sources file, and since slice 2c the grants
         # file) and the variable that relocates them, matched against COMMAND

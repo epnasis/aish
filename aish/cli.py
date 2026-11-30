@@ -2998,6 +2998,16 @@ def _tooluse_cli(args: list[str]) -> int:
     return 0
 
 
+def _verifier_cli(args: list[str]) -> int:
+    """`aish verifier` — whether the answer check ran on each task, why not,
+    how long it took and delayed the answer, what it cost and found, and what
+    the rework did: raw counts from the logs, never a verdict
+    (docs/verifier.md)."""
+    from . import verifier_report
+
+    return verifier_report.main(args)
+
+
 def _paynotes_cli(args: list[str]) -> int:
     """`aish paynotes` — the payment notes index's counts, age and outcome.
 
@@ -3056,6 +3066,8 @@ def main() -> int:
         return _vocab_cli(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "tooluse":
         return _tooluse_cli(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "verifier":
+        return _verifier_cli(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "paynotes":
         return _paynotes_cli(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "paysig":

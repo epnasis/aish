@@ -153,6 +153,27 @@ check("answering wins over leftover turn words", () => {
   assert.strictEqual(line({ answering: true, turnSay: "old words" }), "Answering…");
 });
 
+// The verifier holds the answer while its check runs; the answer turn's thinking
+// row is still open then, so without its own rank the card would say
+// "Thinking…" (or a stale gist) for the whole check.
+const CHECKING = "checking the answer against what was read";
+
+check("the verifier's check says so, over the open thinking row and its gist", () => {
+  assert.strictEqual(
+    line({ thinkingRow: {}, liveGist: "pricing the drill", liveLabel: CHECKING }),
+    "Checking the answer against what was read…"
+  );
+});
+
+check("any other phase word still ranks under the thinking row", () => {
+  assert.strictEqual(line({ thinkingRow: {}, liveLabel: "thinking" }), "Thinking…");
+});
+
+check("a stop or a card outranks the check", () => {
+  assert.strictEqual(line({ stopping: true, liveLabel: CHECKING }), "Stopping…");
+  assert.strictEqual(line({ waitingApproval: true, liveLabel: CHECKING }), "Waiting for approval…");
+});
+
 check("stopping wins over everything (pins the old ticker-overwrite bug)", () => {
   assert.strictEqual(
     line({

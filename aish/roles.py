@@ -63,6 +63,7 @@ CHARTERS_DIR = Path(__file__).resolve().parent / "charters"
 # file and the caller cannot drift into three spellings.
 SNIPPET_READER = "snippet-reader"
 TRACKER = "tracker"  # #432, the Objective — the role with a live caller
+VERIFIER = "verifier"  # the answer checked against the record (docs/verifier.md)
 
 # Where the owner's own material lives: full-fidelity mined exam cases, one
 # directory per charter. ADDITIVE — absent is the normal case, and a fresh
@@ -306,10 +307,22 @@ def _parse_shape(raw: Any) -> Shape:
                 raise CharterError(f"a findings output must declare a positive {name}")
             caps[name] = value
         return Shape(kind, skillaudit.shape_fields(caps), 0, caps)
+    if kind == "gaps":
+        # The verifier's typed answer (docs/verifier.md). Its vocabularies and
+        # rules live in `verifier`; the frontmatter declares only caps.
+        from . import verifier
+
+        caps = {}
+        for name in verifier.GAPS_CAPS:
+            value = raw.get(name)
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise CharterError(f"a gaps output must declare a positive {name}")
+            caps[name] = value
+        return Shape(kind, verifier.shape_fields(caps), 0, caps)
     if kind != "rows":
         raise CharterError(
             f"unknown output shape {kind!r} (rows | objective | verdict | settlement | "
-            "findings)")
+            "findings | gaps)")
     fields = tuple(_parse_field(f) for f in (raw.get("fields") or ()))
     if not fields:
         raise CharterError("output: declares no fields")
@@ -561,6 +574,10 @@ def _case(raw: Any, input_names: set[str], shape: Shape, source: str) -> Case:
         from . import skillaudit
 
         skillaudit.check_expectation(name, expect)
+    if shape.kind == "gaps":
+        from . import verifier
+
+        verifier.check_expectation(name, expect)
     checks = dict(expect)
     values: dict[str, list[str]] = {}
     for fname, wanted in (expect.get("field_values") or {}).items():
@@ -666,12 +683,24 @@ class Wiring:
 # oversight: a controlled experiment retired it (`docs/roles.md`, *Title and
 # address only*). Its charter stays, admitted and examined, with no caller. A
 # wiring is a claim that a path is live, so only a live one is listed here.
+#
+# **The verifier's quotes are the second** (docs/verifier.md): `claim` and
+# `evidence` reach the acting model inside the code-composed ask. Both are
+# capped, and — the real guard, which this law is not (#328) — each is checked
+# by `verifier.validate_answer` to be a substring of text the acting model
+# already holds: the draft it wrote, or the record of its own chat.
 WIRINGS: tuple[Wiring, ...] = (
     Wiring(
         charter=TRACKER,
         into="acting",
         carries=("statement",),
         at="agent.objective_delta (the per-task reminder)",
+    ),
+    Wiring(
+        charter=VERIFIER,
+        into="acting",
+        carries=("claim", "evidence"),
+        at="agent._check_evidence (the answer-check ask)",
     ),
 )
 
@@ -795,6 +824,10 @@ def validate(
         from . import skillaudit
 
         return skillaudit.validate_answer(shape, payload, inputs or {})
+    if shape.kind == "gaps":
+        from . import verifier
+
+        return verifier.validate_answer(shape, payload, inputs or {})
     if not isinstance(payload, dict):
         raise ValueError("the reply must be a JSON object")
     raw = payload.get("rows")
@@ -1167,6 +1200,23 @@ class Result:
 
 ROLE_ATTEMPTS = 2  # the first answer, and one corrective. Never more — see docs.
 
+
+class Partial(ValueError):
+    """An answer that is usable with parts of it dropped.
+
+    Raised by a validator that can keep the valid part of an answer (the
+    verifier's findings, each checked on its own): it buys the one corrective
+    retry exactly as a `ValueError` does, carrying the value to keep when the
+    retry is spent or does no better. Every other validator in the family is
+    all-or-nothing and never raises it."""
+
+    def __init__(self, message: str, value: Any, kept: int = 0):
+        super().__init__(message)
+        self.value = value
+        # How much of the answer survived, so the retry can only improve on
+        # it: the attempt that kept more is the one returned.
+        self.kept = kept
+
 RETRY_NUDGE = (
     "\n\nYour previous reply was rejected by the code that checks it: {error}\n"
     "Reply again with ONLY the JSON object described above."
@@ -1197,6 +1247,10 @@ def contract_text(shape: Shape, rows: tuple[int, ...]) -> str:
         from . import skillaudit
 
         return skillaudit.contract_text(shape)
+    if shape.kind == "gaps":
+        from . import verifier
+
+        return verifier.contract_text(shape)
     lines = [
         "Reply with ONE JSON object and nothing else. No prose before or after "
         "it, no code fence.",
@@ -1403,6 +1457,10 @@ def run(
     started = time.perf_counter()
     usage: dict[str, Any] = {}
     error = ""
+    # The kept part of an answer a validator could partly accept (`Partial`),
+    # returned when the corrective retry is spent without doing better.
+    partial: Any = None
+    partial_kept = 0
     for attempt in range(1, ROLE_ATTEMPTS + 1):
         try:
             with ratelimit.hooks(
@@ -1434,6 +1492,20 @@ def run(
             )
         except (ValueError, TypeError) as exc:
             error = f"{exc}"
+            if isinstance(exc, Partial) and (partial is None or exc.kept >= partial_kept):
+                partial, partial_kept = exc.value, exc.kept
+            if attempt < ROLE_ATTEMPTS and should_stop is not None and should_stop():
+                # Nobody is waiting for this answer any more (a Stop, or the
+                # caller's watchdog gave up): the corrective would be a second
+                # full-sized call spent on a result that is never read.
+                return outcome(
+                    Status.UNAVAILABLE,
+                    "stopped before the corrective retry",
+                    model=model_spec,
+                    attempts=attempt,
+                    ms=int((time.perf_counter() - started) * 1000),
+                    usage=usage,
+                )
             if attempt < ROLE_ATTEMPTS:
                 # ONE corrective. The common failure is a model wrapping good
                 # JSON in prose, which one nudge almost always fixes; a second
@@ -1444,6 +1516,15 @@ def run(
                     {"role": "user", "content": RETRY_NUDGE.format(error=error)},
                 ]
                 continue
+            if partial is not None:
+                return outcome(
+                    Status.OK,
+                    model=model_spec,
+                    value=partial,
+                    attempts=attempt,
+                    ms=int((time.perf_counter() - started) * 1000),
+                    usage=usage,
+                )
             return outcome(
                 Status.INVALID,
                 error,
@@ -1474,7 +1555,7 @@ def check_case(case: Case, value: Any) -> list[str]:
     model chooses, so a literal expectation would be unmeetable and the exam
     would be measuring formatting.
     """
-    from . import mailreader, mailsettle, skillaudit
+    from . import mailreader, mailsettle, skillaudit, verifier
 
     table: dict[str, Callable[[Any, Any], list[str]]]
     if isinstance(value, Rows):
@@ -1485,6 +1566,8 @@ def check_case(case: Case, value: Any) -> list[str]:
         table = dict(mailsettle.ASSERTIONS)
     elif isinstance(value, skillaudit.Findings):
         table = dict(skillaudit.ASSERTIONS)
+    elif isinstance(value, verifier.Gaps):
+        table = dict(verifier.ASSERTIONS)
     else:
         table = _objective_assertions()
     return [
@@ -1588,6 +1671,10 @@ def _assertions_for(shape: Shape) -> dict[str, Any]:
         from . import skillaudit
 
         return dict(skillaudit.ASSERTIONS)
+    if shape.kind == "gaps":
+        from . import verifier
+
+        return dict(verifier.ASSERTIONS)
     return _objective_assertions() if shape.kind == "objective" else dict(_ASSERTIONS)
 
 
@@ -1671,6 +1758,10 @@ def tally_flags(shape: Shape, value: Any) -> dict[str, dict[str, int]]:
         from . import skillaudit
 
         return skillaudit.tally(value)
+    if shape.kind == "gaps":
+        from . import verifier
+
+        return verifier.tally(value)
     out: dict[str, dict[str, int]] = {}
     for declared in shape.fields:
         if declared.type != "enum":

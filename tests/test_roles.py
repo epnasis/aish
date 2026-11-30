@@ -153,8 +153,9 @@ class TestShippedCharter:
         No wiring names it, rather than an edge naming a function that no
         longer exists. A charter with no caller is a fine thing to keep; a
         declaration that a path is live when it is not is the class of defect
-        #328 is about. The one live edge is the tracker's (#432)."""
-        assert [w.charter for w in roles.WIRINGS] == [roles.TRACKER]
+        #328 is about. The live edges are the tracker's (#432) and the
+        verifier's (docs/verifier.md)."""
+        assert [w.charter for w in roles.WIRINGS] == [roles.TRACKER, roles.VERIFIER]
         assert roles.SNIPPET_READER in roles.load_charters()
 
     def test_the_snippet_reader_still_declares_a_bounded_output(self):
@@ -551,6 +552,20 @@ class TestRun:
         assert result.status == roles.Status.OK
         assert result.attempts == 2
         assert "rejected by the code that checks it" in chat.calls[1]["messages"][-1]["content"]
+
+    def test_no_corrective_retry_once_nobody_is_waiting(self, charter):
+        """A caller's watchdog gave up, or the owner pressed Stop: the retry
+        would be a second full-sized call for an answer nobody reads."""
+        chat = FakeRoleChat(["not json at all", answer([(1, "a", "no")])])
+        result = roles.run(
+            charter, {"results": "1. A"}, (1,), model_spec="fake:m",
+            chat=chat, model_name="m", check_admission=False,
+            should_stop=lambda: len(chat.calls) >= 1,
+        )
+        assert len(chat.calls) == 1
+        assert result.status == roles.Status.UNAVAILABLE
+        assert result.why == "stopped before the corrective retry"
+        assert result.usage == {"input": 400, "output": 40}, "the spent call is still counted"
 
     def test_two_bad_answers_is_invalid_and_carries_no_value(self, charter):
         result = roles.run(
