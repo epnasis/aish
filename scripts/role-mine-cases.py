@@ -177,7 +177,25 @@ def pick(found: list[tuple[str, str, str]], count: int) -> list[tuple[str, str, 
     return picked[:count]
 
 
+KNOWN_FLAGS = ("--dry-run", "--count")
+
+
 def main(argv: list[str]) -> int:
+    # With no flag this script WRITES into the owner's live config tree, so
+    # anything it does not recognise stops it: `--help` used to be ignored and
+    # ran the write (2026-12-01).
+    unknown = [
+        a for i, a in enumerate(argv)
+        if a not in KNOWN_FLAGS and not (i and argv[i - 1] == "--count")
+    ]
+    if unknown:
+        print((__doc__ or "").split("\n\n")[0])
+        print("\n    --dry-run     show what would be written; write nothing")
+        print("    --count N     how many cases to mine")
+        if any(a not in ("-h", "--help") for a in unknown):
+            print(f"\nunrecognised: {' '.join(unknown)} — nothing was written")
+            return 2
+        return 0
     dry_run = "--dry-run" in argv
     count = 20
     if "--count" in argv:

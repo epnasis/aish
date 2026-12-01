@@ -1192,6 +1192,11 @@ class Result:
     input_chars: int = 0
     input_name: str = ""
     input_trust: str = ""
+    # What the failed model call WAS, by aish's one classifier
+    # (`ratelimit.classify`) — set only when the call itself raised. A caller
+    # deciding whether the same call is worth making again reads `retryable`
+    # here, never the words in `why`.
+    failure: ratelimit.CallFailure | None = None
 
     @property
     def held(self) -> bool:
@@ -1481,6 +1486,7 @@ def run(
                 attempts=attempt,
                 ms=int((time.perf_counter() - started) * 1000),
                 usage=usage,
+                failure=ratelimit.classify(exc),
             )
         # SUMMED over attempts: the corrective retry is spent too, and a record
         # carrying only the last attempt's report under-states what the role

@@ -975,6 +975,17 @@ that completed earlier are still written), and exits 3 (`EXIT_INCOMPLETE`), dist
 run overwrote the auditor's record for that model with 0/16. An `invalid` answer is the
 model answering badly and IS recorded as a failure. `tests/test_role_admission.py::TestAnIncompleteRun`.
 
+**A refused call is waited out first (2026-12-01).** An exam is 30 calls in a row, and it
+stopped at the first one a busy provider refused: four attempts at the verifier's exam died
+at the 5th, 1st, 4th and 4th call on "high demand" 503s, every answered case passing. A
+refused call returned nothing, so asking again cannot change what the exam measures. So
+`roles.run` now carries what the failed call WAS (`Result.failure`, from `ratelimit.classify`
+— aish's one classifier, and the only thing that decides; never the words in `why`), and the
+script asks a case again after `ratelimit.backoff_delay` while the failure is retryable, for
+at most `--wait` seconds of waiting per case (default ten minutes), printing each wait. A
+failure the classifier calls permanent, or an `unavailable` with no classified call behind it
+(no key, no seam), stops the batch at once as before. `TestARefusedCallIsWaitedOut`.
+
 ### Repeated runs — what admission means since #472, and what it does not
 
 **The evidence that changed it.** On 2026-11-12 the local Qwen3.6-35B sat the

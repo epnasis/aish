@@ -15,10 +15,13 @@ from pathlib import Path
 import pytest
 from test_roles import charter_text
 
-from aish import roles
+from aish import ratelimit, roles
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "role-admission.py"
 MODEL = "fake:m"
+OK = roles.Status.OK
+# Scripted endings where the CALL itself failed (see `ScriptedRun`).
+REFUSED, BAD_KEY, QUOTA_CLOSED = "refused-503", "bad-key-401", "quota-closed-429"
 
 TWO_CASES = (
     "\n## Golden pairs\n\n"
@@ -71,6 +74,19 @@ class ScriptedRun:
         assert kwargs["check_admission"] is False
         self.calls += 1
         status = self.statuses.pop(0)
+        if status in (REFUSED, BAD_KEY, QUOTA_CLOSED):
+            # The CALL failed, and aish's classifier said what it was.
+            failed = result(self.charter, roles.Status.UNAVAILABLE, why="scripted")
+            failed.failure = {
+                REFUSED: ratelimit.CallFailure(kind=ratelimit.SERVER, retryable=True, status=503),
+                BAD_KEY: ratelimit.CallFailure(kind=ratelimit.AUTH, retryable=False, status=401),
+                # Retryable by kind, but the hint outlasts any wait worth making.
+                QUOTA_CLOSED: ratelimit.CallFailure(
+                    kind=ratelimit.RATE_LIMIT, retryable=True, status=429,
+                    retry_after_s=ratelimit.LONG_WAIT_S + 1,
+                ),
+            }[status]
+            return failed
         return result(self.charter, status, why="" if status == "ok" else "scripted")
 
 
@@ -98,6 +114,65 @@ def a_recorded_pass(charter: roles.Charter, state_dir: Path) -> bytes:
         charter_digest=charter.digest, cases_digest=roles.owner_cases_digest(charter),
     ))
     return roles.admission_path(state_dir).read_bytes()
+
+
+class TestARefusedCallIsWaitedOut:
+    """An exam is 30 calls in a row and stopped at the first one a busy
+    provider refused: four attempts on 2026-12-01 died on "high demand" 503s
+    with every answered case passing."""
+
+    @pytest.fixture
+    def waits(self, monkeypatch):
+        slept: list[float] = []
+        monkeypatch.setattr("time.sleep", slept.append)
+        return slept
+
+    def test_a_retryable_refusal_is_asked_again_and_the_exam_completes(
+        self, exam, waits, capsys
+    ):
+        charter, state_dir, run, _ = exam
+        code, scripted = run([REFUSED, REFUSED, OK] + [OK] * 5)
+        assert code == 0
+        assert scripted.calls == 8, "two refused calls, then the six the exam needs"
+        assert waits == [1.0, 2.0], "aish's own backoff, not a second policy"
+        found = roles.read_admissions(state_dir)[charter.name][MODEL]
+        assert (found.passed, found.total) == (6, 6), "a refused call is not a case result"
+        assert "asking again in 1 s" in capsys.readouterr().out
+
+    def test_a_permanent_failure_is_not_waited_on(self, exam, waits):
+        _, state_dir, run, script = exam
+        code, scripted = run([BAD_KEY, OK])
+        assert code == script.EXIT_INCOMPLETE
+        assert scripted.calls == 1 and waits == []
+
+    def test_the_wait_is_bounded_per_case_and_then_nothing_is_recorded(self, exam, waits):
+        charter, state_dir, run, script = exam
+        before = a_recorded_pass(charter, state_dir)
+        code, scripted = run([REFUSED] * 50, "--wait", "10")
+        assert code == script.EXIT_INCOMPLETE
+        assert sum(waits) <= 10 and scripted.calls == len(waits) + 1
+        assert roles.admission_path(state_dir).read_bytes() == before
+
+    def test_a_limit_the_provider_says_outlasts_the_wait_is_not_waited_on(self, exam, waits):
+        _, _, run, script = exam
+        code, scripted = run([QUOTA_CLOSED, OK])
+        assert code == script.EXIT_INCOMPLETE and scripted.calls == 1 and waits == []
+
+    def test_calls_asked_again_are_counted_in_what_was_spent(self, exam, waits, capsys):
+        _, _, run, _ = exam
+        run([REFUSED, REFUSED, OK] + [OK] * 5)
+        assert "8 metered call(s)" in capsys.readouterr().out
+
+    def test_wait_zero_is_the_old_behaviour(self, exam, waits):
+        _, _, run, script = exam
+        code, scripted = run([REFUSED, OK], "--wait", "0")
+        assert code == script.EXIT_INCOMPLETE and scripted.calls == 1 and waits == []
+
+    def test_an_unavailable_with_no_classified_call_stops_at_once(self, exam, waits):
+        """No key, no seam: nothing was called, so there is nothing to ask again."""
+        _, _, run, script = exam
+        code, scripted = run([roles.Status.UNAVAILABLE, OK])
+        assert code == script.EXIT_INCOMPLETE and scripted.calls == 1 and waits == []
 
 
 class TestAnIncompleteRun:
