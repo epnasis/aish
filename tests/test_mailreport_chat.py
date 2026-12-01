@@ -52,13 +52,21 @@ def done_in(ws, replay) -> dict:
 
 
 def wait_idle(server, name, limit_s=10.0):
+    """The session, once its turn has FINISHED. "Not busy" alone is also true
+    before the triggered turn has started, and on a slow machine that is what
+    this returned — a transcript with no `done` in it (red on CI, 2026-12-01,
+    while passing every local run)."""
     deadline = time.monotonic() + limit_s
     while time.monotonic() < deadline:
         session = server.sessions.get(name)
-        if session is not None and not session.busy:
+        if (
+            session is not None
+            and not session.busy
+            and any(e["type"] == "done" for e in list(session.bridge.transcript))
+        ):
             return session
         time.sleep(0.02)
-    raise AssertionError(f"{name} still busy after {limit_s}s")
+    raise AssertionError(f"{name} did not finish a turn within {limit_s}s")
 
 
 class TestTheReportChat:
