@@ -183,6 +183,16 @@ VERBS = frozenset({
     VERB_MUST_FIRST, VERB_ANSWER_MUST_INCLUDE, VERB_ANSWER_MUST_NOT_INCLUDE,
     VERB_ASK_ME_FIRST,
 })
+# `judged: true` — a FLAG in the `then:` block, never a verb and never an
+# obligation: the rule ALSO goes, in the owner's own words, to the answer
+# checker (the verifier role, docs/verifier.md) whenever that check runs on a
+# task the rule bound. It adds a judged reading beside the rule's code checks
+# and removes none, so it is not in VERBS: a rule carrying only this flag still
+# "restricts nothing" and is refused. Only `true` is accepted, as for
+# `ask_me_first`. In `then:` rather than at the top level because an unknown
+# `then:` key fails the compile loudly, where an unknown top-level key is
+# silently ignored — a typo'd top-level opt-in would read as judged and never be.
+JUDGED_KEY = "judged"
 # Verbs decided at the END of a turn, against the answer and the turn's own
 # record — not before a call. The gate cannot see either.
 VERIFY_VERBS = frozenset({
@@ -620,6 +630,8 @@ class Rule:
     # Non-empty when the file could not be compiled — carried rather than
     # raised so the rule still appears in the corpus with an `error` verdict.
     error: str = ""
+    # `then: judged: true` — also handed to the answer checker (JUDGED_KEY).
+    judged: bool = False
 
     @property
     def route_target(self) -> str:
@@ -784,6 +796,7 @@ class _Compiled(NamedTuple):
     where: str = ""
     result_of: str = ""
     result_was: str = ""
+    judged: bool = False
 
 
 def _as_list(value: Any) -> list[str]:
@@ -1027,7 +1040,18 @@ def _compile(front: dict) -> _Compiled:
         trigger = TRIGGER_SESSION_CONTEXT
 
     obligations: list[dict] = []
-    unknown_verbs = [verb for verb in then if verb not in VERBS]
+    # The flag first, and never an obligation: it compiles to `Rule.judged`,
+    # so nothing that dispatches on verbs (the seed lines, `explain`'s verb
+    # sentences, the ledger's demanding verbs) ever sees it.
+    judged = False
+    if JUDGED_KEY in then:
+        if then[JUDGED_KEY] is not True:
+            raise RuleError(
+                f"`{JUDGED_KEY}:` takes only `true` — it says the answer checker also "
+                "judges this rule; leave the key out for a rule it should not judge."
+            )
+        judged = True
+    unknown_verbs = [verb for verb in then if verb not in VERBS and verb != JUDGED_KEY]
     if unknown_verbs:
         verb = unknown_verbs[0]
         if verb in VERBS_DESIGNED:
@@ -1101,7 +1125,7 @@ def _compile(front: dict) -> _Compiled:
             )
     return _Compiled(
         trigger, tuple(obligations), pattern, contains, field_name, equals,
-        not_equals, action, anchors, where, result_of, result_was,
+        not_equals, action, anchors, where, result_of, result_was, judged,
     )
 
 
@@ -1275,6 +1299,7 @@ def _parse(path: Path) -> Rule:
         equals=compiled.equals,
         not_equals=compiled.not_equals,
         action=compiled.action,
+        judged=compiled.judged,
     )
 
 
@@ -3082,7 +3107,7 @@ AUTHOR_FIELDS = (
     "when_origin", "when_action", "when_result_of", "when_result_was",
     VERB_ANSWER_FROM, VERB_NEVER_USE, VERB_MUST_FIRST,
     VERB_ANSWER_MUST_INCLUDE, VERB_ANSWER_MUST_NOT_INCLUDE,
-    VERB_ASK_ME_FIRST,
+    VERB_ASK_ME_FIRST, JUDGED_KEY,
 )
 
 
@@ -3123,6 +3148,22 @@ def _yaml_scalar(value: Any) -> str:
     except yaml.YAMLError:
         pass
     return json.dumps(text)  # JSON strings are valid YAML strings
+
+
+def _judged_value(value: Any) -> bool:
+    """The `judged` field as the renderer takes it: on, off, or a LintError.
+
+    A tool argument can arrive as the string "true"; anything that is neither
+    an on nor an off is refused rather than guessed at — `judged: "maybe"`
+    rendered as off would drop the owner's opt-in without a word."""
+    if value is None or value is False or value == "":
+        return False
+    if value is True:
+        return True
+    text = str(value).strip().casefold()
+    if text in ("true", "false"):
+        return text == "true"
+    raise LintError(f"`{JUDGED_KEY}` takes only true or false — got {value!r}")
 
 
 def render(fields: dict) -> str:
@@ -3274,6 +3315,10 @@ def render(fields: dict) -> str:
             "a rule with no obligation restricts nothing — name at least one of: "
             + ", ".join(sorted(VERBS))
         )
+    # After the obligation check on purpose: the flag adds a judged reading to
+    # a rule that restricts something, and is never one on its own.
+    if _judged_value(fields.get(JUDGED_KEY)):
+        then.append(f"  {JUDGED_KEY}: true")
     lines += ["then:", *then, "---", ""]
 
     prose = str(fields.get("prose", "") or "").strip()
@@ -3476,6 +3521,15 @@ def explain(rule: Rule) -> str:
         lines.append(
             "Checked when the answer is finished, before you see it: aish asks for "
             "the missing work, and says so on the answer if it never arrives."
+        )
+    if rule.judged:
+        # Scoped to what the code does: the checker runs only in his own chats,
+        # on an answer that used a tool, on a model it was examined on.
+        lines.append(
+            "Also judged by meaning against the record of what the chat read, when "
+            "the answer checker runs (your own chats, answers that used a tool, on a "
+            "model it was examined on): it can send the answer back once, naming "
+            "this rule."
         )
     if rule.status == "disabled":
         lines.append("DISABLED — it will not bind until you enable it.")
@@ -3708,4 +3762,8 @@ def author_fields(path: Path) -> dict:
         for verb, value in then.items():
             if verb in VERBS:
                 fields[verb] = value
+        # Carried as written: an edit of any other field must write the opt-in
+        # back, or the judged check would evaporate with no card saying so.
+        if JUDGED_KEY in then:
+            fields[JUDGED_KEY] = then[JUDGED_KEY]
     return fields

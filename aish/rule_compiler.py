@@ -101,6 +101,11 @@ def _vocabulary() -> str:
         "up. Needs when_subject 'action', because it holds ONE kind of call. "
         "Use it when the point is that HE chooses, not that the assistant "
         "should choose differently.",
+        f"- {rules.JUDGED_KEY}: true — NOT an obligation, and never on its own: "
+        "beside at least one obligation above, it ALSO has the answer checker "
+        "judge the finished answer against this rule's own words, by meaning. "
+        "Only when the owner asks for that, for a rule about what an answer "
+        "claims or leaves out.",
     ]
     subjects = [
         "- prompt: what the owner typed, plus any attachments. Give ONE of: "

@@ -146,7 +146,8 @@ class TestTheCharter:
         v = found[verifier.VERIFIER]
         assert v.output.kind == "gaps" and v.model_class == "session"
         assert v.degradation == roles.Degradation.SKIP and not v.tools
-        assert [i.trust for i in v.inputs] == ["untrusted", "untrusted"]
+        assert [(i.name, i.trust) for i in v.inputs] == [
+            ("record", "untrusted"), ("draft", "untrusted"), ("requirements", "trusted")]
         assert {w.charter for w in roles.WIRINGS} >= {verifier.VERIFIER}
 
     def test_every_vocabulary_can_say_it_cannot_tell(self):

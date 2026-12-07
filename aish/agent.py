@@ -10656,7 +10656,15 @@ class Agent:
             note_prefixes=VERIFIER_NOTE_PREFIXES,
             trimmed_markers=VERIFIER_TRIMMED_MARKERS,
         )
-        inputs = {verifier.RECORD_INPUT: record.text, verifier.DRAFT_INPUT: checked}
+        # The owner's requirements: the rules BOUND this task that carry
+        # `judged: true`, in the words the acting model is shown of them — never
+        # the owner's `## Notes` half (docs/verifier.md). None → the literal.
+        requirements = verifier.compose_requirements(
+            (binding.rule.name, binding.rule.description, rules.shown_prose(binding.rule.prose))
+            for binding in self._bindings if binding.rule.judged
+        )
+        inputs = {verifier.RECORD_INPUT: record.text, verifier.DRAFT_INPUT: checked,
+                  verifier.REQUIREMENTS_INPUT: requirements.text}
         timeout = verifier.TIMEOUT_SECS
         self._note("⚖ verifier: " + verifier.STATUS_LABEL)
         self.status.start(verifier.STATUS_LABEL)
@@ -10695,10 +10703,28 @@ class Agent:
         # call still leaves its evidence (design review, restart mid-check).
         self._record_role(charter, result, extra={
             "draft": {"chars": len(checked), "digest": evidence.put(checked, state_dir)},
+            # The third input's bytes (R7), so which rule text was judged is
+            # read from the record, never from today's rule file.
+            "requirements": {
+                "chars": len(requirements.text),
+                "digest": evidence.put(requirements.text, state_dir),
+                "rules": list(requirements.names),
+                **({"left_out": list(requirements.left_out)} if requirements.left_out else {}),
+            },
         })
         kinds: dict[str, int] = {}
+        kept_rules: dict[str, int] = {}
         for finding in gaps.findings if gaps else ():
             kinds[finding.kind] = kinds.get(finding.kind, 0) + 1
+            if finding.rule:
+                kept_rules[finding.rule] = kept_rules.get(finding.rule, 0) + 1
+        # Per rule, only when a rule was handed in: a check with no judged
+        # rule writes the record it always did.
+        judged: dict[str, Any] = {}
+        if requirements.names or requirements.left_out:
+            judged = dict(judged_rules=list(requirements.names), kept_rules=kept_rules)
+            if requirements.left_out:
+                judged["rules_left_out"] = list(requirements.left_out)
         ev.check = {
             "status": {"timed_out": "timed_out", "cancelled": "cancelled"}.get(
                 state, result.status),
@@ -10715,6 +10741,7 @@ class Agent:
             "left_out": record.left_out,
             "trimmed": record.trimmed,
             "cut": record.partial,
+            **judged,
         }
         if state == "timed_out":
             ev.outcome = verifier.OUTCOME_TIMED_OUT
@@ -10735,7 +10762,7 @@ class Agent:
         assert gaps is not None
         ev.findings = gaps.findings
         ev.sent_back = checked
-        ask = verifier.compose_ask(gaps.findings)
+        ask = verifier.compose_ask(gaps.findings, requirements.descriptions)
         self._record_evidence_gate("refused", message=ask)
         self._note(f"⚖ verifier: {len(gaps.findings)} statement(s) flagged — "
                    "answer held for rework")
@@ -10757,6 +10784,7 @@ class Agent:
                 "kept": check.get("kept", {}),
                 "dropped": check.get("dropped", {}),
                 "cut": bool(check.get("cut")),
+                **({"kept_rules": check["kept_rules"]} if "kept_rules" in check else {}),
             },
             round=int(ev.outcome == verifier.OUTCOME_SENT_BACK), max_rounds=1,
             escalated=False,
@@ -17620,6 +17648,7 @@ class Agent:
         "when_origin", "when_action",
         "answer_from", "never_use", "must_first",
         "answer_must_include", "answer_must_not_include", "must_tell_me_when",
+        rules.JUDGED_KEY,
     )
 
     # How many matched turns the approval card lists before it summarises. The

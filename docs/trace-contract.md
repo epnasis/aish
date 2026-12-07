@@ -1171,7 +1171,14 @@ names it); `check.ms` is wall time including the
 watchdog, `role_ms` the role's own. `shape` is counted from `_turn_calls` (a call that
 raised inside aish before reaching it is not among them). `rework.claims[].present` is a
 string comparison after whitespace normalisation — an observation, not a judgement of
-whether the claim was fixed. Read by `aish verifier` (`verifier_report.py`) and, joined to
+whether the claim was fixed; it is `null` for a finding with no claim (a rule of his broken
+by what the answer left out — there is nothing to look for, and `"" in text` would read
+`true` for every answer), and a finding about one of his rules adds `rule`. When the check
+was handed rules carrying `judged: true` (docs/verifier.md, "The owner's requirements"),
+`check` adds `judged_rules` (their names, in binding order), `kept_rules` (`{name: n}`,
+findings kept per rule) and, when a rule did not fit or had a name the grammar refuses,
+`rules_left_out`; a check handed none carries none of the three, and `check.kept` may then
+also count `rule_broken`. Read by `aish verifier` (`verifier_report.py`) and, joined to
 the task's `role`, `gate` and message records, by `aish verifier --cases` / `--case`
 (`verifier_cases.py`, docs/verifier.md §Cases).
 
@@ -1453,14 +1460,20 @@ chat read and did, through the `verifier` role; see `docs/verifier.md`. Runs onl
 the image, hold and speak-first checks have nothing to ask, and before the rules'
 delivering pass. Writes `gate{gate:"evidence.verify", at:"verify", call:0, tool:"",
 action:{}, tier:0, round: 0|1, max_rounds: 1, evidence:{status, verdict?, kept:{kind:n},
-dropped:{reason:n}, cut}}` with verdict `refused` (sent back; `message` carries the ask),
+dropped:{reason:n}, cut, kept_rules?:{name:n}}}` with verdict `refused` (sent back; `message` carries the ask),
 `allowed` (the check sent nothing back: nothing kept, or no usable answer —
 `evidence.status` says `ok`, `unavailable`, `invalid`, `unadmitted`, `timed_out`,
 `cancelled` or `error`; the draft may still be superseded by his messages or sent back
 by a rule on the same pass, so `allowed` is not "delivered"), or
 `advised` (the model replied to the ask with no text, and the sent-back draft shipped
 carrying aish's line naming the flagged claims). The check's `role` record (§D7) also
-carries `draft: {chars, digest}` — the second input's bytes in the evidence store, R7.
+carries `draft: {chars, digest}` — the second input's bytes in the evidence store, R7 —
+and `requirements: {chars, digest, rules: [names], left_out?: [names]}` — the third
+input's bytes (the owner's rules handed to the judge, or the literal `none.`); each
+finding in its `output` may carry `rule`, and its `flags` gain a `rule` bucket when one
+does. `rule` on this gate is always `null`: a judged rule's finding writes NO gate row of
+its own, because `curate.scan_rules` reads every gate row carrying a `rule` as that rule
+refusing a call (docs/rules-engine.md, `judged: true`).
 Armed only when the check ran; every
 task end's `evidence_check` (§3.29) says why it did not.
 

@@ -1950,6 +1950,7 @@ TOOL_SCHEMAS: list[dict] = [
                         "type": "boolean",
                         "description": "false retires the rule; true brings it back.",
                     },
+                    "judged": {"type": "boolean"},
                 },
                 "required": ["name"],
             },

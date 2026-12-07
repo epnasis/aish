@@ -578,6 +578,9 @@ def _case(raw: Any, input_names: set[str], shape: Shape, source: str) -> Case:
         from . import verifier
 
         verifier.check_expectation(name, expect)
+        # The owner's requirements default to the literal the agent hands when
+        # no rule carries the flag (docs/verifier.md).
+        given = verifier.case_inputs(name, given, expect)
     checks = dict(expect)
     values: dict[str, list[str]] = {}
     for fname, wanted in (expect.get("field_values") or {}).items():
@@ -688,7 +691,11 @@ class Wiring:
 # `evidence` reach the acting model inside the code-composed ask. Both are
 # capped, and — the real guard, which this law is not (#328) — each is checked
 # by `verifier.validate_answer` to be a substring of text the acting model
-# already holds: the draft it wrote, or the record of its own chat.
+# already holds: the draft it wrote, or the record of its own chat. `rule`
+# rides too, naming the owner's requirement a finding is about: capped, and
+# checked to be one of the names code handed in. Declared in
+# `verifier.shape_fields`, or `check_wirings` refuses the catalogue and the
+# verifier is off on every chat (`charter_unavailable`).
 WIRINGS: tuple[Wiring, ...] = (
     Wiring(
         charter=TRACKER,
@@ -699,7 +706,7 @@ WIRINGS: tuple[Wiring, ...] = (
     Wiring(
         charter=VERIFIER,
         into="acting",
-        carries=("claim", "evidence"),
+        carries=("claim", "evidence", "rule"),
         at="agent._check_evidence (the answer-check ask)",
     ),
 )

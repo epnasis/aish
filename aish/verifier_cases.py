@@ -217,6 +217,11 @@ def _summary(case_id: str, chat: str, opener: str, step: dict, record: dict,
         "model": str(step.get("model") or ""),
         "outcome": str(step.get("outcome") or ""),
         "kept": {str(k): _int(v) or 0 for k, v in _dict(check.get("kept")).items()},
+        # Findings kept per owner rule marked `judged: true` — present only on
+        # a check that was handed one, so an older record reads as it did.
+        **({"kept_rules": {str(k): _int(v) or 0
+                           for k, v in _dict(check.get("kept_rules")).items()}}
+           if "kept_rules" in check else {}),
         "check_s": _secs(check.get("ms")),
         "delay_s": _secs(step.get("delay_ms")),
         "rework_model_calls": _int(rework.get("model_calls")) if rework else None,
@@ -323,8 +328,13 @@ def _findings(role: dict | None, step: dict) -> tuple[str, list[dict], list[dict
                                    "kind": str(item.get("kind") or "")}
         if item.get("evidence"):
             finding["evidence"] = str(item["evidence"])
-        finding["still_present"] = (bool(present[n].get("present"))
-                                    if paired and present else None)
+        if item.get("rule"):
+            # The owner's rule the finding is about (a `judged: true` rule).
+            finding["rule"] = str(item["rule"])
+        # `present: null` is a finding with no claim to look for (a rule broken
+        # by what the answer left out): unknown, never "gone".
+        recorded = present[n].get("present") if paired and present else None
+        finding["still_present"] = recorded if isinstance(recorded, bool) else None
         findings.append(finding)
     dropped = [{"kind": str(d.get("kind") or ""), "reason": str(d.get("reason") or "")}
                for d in output.get("dropped") or () if isinstance(d, dict)]
@@ -519,6 +529,9 @@ def render_cases(result: Scan, since: datetime.date | None) -> str:
     lines.append("")
     for case in result.cases:
         kept = ", ".join(f"{k} {v}" for k, v in case["kept"].items()) or "none kept"
+        if case.get("kept_rules"):
+            kept += "; your rules: " + ", ".join(
+                f"{k} {v}" for k, v in case["kept_rules"].items())
         rework = ("—" if case["rework_model_calls"] is None else
                   f"rework {case['rework_model_calls']} call(s), "
                   f"{case['rework_tool_calls']} tool call(s)")
@@ -579,11 +592,16 @@ def render_case(case: dict) -> str:
         lines.append("    nothing kept")
     for n, finding in enumerate(case["findings"], 1):
         present = finding["still_present"]
-        lines.append(f"  {n}. [{finding['kind']}] "
+        rule = f" your rule \"{finding['rule']}\"" if finding.get("rule") else ""
+        lines.append(f"  {n}. [{finding['kind']}]{rule} "
                      + ("" if present is None else
                         "still present verbatim in the delivered answer" if present else
                         "not present verbatim in the delivered answer"))
-        lines += _block(finding["claim"])
+        if finding["claim"]:
+            lines += _block(finding["claim"])
+        else:
+            lines.append("    (no statement quoted: the finding is about what the answer "
+                         "leaves out)")
         if finding.get("evidence"):
             lines.append("     evidence the checker quoted from the record:")
             lines += _block(finding["evidence"])

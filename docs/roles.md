@@ -51,6 +51,14 @@ Issue #297, stage 1 of the epic in #295.
 > ask); and one framework addition, `roles.Partial`: a validator that can keep the valid
 > part of an answer raises it to buy the one corrective retry, and the kept part is
 > returned when the retry does no better. No other validator raises it.
+> **Charter v2 (2026-12):** a third input, `requirements`, labelled `trusted` — the
+> owner's own rules that carry `judged: true`, as code composes them; there is no
+> `owner` trust label, and `trusted` is the existing word for text he wrote — and the
+> wiring now carries `rule` too, declared in `verifier.shape_fields` so `check_wirings`
+> accepts the catalogue. `roles.run` digests only the first input, so the verifier
+> records the second and third inputs' bytes itself (`draft`, `requirements` on the
+> `role` record). A `gaps` exam case that names no `requirements` gets the literal
+> `none.` (`verifier.case_inputs`, called from `_case`). `docs/verifier.md`.
 
 > ## Read this first: no role is called today, and the thing that replaced one was reverted
 >

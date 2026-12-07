@@ -162,6 +162,10 @@ fails or takes over a minute changes nothing. `AISH_VERIFY=0` turns it off, and
 what it found; `aish verifier --cases` lists each checked answer and `--case <id>`
 shows one whole: your message, the held draft, what was flagged, what the rework did,
 the answer you got, and what you did next. It checks support in the record, not truth.
+A rule of yours that carries `judged: true` (below) is handed to the same check, in your
+own words, whenever it is in force for the task: the check can then flag a statement that
+breaks it — or an answer that leaves out what it requires — and aish asks once for a
+fix, naming the rule; `aish verifier` counts findings per rule.
 
 ![A finished answer with the exchange rate, sources, and quick-reply follow-up chips](docs/images/answer.png)
 
@@ -726,6 +730,15 @@ thousands of entries without bloating the context.
   aish should learn to enforce. Changing one only touches the fields you name, so a rule
   never quietly loses what it already did; retiring one leaves the file in
   place so you can bring it back.
+
+  A rule about what an answer **claims or leaves out** — "never tell me something
+  is in stock without having looked", "if the page I gave you came back empty, say
+  so" — can also carry `judged: true` in its `then:` block. It keeps its usual
+  checks, and the answer checker (see *An answer can be checked against what aish
+  actually read*) also judges the finished answer against the rule's own words, by
+  meaning. Only where that check runs: your own chats, answers that used a tool, a
+  model it was examined on. An older aish that does not know the key refuses the
+  whole rule file, so do not go back to one while a rule carries it.
 
   Rules only ever **restrict**: there is no "auto-approve this" verb,
   deliberately, so a bad rule can annoy you and can never widen what runs

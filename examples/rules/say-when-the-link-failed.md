@@ -11,6 +11,7 @@ then:
       - I could not read that page, so this is not based on it
       - the link came back empty and I have not been able to open it
       - nie udało mi się otworzyć tego linku
+  judged: true
 ---
 
 A page that came back empty is a fact I need, and the failure mode is that it

@@ -145,16 +145,38 @@ def figures(report: Report) -> dict[str, Any]:
         check = item.get("check") or {}
         kept.update({str(k): int(v) for k, v in (check.get("kept") or {}).items()})
         dropped.update({str(k): int(v) for k, v in (check.get("dropped") or {}).items()})
-    claims_gone = claims_present = 0
+    claims_gone = claims_present = claims_not_applicable = 0
     rework_tools: Counter = Counter()
     for item in sent:
         rework = item.get("rework") or {}
         for claim in rework.get("claims") or ():
-            if claim.get("present"):
+            present = claim.get("present") if isinstance(claim, dict) else None
+            if present is True:
                 claims_present += 1
-            else:
+            elif present is False:
                 claims_gone += 1
+            else:
+                # A finding about what the answer LEFT OUT has no claim to look
+                # for (`present: null`) — neither gone nor still there.
+                claims_not_applicable += 1
         rework_tools.update(str(t) for t in rework.get("tools") or ())
+
+    # Per owner rule marked `judged: true`: how many checks were handed it, how
+    # many of those kept a finding about it, and how many were sent back.
+    by_rule: dict[str, dict[str, int]] = {}
+    for item in ran:
+        check = item.get("check") or {}
+        kept_rules = check.get("kept_rules") or {}
+        for name in check.get("judged_rules") or ():
+            row = by_rule.setdefault(str(name), {"judged": 0, "flagged": 0, "sent_back": 0})
+            row["judged"] += 1
+            if int(kept_rules.get(name) or 0):
+                row["flagged"] += 1
+                if item.get("outcome") == verifier.OUTCOME_SENT_BACK:
+                    row["sent_back"] += 1
+        for name in check.get("rules_left_out") or ():
+            row = by_rule.setdefault(str(name), {"judged": 0, "flagged": 0, "sent_back": 0})
+            row["left_out"] = row.get("left_out", 0) + 1
 
     def shape_rows(key: str, bands) -> dict[str, dict[str, Any]]:
         rows: dict[str, dict[str, Any]] = {name: {} for _l, _h, name in bands}
@@ -227,11 +249,13 @@ def figures(report: Report) -> dict[str, Any]:
             "tools": dict(rework_tools.most_common()),
             "claims_gone": claims_gone,
             "claims_present": claims_present,
+            "claims_not_applicable": claims_not_applicable,
             "draft_chars": _stats([int((i.get("rework") or {}).get("draft_chars") or 0)
                                    for i in sent]),
             "delivered_chars": _stats([int((i.get("rework") or {}).get("delivered_chars") or 0)
                                        for i in sent]),
         },
+        "by_rule": dict(sorted(by_rule.items())),
         "by_outside_reads": shape_rows("outside_reads", verifier.OUTSIDE_BANDS),
         "by_draft_chars": shape_rows("draft_chars", verifier.DRAFT_BANDS),
         "owner_signals": signals,
@@ -293,8 +317,20 @@ def render(report: Report, since: datetime.date | None) -> str:
         f"↓{rework['tokens']['output']}, {rework['tool_calls']} tool call(s): "
         f"{_counts(rework['tools'])}",
         f"    flagged claims gone from the delivered answer {rework['claims_gone']}, "
-        f"still present verbatim {rework['claims_present']}",
+        f"still present verbatim {rework['claims_present']}"
+        + (f", no claim to look for {rework['claims_not_applicable']} (a rule broken by "
+           "what the answer left out)" if rework["claims_not_applicable"] else ""),
         "",
+    ]
+    if data["by_rule"]:
+        lines.append("  by your rules marked judged (checks handed the rule · kept a finding "
+                     "about it · of those, sent back):")
+        for name, row in data["by_rule"].items():
+            left = f"  left out {row['left_out']}" if row.get("left_out") else ""
+            lines.append(f"    {name:<28} judged {row['judged']:<5} flagged {row['flagged']:<5} "
+                         f"sent back {row['sent_back']}{left}")
+        lines.append("")
+    lines += [
         "  by outside reads (web, browsing, mail) before the answer:",
     ]
     for name, row in data["by_outside_reads"].items():
