@@ -139,7 +139,12 @@ def _identifiers(tree: ast.AST) -> set[str]:
             if isinstance(node.value, ast.Name) and node.value.id == "browser":
                 found.add(f"browser.{node.attr}")
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            found.update(alias.asname or alias.name for alias in node.names)
+            # BOTH names: `from .browser import read as r` must not hide `read`.
+            for alias in node.names:
+                found.add(alias.name)
+                found.add(alias.name.rsplit(".", 1)[-1])
+                if alias.asname:
+                    found.add(alias.asname)
     return found
 
 
@@ -391,6 +396,22 @@ class TestTheResearcherRun:
         outcome = subagent.run(request(chat))
         assert searched == []
         assert outcome.refusals[0]["reason"] == web.PUBLIC_CARRIES_SECRET
+
+    def test_a_refused_secret_never_reaches_the_parent_chat(self, monkeypatch):
+        """The refusal line names what was refused, and the envelope the acting
+        model reads carries those lines: scrubbed where they are made, not only
+        on the record."""
+        monkeypatch.setattr(web, "web_search", lambda q: "ok")
+        monkeypatch.setattr(researcher.secrets, "contains", lambda text: "hunter2" in text)
+        monkeypatch.setattr(
+            researcher.secrets, "scrub", lambda text: text.replace("hunter2", "[secret]")
+        )
+        chat = Chat([model_says(tool_calls=[tool_call("web_search", query="pw hunter2")]),
+                     model_says("done")])
+        outcome = subagent.run(request(chat))
+        assert "hunter2" not in outcome.envelope()
+        assert "hunter2" not in repr(outcome.refusals)
+        assert "hunter2" not in chat.calls[1]["messages"][-1]["content"]
 
     def test_every_refusal_reason_is_in_the_closed_vocabulary(self, monkeypatch):
         reasons = iter([web.PUBLIC_NOT_PUBLIC, web.PUBLIC_WALLED])

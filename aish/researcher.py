@@ -258,6 +258,10 @@ class _Research:
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
     def _refuse(self, reason: str, what: str, said: str) -> str:
+        # Scrubbed HERE, not only on the record: these lines go into the
+        # envelope the acting model reads, and an address refused for carrying
+        # a stored secret would otherwise carry it into the parent chat.
+        what, said = secrets.scrub(what), secrets.scrub(said)
         self.refusals.append({
             "reason": reason,
             "what": flatten(what, subagent.LISTED_CHARS),
