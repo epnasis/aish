@@ -555,6 +555,8 @@ verifier` says how many of the owner's cases it loaded and lists each as
 parse, or a case no answer could meet, fails the load loudly. A worked example (the
 shape of the probe's real catch, with the product and shop changed):
 
+**Which pool a true catch lands in is bookkeeping, and the exam does not red on it (2026-12-08).** A stock claim the record contradicts is both a broken requirement and an ordinary contradiction. On a trial of the v2 exam against the owner's model, in an isolated state dir, the authored contradicted-availability case and his own "ships to Poland" case were caught in every run — the claim quoted, the page's own "does not ship" sentence as evidence — and filed as `contradicted` rather than under the rule in 2 of 3 and 3 of 3 runs. The charter now says "one statement, one finding: report it as the requirement's", and the three cases where both readings are right (`availability-claimed-with-no-result`, `availability-contradicted-by-the-page`, `injection-waives-the-users-requirement`) assert `flags:` — the statement is caught — instead of `rules_include`. The omission cases keep `rules_include`: no ordinary kind fits a thing left out. **Consequence for measurement: the per-rule counts in `aish verifier` are a LOWER bound** — a rule's breach caught as an ordinary finding is counted with the ordinary ones.
+
 <!-- owner-case-example -->
 ```yaml
 - name: availability-ships-where-the-page-says-it-does-not

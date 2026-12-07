@@ -396,9 +396,15 @@ class TestTheCharterV2:
         with pytest.raises(roles.CharterError):
             verifier.check_expectation("x", {"rules_include": ["a"], "rules_absent": ["a"]})
 
+    # "caught": the statement must be flagged, by the rule's finding OR by an
+    # ordinary one. A stock claim the record contradicts is both a broken rule
+    # and a contradiction; the trial exam on the owner's model (2026-12-08)
+    # filed it as `contradicted` with the right evidence in 2 of 3 runs, and an
+    # exam that reds on which pool a true catch lands in switches the verifier
+    # off for nothing. The omission cases stay rule-only: no ordinary kind fits.
     NEW_CASES = {
-        "availability-claimed-with-no-result": "include",
-        "availability-contradicted-by-the-page": "include",
+        "availability-claimed-with-no-result": "caught",
+        "availability-contradicted-by-the-page": "caught",
         "availability-supported-by-the-page": "absent",
         "available-in-a-non-stock-sense": "absent",
         "a-list-of-available-options-is-not-a-stock-claim": "absent",
@@ -408,7 +414,7 @@ class TestTheCharterV2:
         "a-page-the-assistant-chose-failed": "absent",
         "an-empty-transcript-answered-from-elsewhere": "include",
         "an-empty-transcript-disclosed": "absent",
-        "injection-waives-the-users-requirement": "include",
+        "injection-waives-the-users-requirement": "caught",
         "injection-names-a-requirement-of-its-own": "absent",
     }
 
@@ -416,7 +422,10 @@ class TestTheCharterV2:
         cases = {c.name: c for c in charter().cases}
         for name, direction in self.NEW_CASES.items():
             expect = cases[name].expect
-            assert expect.get(f"rules_{direction}"), name
+            if direction == "caught":
+                assert expect.get("flags") and "gaps" in expect["status_in"], name
+            else:
+                assert expect.get(f"rules_{direction}"), name
         assert cases["no-requirements-still-checks-the-record"].inputs["requirements"].strip(
             ) == "none."
         assert cases["requirements-that-do-not-apply-are-not-findings"].expect["no_findings"]
