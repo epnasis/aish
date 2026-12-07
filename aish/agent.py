@@ -64,6 +64,7 @@ from . import (
     recipients,
     recordings,
     repetition,
+    researcher,
     roles,
     rule_compiler,
     rules,
@@ -279,6 +280,13 @@ proposal, design, code change or the project, you MUST CALL agent at once — \
 agent(subagent_type="reviewer", description="Review parser change", \
 prompt=<what to assess, the material or where it is, what to return>) — then \
 answer from its report, never your own re-read alone.
+
+RESEARCH
+When answering needs several searches and page reads (best price, compare \
+options, what changed in X), you MUST CALL agent(subagent_type="researcher", \
+description="Compare dishwasher prices", prompt=<the question, its constraints \
+and what to return, ≤500 characters, no private data>) and answer from its \
+report. A single quick lookup you do yourself.
 
 ABOUT AISH
 Questions about aish itself (UI, commands, limits): \
@@ -1492,6 +1500,54 @@ SUBAGENT_NO_SANDBOX = (
     "is not available here: {observed}. There is no way to run it without the "
     "sandbox. Nothing ran."
 )
+# The researcher's own refusals at the tool (docs/subagents.md, "The
+# researcher"). Checked by code on the prompt alone, identically in every chat
+# state, never a card: the prompt is the one thing that crosses to a helper
+# that can deliver it to any site. Each is `blocked`, so none arms the stop gate.
+RESEARCHER_OVER_CAP = (
+    "NOT RUN: a researcher's prompt may be at most {cap} characters, and this one "
+    "has {chars}. Rewrite it as the question and its constraints only — what to "
+    "find, the limits that matter (price, place, dates, versions) and what to "
+    "return — in {cap} characters or fewer, and call agent again. Do not split one "
+    "question across several researchers. Nothing ran."
+)
+RESEARCHER_CARRIES_SECRET = (
+    "NOT RUN: the prompt carries one of the owner's stored secrets, and a "
+    "researcher can send its prompt to any website. Take it out and call agent "
+    "again. Nothing ran."
+)
+RESEARCHER_CARRIES_PERSONAL = (
+    "NOT RUN: the prompt carries the owner's {what}, and a researcher can send its "
+    "prompt to any website. Take it out and call agent again. Nothing ran."
+)
+RESEARCHER_PERSONAL_UNREADABLE = (
+    "NOT RUN: aish cannot read the owner's declared personal values right now "
+    "({what}), so it cannot check that this prompt carries none of them, and a "
+    "researcher can send its prompt to any website. Read the web yourself with "
+    "web_search and read_url. Nothing ran."
+)
+RESEARCHER_PER_TASK = (
+    "NOT RUN: {cap} researchers already ran in this task, the most one task may "
+    "start. Answer from their reports, or read the web yourself with web_search "
+    "and read_url. Nothing ran."
+)
+# Why a researcher was refused at the tool, as its `subagent_run` record names
+# it — a closed vocabulary, so the refusals can be counted by reason.
+RESEARCHER_BLOCKED_OVER_CAP = "prompt_over_cap"
+RESEARCHER_BLOCKED_SECRET = "prompt_carries_secret"
+RESEARCHER_BLOCKED_PERSONAL = "prompt_carries_personal"
+RESEARCHER_BLOCKED_UNREADABLE = "personal_unreadable"
+RESEARCHER_BLOCKED_PER_TASK = "per_task_cap"
+RESEARCHER_BLOCKED_RULE_BOUND = "rule_bound"
+RESEARCHER_BLOCKED_NO_SEAM = "no_seam"
+RESEARCHER_BLOCKED_BUSY = "busy"
+
+# Every subagent type the `agent` tool can start, by `subagent_type`. The
+# reviewer lives in `subagent.py`; the researcher, the kind that reaches the
+# web, in `researcher.py`, so the loop's module never imports the web.
+SUBAGENT_KINDS: dict[str, "subagent.Kind"] = {
+    **subagent.KINDS, researcher.RESEARCHER.name: researcher.RESEARCHER,
+}
 
 AUTOMATION_COMMAND_REFUSED = (
     "NOT EXECUTED: this command names aish's automations folder ({where}) — the "
@@ -4777,6 +4833,9 @@ class Agent:
         # answer, so a caller can still ask once the task is over: a monitor
         # run that changed something without a card is never silent (#5 S3).
         self.cardless_this_task = 0
+        # Researcher subagents started this task (docs/subagents.md): at most
+        # `researcher.RESEARCHERS_PER_TASK`, reset with every task.
+        self._researchers_this_task = 0
         # The display lines show_image handed back this task, and how many
         # times an answer was sent back for its pictures (#430).
         self._shown_images: list[str] = []
@@ -5088,7 +5147,7 @@ class Agent:
         a later save *Read somewhere*, never the other way."""
         banners = (
             web.UNTRUSTED_NOTE, skills.THIRD_PARTY_NOTE, entities.READ_SOMEWHERE_NOTE,
-            subagent.REPORT_BANNER,
+            *(kind.banner for kind in SUBAGENT_KINDS.values()),
         )
         for message in messages:
             content = message.get("content")
@@ -5860,6 +5919,7 @@ class Agent:
         self._not_followed = []
         self._cardless = _Cardless()
         self.cardless_this_task = 0
+        self._researchers_this_task = 0
         self._shown_images = []
         self._reports_made = []
         self._image_asks = 0
@@ -18315,38 +18375,104 @@ class Agent:
         )
         prompt = str(args.get("prompt", "") or "").strip()
         description = " ".join(str(args.get("description", "") or "").split())
-        kind = subagent.KINDS.get(type_name)
+        kind = SUBAGENT_KINDS.get(type_name)
         if kind is None:
             return (
                 f"ERROR: there is no subagent_type {type_name!r}. Types: "
-                + ", ".join(sorted(subagent.KINDS)) + ". Nothing ran."
+                + ", ".join(sorted(SUBAGENT_KINDS)) + ". Nothing ran."
             )
         if not prompt:
             return (
                 "ERROR: agent needs a prompt: the complete task — what to assess, the "
                 "material or where it is, and what to return. Nothing ran."
             )
+        research = kind is researcher.RESEARCHER
+        if research:
+            refused = self._researcher_prompt_refused(prompt)
+            if refused is not None:
+                return refused
         if len(prompt) > subagent.PROMPT_CHARS:
             return f"ERROR: prompt is over {subagent.PROMPT_CHARS:,} characters. Nothing ran."
         if len(description) > subagent.DESCRIPTION_CHARS:
             description = description[: subagent.DESCRIPTION_CHARS - 1] + "…"
         if self._bindings:
             names = ", ".join(sorted({b.name for b in self._bindings}))
-            return _gate_outcome(SUBAGENT_RULE_BOUND.format(rules=names), decision="blocked")
+            return self._subagent_refused(
+                kind, prompt, SUBAGENT_RULE_BOUND.format(rules=names),
+                RESEARCHER_BLOCKED_RULE_BOUND,
+            )
         model_spec = roles.session_model_spec(self.provider, self.model)
         if not model_spec:
-            return _gate_outcome(SUBAGENT_NO_SEAM.format(provider=self.provider),
-                                 decision="blocked")
+            return self._subagent_refused(
+                kind, prompt, SUBAGENT_NO_SEAM.format(provider=self.provider),
+                RESEARCHER_BLOCKED_NO_SEAM,
+            )
         if not self._subagent_lock.acquire(blocking=False):
-            return _gate_outcome(SUBAGENT_BUSY, decision="blocked")
+            return self._subagent_refused(kind, prompt, SUBAGENT_BUSY, RESEARCHER_BLOCKED_BUSY)
         try:
+            if research:
+                self._researchers_this_task += 1
             return self._run_subagent(kind, prompt, description, model_spec)
         finally:
             self._subagent_lock.release()
 
+    def _subagent_refused(
+        self, kind: "subagent.Kind", prompt: str, text: str, reason: str
+    ) -> tools.ToolOutcome:
+        """A `blocked` refusal of the `agent` tool — never a denial, so it cannot
+        arm the stop gate. A researcher's refusal is also RECORDED, with its
+        closed reason and the prompt's length, so what his traffic needs can be
+        measured; the reviewer's refusals write no record, as before."""
+        if kind is researcher.RESEARCHER:
+            self._emit_record(
+                kind="subagent_run", subagent_type=kind.name, ended="blocked",
+                why=reason, prompt_chars=len(prompt),
+                run_in_task=self._researchers_this_task,
+            )
+        return _gate_outcome(text, decision="blocked")
+
+    def _researcher_prompt_refused(self, prompt: str) -> tools.ToolOutcome | None:
+        """The checks on the one thing that crosses to a researcher: its prompt.
+        By code, on the prompt alone — the same answer whatever the chat has
+        read — and failing closed when the personal store cannot be read."""
+        kind = researcher.RESEARCHER
+        cap = researcher.RESEARCHER_PROMPT_CHARS
+        if len(prompt) > cap:
+            return self._subagent_refused(
+                kind, prompt, RESEARCHER_OVER_CAP.format(cap=cap, chars=len(prompt)),
+                RESEARCHER_BLOCKED_OVER_CAP,
+            )
+        if secrets.contains(prompt):
+            return self._subagent_refused(
+                kind, prompt, RESEARCHER_CARRIES_SECRET, RESEARCHER_BLOCKED_SECRET
+            )
+        unreadable = secrets.personal_unreadable()
+        if unreadable:
+            return self._subagent_refused(
+                kind, prompt,
+                RESEARCHER_PERSONAL_UNREADABLE.format(what=secrets.personal_words(unreadable)),
+                RESEARCHER_BLOCKED_UNREADABLE,
+            )
+        personal = secrets.personal_matches(prompt)
+        if personal:
+            return self._subagent_refused(
+                kind, prompt,
+                RESEARCHER_CARRIES_PERSONAL.format(what=secrets.personal_words(personal)),
+                RESEARCHER_BLOCKED_PERSONAL,
+            )
+        if self._researchers_this_task >= researcher.RESEARCHERS_PER_TASK:
+            return self._subagent_refused(
+                kind, prompt,
+                RESEARCHER_PER_TASK.format(cap=researcher.RESEARCHERS_PER_TASK),
+                RESEARCHER_BLOCKED_PER_TASK,
+            )
+        return None
+
     def _run_subagent(
         self, kind: "subagent.Kind", prompt: str, description: str, model_spec: str
     ) -> str | tools.ToolOutcome:
+        if not kind.needs_sandbox:
+            return self._run_researcher(kind, prompt, description, model_spec)
         run_dir = self._subagent_run_home() / (
             time.strftime("%Y%m%d-%H%M%S") + "-" + kind.name + "-" + os.urandom(3).hex()
         )
@@ -18392,6 +18518,12 @@ class Agent:
             prompt_chars=len(prompt),
         )
         self._note(f"→ agent: {outcome.ended_sentence()}")
+        return self._subagent_result(kind, prompt, description, outcome)
+
+    def _subagent_result(
+        self, kind: "subagent.Kind", prompt: str, description: str,
+        outcome: "subagent.Outcome",
+    ) -> tools.ToolOutcome:
         # The step carries the prompt verbatim and aish's own envelope, so the
         # trace row shows what the subagent was asked and what aish observed —
         # live and on replay alike (it is a key on the `tool` step).
@@ -18404,6 +18536,43 @@ class Agent:
                 "envelope": secrets.scrub(outcome.observed()),
             },
         )
+
+    def _run_researcher(
+        self, kind: "subagent.Kind", prompt: str, description: str, model_spec: str
+    ) -> tools.ToolOutcome:
+        """A researcher run (docs/subagents.md, "The researcher"): no sandbox,
+        no run directory, no workspace — handed its prompt and nothing else of
+        this chat, because nothing on this machine is its to touch."""
+        self._note(f"→ agent: a {kind.name} subagent is working in an isolated conversation")
+        self.status.start("agent")
+        try:
+            outcome = subagent.run(subagent.Request(
+                kind=kind, prompt=prompt, chat=self.chat,
+                model=model_spec, model_name=self.model, num_ctx=self.num_ctx,
+                should_stop=self._cancel.is_set,
+            ))
+        finally:
+            self.status.stop()
+        # Scrubbed like the step beside it: a query or an address it composed
+        # may hold a stored secret it read back off a page.
+        run_record = outcome.record()
+        run_record["queries"] = [secrets.scrub(q) for q in run_record.get("queries", [])]
+        run_record["reads"] = [
+            {**page, "url": secrets.scrub(page["url"]), "landed": secrets.scrub(page["landed"])}
+            for page in run_record.get("reads", [])
+        ]
+        run_record["refused"] = [
+            {**entry, "what": secrets.scrub(entry["what"])}
+            for entry in run_record.get("refused", [])
+        ]
+        if "error" in run_record:
+            run_record["error"] = secrets.scrub(run_record["error"])
+        self._emit_record(
+            kind="subagent_run", call=getattr(self._call_ids, "current", 0), **run_record,
+            prompt_chars=len(prompt), run_in_task=self._researchers_this_task,
+        )
+        self._note(f"→ agent: {outcome.ended_sentence()}")
+        return self._subagent_result(kind, prompt, description, outcome)
 
     def _standing_skill_grant(
         self, skill: str, recorded: dict[str, str] | None, skill_dir: Path

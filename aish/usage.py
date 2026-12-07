@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -706,15 +707,32 @@ def _skill_run_rows(sessions: list[SessionUsage]) -> list[str]:
 
 
 def _subagent_run_rows(sessions: list[SessionUsage]) -> list[str]:
-    """What subagents spent (docs/subagents.md), per kind, beside the
-    acting model's figures — `_skill_run_rows`' shape and reasons."""
+    """What subagents spent and did (docs/subagents.md), per kind, beside the
+    acting model's figures — `_skill_run_rows`' shape and reasons.
+
+    Raw counts and medians, never a verdict: a researcher's pages and the
+    characters it kept OUT of the main chat, its refusals by reason, and the
+    over-cap prompts the owner may later want the cap widened for. A field a
+    record does not carry (an older run, or the reviewer, which reads no web)
+    is not counted as zero — the line is simply not printed."""
     per: dict[str, dict] = {}
+    blocked: dict[str, dict[str, list[int]]] = {}
+    per_task: dict[str, dict[tuple[str, object], int]] = {}
     for session in sessions:
         for run in session.subagent_runs:
+            name = str(run.get("subagent_type") or "?")
             if run.get("ended") == "blocked":
+                why = str(run.get("why") or "?")
+                blocked.setdefault(name, {}).setdefault(why, []).append(
+                    int(run.get("prompt_chars") or 0)
+                )
                 continue
-            row = per.setdefault(str(run.get("subagent_type") or "?"),
-                                 {"runs": 0, "calls": 0, "in": 0, "out": 0, "unreported": 0})
+            row = per.setdefault(name, {
+                "runs": 0, "calls": 0, "in": 0, "out": 0, "unreported": 0,
+                "ended": defaultdict(int), "ms": [], "pages": [], "page_chars": [],
+                "searches": [], "walled": 0, "readers": defaultdict(int),
+                "refused": defaultdict(int), "cut": 0, "web": False,
+            })
             usage = run.get("usage") or {}
             row["runs"] += 1
             row["calls"] += int(run.get("model_calls") or 0)
@@ -722,17 +740,89 @@ def _subagent_run_rows(sessions: list[SessionUsage]) -> list[str]:
             row["out"] += int(usage.get("output") or 0)
             if not usage:
                 row["unreported"] += 1
-    if not per:
+            row["ended"][str(run.get("ended") or "?")] += 1
+            if run.get("ms") is not None:
+                row["ms"].append(int(run.get("ms") or 0))
+            if run.get("report_cut"):
+                row["cut"] += 1
+            if "page_chars_total" in run:
+                row["web"] = True
+                reads = [r for r in run.get("reads") or [] if isinstance(r, dict)]
+                row["pages"].append(len(reads))
+                row["page_chars"].append(int(run.get("page_chars_total") or 0))
+                row["searches"].append(int(run.get("searches") or 0))
+                row["walled"] += int(run.get("searches_walled") or 0)
+                for read in reads:
+                    row["readers"][str(read.get("reader") or "?")] += 1
+                for reason, count in (run.get("refused_by_reason") or {}).items():
+                    row["refused"][str(reason)] += int(count or 0)
+            if run.get("run_in_task") is not None:
+                key = (session.name, run.get("turn"))
+                tasks = per_task.setdefault(name, {})
+                tasks[key] = max(tasks.get(key, 0), int(run.get("run_in_task") or 0))
+    if not per and not blocked:
         return []
     lines = ["", f"  {BOLD}subagents{RESET}"]
-    for name, row in sorted(per.items()):
-        lines.append(
-            f"    {name:<18} {row['runs']:>5} run{'' if row['runs'] == 1 else 's'}"
-            f" · {row['calls']} model calls · {human(row['in'])} in + {human(row['out'])} out"
-            + (f" {DIM}({row['unreported']} reported no usage){RESET}"
-               if row["unreported"] else "")
-        )
+    for name in sorted(set(per) | set(blocked)):
+        kept = per.get(name)
+        if kept is not None:
+            row = kept
+            lines.append(
+                f"    {name:<18} {row['runs']:>5} run{'' if row['runs'] == 1 else 's'}"
+                f" · {row['calls']} model calls · {human(row['in'])} in + {human(row['out'])} out"
+                + (f" {DIM}({row['unreported']} reported no usage){RESET}"
+                   if row["unreported"] else "")
+            )
+            lines.append(
+                f"      {DIM}ended{RESET} "
+                + ", ".join(f"{v} {k}" for k, v in sorted(row["ended"].items()))
+                + (f" · median {_median(row['ms']) / 1000:.1f} s"
+                   if row["ms"] else "")
+                + (f" · {row['cut']} report{'' if row['cut'] == 1 else 's'} cut"
+                   if row["cut"] else "")
+            )
+            if row["web"]:
+                readers = ", ".join(f"{v} {k}" for k, v in sorted(row["readers"].items()))
+                lines.append(
+                    f"      {DIM}pages{RESET} {sum(row['pages'])} read"
+                    + (f" ({readers})" if readers else "")
+                    + f" · median {_median(row['pages']):g} a run"
+                    + f" · {DIM}kept out of the chat{RESET} {sum(row['page_chars']):,} chars,"
+                    f" median {_median(row['page_chars']):,.0f} a run"
+                )
+                lines.append(
+                    f"      {DIM}searches{RESET} {sum(row['searches'])}"
+                    f" · median {_median(row['searches']):g} a run"
+                    + (f" · {row['walled']} met the search engine's wall"
+                       if row["walled"] else "")
+                )
+                if row["refused"]:
+                    lines.append(
+                        f"      {DIM}refused calls{RESET} "
+                        + ", ".join(f"{v} {k}" for k, v in sorted(row["refused"].items()))
+                    )
+        ordinals = per_task.get(name) or {}
+        if ordinals:
+            spread: dict[int, int] = defaultdict(int)
+            for most in ordinals.values():
+                spread[most] += 1
+            lines.append(
+                f"      {DIM}runs per task{RESET} "
+                + ", ".join(f"{n} in {v} task{'' if v == 1 else 's'}"
+                            for n, v in sorted(spread.items()))
+            )
+        for why, lengths in sorted((blocked.get(name) or {}).items()):
+            shown = ""
+            if any(lengths):
+                listed = ", ".join(f"{n:,}" for n in sorted(lengths)[:10])
+                more = f", +{len(lengths) - 10} more" if len(lengths) > 10 else ""
+                shown = f" {DIM}(prompt chars: {listed}{more}){RESET}"
+            lines.append(f"      {DIM}refused at the tool{RESET} {len(lengths)} {why}{shown}")
     return lines
+
+
+def _median(values: list[int]) -> float:
+    return float(statistics.median(values)) if values else 0.0
 
 
 def _caveats(sessions: list[SessionUsage]) -> list[str]:

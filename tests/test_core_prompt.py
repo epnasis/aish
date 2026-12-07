@@ -62,6 +62,10 @@ SECTION_CAPS = {
     # review and the model must reach for `agent`; MUST + one example, LATER's
     # reason. The enforcing line is the tool itself.
     "SECOND OPINION": 375,
+    # docs/subagents.md (the researcher, 2026-12-07): research that takes several
+    # page reads goes to `agent(subagent_type="researcher")`; MUST + one example,
+    # SECOND OPINION's reason. Rendered 360.
+    "RESEARCH": 400,
     "ABOUT AISH": 225,
 }
 

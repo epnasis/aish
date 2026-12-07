@@ -86,6 +86,8 @@ for a log a Retry or redaction rewrote, and for calls made outside a task.
 
 **Third-party skill runs (#467 slice 2b)** call the session's model from a runner, outside the acting loop. Their spend is read from the `skill_run` record's `usage` (the providers' own reports, summed over the run) and reported per skill under *third-party skill runs*, BESIDE the acting model's figures and never folded into them — the role precedent. A run refused before it started made no call and is not counted; a run whose provider reported no usage is counted as a run and said to have reported none, never read as 0 tokens. `TestSkillRunSpend`.
 
+**Subagents** (`docs/subagents.md`) are reported the same way under *subagents*, per type, from the `subagent_run` record — and, since the researcher (2026-12-07), with what each type DID beside what it spent: endings and median duration, reports cut, and for the researcher its pages by reader, the characters it kept out of the main chat (total and median per run), searches and search-engine walls, refused calls by reason, runs per task, and its refusals at the tool by reason with every over-cap prompt length. Raw counts and medians, never a verdict; a field an older record lacks is not printed rather than counted as zero. `TestSubagentSpend`, `TestTheMeasurement`.
+
 **The verifier** (`docs/verifier.md`) is a role, so its own calls land under *isolated
 roles* off its `role` record's `usage`, beside the acting model's and never inside them. The
 REWORK it causes is acting-model spend — ordinary model calls in the turn — so it is in the

@@ -24,12 +24,12 @@ import urllib.request
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from typing import Any, NamedTuple
 
 from . import browse as browse_mod
-from . import browser, provenance, tools, vocab
+from . import browser, provenance, secrets, tools, vocab
 from . import signin as signin_mod
 from .tools import DOCS_MAX_CHARS, _filter_topic, truncate
 
@@ -2651,6 +2651,208 @@ def _present(
     return UNTRUSTED_NOTE + result + image_note(images)
 
 
+# ------------------------------------------------- the public reader
+
+# The researcher subagent's reader (docs/subagents.md, "The researcher"). It is
+# NOT `read_url` with a flag, and that is the whole fence: `_read_url` routes a
+# host the owner signed into through HIS Chrome profile before any fetch,
+# replays saved sign-ins, and writes `BROWSER_HOSTS` — which would route the
+# PARENT's next read of that host through his profile too. This reader can
+# reach exactly two things: the one guarded fetch (credential-free by
+# construction) and `browser.read_cold`, the anonymous profile whose identity is
+# not a parameter. Which function it calls is the only thing keeping the
+# owner's signed-in profile out of reach, so `TestThePublicReader` pins the
+# source: none of the signed-in machinery may be named in this block.
+
+# Why a public read handed back no page — a closed vocabulary, because the
+# researcher's run record counts them by reason.
+PUBLIC_NOT_HTTP = "not_http"
+PUBLIC_CARRIES_SECRET = "carries_secret"
+PUBLIC_NOT_PUBLIC = "not_public"
+PUBLIC_UNRESOLVABLE = "unresolvable"
+PUBLIC_HTTP_ERROR = "http_error"
+PUBLIC_FETCH_FAILED = "fetch_failed"
+PUBLIC_NOT_TEXT = "not_text"
+PUBLIC_BLANK = "blank"
+PUBLIC_WALLED = "walled"
+PUBLIC_BROWSER_UNAVAILABLE = "browser_unavailable"
+
+# Which reader got the page. A read the fetch could not do and the anonymous
+# browser did counts once, as the browser.
+READER_FETCH = "fetch"
+READER_BROWSER = "browser"
+
+# What is said when the anonymous profile cannot be used because the owner has
+# it open by hand: `read(cold=True)` does not refuse then, and a read would
+# render at his phone's viewport inside the very context he is using.
+ANON_VIEW_OPEN = (
+    "the owner is using aish's anonymous browser by hand right now (/browser anon)"
+)
+
+
+@dataclass
+class PublicRead:
+    """One public read: the text the reader's model is handed, and what aish
+    observed of it. `refused` is "" exactly when a page was read."""
+
+    text: str
+    reader: str = ""
+    landed: str = ""
+    refused: str = ""
+    browser_unavailable: str = ""
+
+
+def read_url_public(url: str, topic: str | None = None) -> PublicRead:
+    """Read a PUBLIC page, as nobody. The researcher's only page reader.
+
+    The address is checked before anything is fetched or handed to a browser:
+    http(s) only, none of the owner's stored secrets in it, and every address
+    its host resolves to public. Then the plain guarded fetch; when that page
+    needs a real browser (a JavaScript shell, a refusal status, a host that
+    stops answering) the anonymous profile and nothing else, with the address
+    it LANDED on checked again. When the anonymous browser cannot be used, the
+    fetch's own result stands and says so."""
+    url = url.strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return PublicRead(
+            f"ERROR: only http(s) addresses can be read (got {url[:200]!r}). Nothing "
+            "was fetched.",
+            refused=PUBLIC_NOT_HTTP,
+        )
+    if secrets.contains(url):
+        return PublicRead(
+            "ERROR: this address carries one of the owner's stored secrets, and aish "
+            "never sends one anywhere. Nothing was fetched.",
+            refused=PUBLIC_CARRIES_SECRET,
+        )
+    not_public = _not_public(url)
+    if not_public is not None:
+        return not_public
+    try:
+        text, content_type, landed = _fetch(url)
+    except BlockedURLError as exc:
+        # A redirect hop the guard refused, or a host that stopped resolving.
+        return _public_refusal(url, exc)
+    except urllib.error.HTTPError as exc:
+        failed = PublicRead(
+            f"ERROR: {url} returned HTTP {exc.code} {exc.reason}.", refused=PUBLIC_HTTP_ERROR
+        )
+        return _render_public(url, topic, failed) if exc.code in _BLOCKED_CODES else failed
+    except Exception as exc:  # noqa: BLE001 — DNS, TLS, timeouts: report, don't crash
+        failed = PublicRead(f"ERROR: could not fetch {url}: {exc}", refused=PUBLIC_FETCH_FAILED)
+        return _render_public(url, topic, failed) if _worth_rendering(exc) else failed
+    images: list[str] = []
+    declared: list[str] = []
+    if content_type in ("text/html", "application/xhtml+xml"):
+        declared = declared_data(text)
+        text, _title, images = _extract(text, base_url=landed or url)
+    elif content_type == "application/pdf" or not (
+        content_type.startswith("text/") or content_type.endswith(("json", "xml"))
+    ):
+        return PublicRead(
+            f"ERROR: {url} is {content_type}, not a text page; this reader reads text "
+            "pages only.",
+            refused=PUBLIC_NOT_TEXT,
+        )
+    if url.startswith(JINA_READER_PREFIX) and _JINA_STUB in text:
+        return PublicRead(
+            f"ERROR: {url} returned a reader stub, not the page. Use another source.",
+            refused=PUBLIC_BLANK,
+        )
+    if is_blank(text):
+        return _render_public(url, topic, PublicRead(
+            f"ERROR: {url} returned no readable text.", refused=PUBLIC_BLANK
+        ))
+    return PublicRead(
+        _present(url, text, images, declared, topic=topic),
+        reader=READER_FETCH, landed=landed or url,
+    )
+
+
+def _not_public(url: str) -> PublicRead | None:
+    """The public-address check, as a refusal the reader hands back — or None."""
+    try:
+        _require_public(_wire_url(url))
+    except BlockedURLError as exc:
+        return _public_refusal(url, exc)
+    return None
+
+
+def _public_refusal(url: str, exc: "BlockedURLError") -> PublicRead:
+    if isinstance(exc, UnresolvableURLError):
+        return PublicRead(f"ERROR: {exc}. Nothing was fetched.", refused=PUBLIC_UNRESOLVABLE)
+    return PublicRead(
+        f"ERROR: {exc} — this reader reads public internet addresses only. Nothing "
+        "was fetched.",
+        refused=PUBLIC_NOT_PUBLIC,
+    )
+
+
+def _render_public(url: str, topic: str | None, failed: PublicRead) -> PublicRead:
+    """The anonymous browser, for a page the fetch could not read. `failed` is
+    the fetch's own result, which stands whenever the browser cannot help."""
+    if url.startswith(JINA_READER_PREFIX):
+        return failed
+    if browser.view_is_open() and browser._view_was_cold():
+        return _browser_unavailable(failed, ANON_VIEW_OPEN)
+    try:
+        page = browser.read_cold(url)
+    except browser.BrowserUnavailable as exc:
+        return _browser_unavailable(failed, f"no browser available ({exc})")
+    except Exception as exc:  # noqa: BLE001 — a launch/nav failure falls back, never crashes
+        return replace(
+            failed,
+            text=f"{failed.text} The anonymous browser could not load it either "
+            f"({type(exc).__name__}).",
+        )
+    landed = page.url or url
+    not_public = _not_public(landed)
+    if not_public is not None:
+        return replace(
+            not_public,
+            text=f"ERROR: the browser landed on {landed}, and its page is not shown: "
+            f"{not_public.text.removeprefix('ERROR: ')}",
+        )
+    if page.downloads:
+        # Chrome saved it into the shared downloads folder; its contents are not
+        # this reader's to show (docs/subagents.md, "Known limits").
+        return PublicRead(
+            f"ERROR: {url} is a file download, not a page; this reader reads text "
+            "pages only.",
+            refused=PUBLIC_NOT_TEXT,
+        )
+    text = "\n".join(line for line in (ln.strip() for ln in page.text.splitlines()) if line)
+    if is_blank(text):
+        return replace(failed, text=f"{failed.text} The anonymous browser rendered "
+                       "nothing readable either.", refused=PUBLIC_BLANK)
+    if browser.is_challenge(text, page.status):
+        return PublicRead(
+            f"ERROR: {url} — the anonymous browser met a verification wall instead of "
+            "the page. Use another source.",
+            refused=PUBLIC_WALLED,
+        )
+    return PublicRead(
+        _present(url, merge_links(text, page.links), page.images, page.declared,
+                 topic=topic, via_browser=True),
+        reader=READER_BROWSER, landed=landed,
+    )
+
+
+def _browser_unavailable(failed: PublicRead, why: str) -> PublicRead:
+    return replace(
+        failed,
+        text=f"{failed.text} The anonymous browser was unavailable: {why}.",
+        refused=PUBLIC_BROWSER_UNAVAILABLE,
+        browser_unavailable=why,
+    )
+
+
+def search_wall_started() -> float | None:
+    """When the browser search index last met a wall (`search_page`), or None —
+    read before and after a search to count the walls a caller's search met."""
+    return _search_walled_at
+
+
 # ---------------------------------------------------------------- browsing
 
 # A browse result is page content like any other — attacker-controlled, and now
@@ -3958,6 +4160,12 @@ class BlockedURLError(Exception):
     """URL refused by the SSRF guard (non-public target)."""
 
 
+class UnresolvableURLError(BlockedURLError):
+    """The guard could not resolve the host at all. A `BlockedURLError` to every
+    existing caller — nothing was fetched either way — but a reader that counts
+    WHY a read did not happen must not call a DNS failure "not public"."""
+
+
 # RFC 3986's reserved set plus '%'. Everything already legal in a URL is left
 # literal, which is what makes _wire_url idempotent: an already-encoded %C5%BC
 # survives instead of becoming %25C5%25BC.
@@ -4033,7 +4241,7 @@ def _require_public(url: str) -> None:
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
-        raise BlockedURLError(f"could not resolve {host!r} ({exc})") from exc
+        raise UnresolvableURLError(f"could not resolve {host!r} ({exc})") from exc
     for info in infos:
         addr = str(info[4][0]).split("%")[0]  # strip IPv6 zone id
         ip = ipaddress.ip_address(addr)

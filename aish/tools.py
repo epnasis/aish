@@ -1766,21 +1766,26 @@ TOOL_SCHEMAS: list[dict] = [
         "function": {
             "name": "agent",
             "description": (
-                "Get an independent second opinion from a subagent: an isolated reviewer "
-                "that sees ONLY your prompt, reads this project's files, runs read-only "
-                "commands and git in a sandbox, and returns one report. When the user "
+                "Start a subagent that sees ONLY your prompt and returns one report. "
+                "\"reviewer\": an independent second opinion; it reads this project's "
+                "files, runs read-only commands and git in a sandbox. When the user "
                 "asks to review, check, audit or take a second look at a proposal, "
-                "design, code change or the project, you MUST call agent rather than "
-                "review it yourself. The prompt MUST say what to assess, give the "
-                "material or where it is, and what to return. Example: "
-                "agent(subagent_type=\"reviewer\", description=\"Review parser change\", "
-                "prompt=\"Review the uncommitted change to src/parser.py (git diff) for "
-                "bugs. Return findings with path:line, most serious first.\")"
+                "design, code change or the project, you MUST call it. \"researcher\": "
+                "web research; it searches and reads public pages, signed into nothing, "
+                "and reports with sources, "
+                "keeping the pages out of this chat. When answering needs several "
+                "searches and page reads (best price, compare products, what changed), "
+                "you MUST call it. Its prompt: max 500 characters, no private data. "
+                "Every prompt says what to assess or find, the material, and what to "
+                "return. Example: agent(subagent_type=\"researcher\", "
+                "description=\"Compare dishwasher prices\", prompt=\"Lowest current "
+                "price in Poland for the Bosch SMV4HTX00E dishwasher. Return shop, price, "
+                "link.\")"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "subagent_type": {"type": "string", "enum": ["reviewer"]},
+                    "subagent_type": {"type": "string", "enum": ["reviewer", "researcher"]},
                     "description": {"type": "string", "description": "A 3-5 word label."},
                     "prompt": {
                         "type": "string",

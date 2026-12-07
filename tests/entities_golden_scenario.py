@@ -42,6 +42,9 @@ def _normalised(chat, agent, tmp_path) -> list:
     # a whole section of the system message, unrelated to entity files. A
     # no-op on the parent commit, which has no such section.
     text = re.sub(r"SECOND OPINION\\n.*?\\n\\n", "", text)
+    # And its sibling RESEARCH (the researcher subagent, 2026-12-07), for the
+    # same reason.
+    text = re.sub(r"RESEARCH\\n.*?\\n\\n", "", text)
     return json.loads(machine_neutral(text))
 
 

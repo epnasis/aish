@@ -400,8 +400,9 @@ class TestTheAgentTool:
 
     @pytest.mark.parametrize("args, said", [
         ({"subagent_type": "reviewer", "prompt": "  "}, "agent needs a prompt"),
-        ({"subagent_type": "researcher", "prompt": "g"},
-         "there is no subagent_type 'researcher'"),
+        # Was 'researcher' until it became a type (tests/test_researcher.py).
+        ({"subagent_type": "planner", "prompt": "g"},
+         "there is no subagent_type 'planner'"),
         ({"subagent_type": "reviewer", "prompt": "g" * (subagent.PROMPT_CHARS + 1)},
          "prompt is over"),
     ])

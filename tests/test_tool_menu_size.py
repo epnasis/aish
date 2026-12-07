@@ -113,7 +113,12 @@ from aish import tools
 # independent review he can request in his chat; the description carries the
 # MUST, what a self-contained prompt holds (there are no separate fields to
 # fill) and one example, and the menu measurement there is with this text.
-MAX_MENU_CHARS = 44_300
+# Raised 44,300 -> 44,600 on 2026-12-07 for the agent tool's second type,
+# researcher (+253 chars measured, 44,275 -> 44,528; docs/subagents.md). No new
+# tool: the enum gains a value and the description its MUST, the prompt cap and
+# one example — trimmed to stay under the per-description budget, which cost
+# the reviewer's own example (the core prompt's SECOND OPINION keeps one).
+MAX_MENU_CHARS = 44_600
 
 # One tool's description. The longest survivor of the cut (read_media) is 771;
 # a description that needs more than this is an essay wanting to be a doc.

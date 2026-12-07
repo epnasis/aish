@@ -1,6 +1,6 @@
 """Subagents: an isolated second conversation the acting model starts
-with the `agent` tool (`docs/subagents.md`). Slice 1 has one type, the
-REVIEWER.
+with the `agent` tool (`docs/subagents.md`). This module holds the loop
+and the REVIEWER; the second type, the researcher, is `researcher.py`.
 
 The owner's ask: "review your proposal independently", "have a second look at
 what's in this project". A reviewer sees NOTHING of the conversation — only the
@@ -23,9 +23,13 @@ network. A kernel refusal is a failed call the subagent reads and works around;
 nothing here can card, retry outside the sandbox, or reach the parent's stop
 gate.
 
-A kind is a code-owned constant (`Kind`: a prompt, a closed tool set, budgets),
-so a later kind — the researcher — is one more constant with its own tools,
-not a change to this loop.
+A kind is a code-owned constant (`Kind`: a prompt, a closed tool set, budgets,
+the banner its report wears, whether it needs the sandbox, and the closed
+dispatch its calls run through), so a later kind is one more constant with its
+own tools, not a change to this loop. The second kind, the public-web
+RESEARCHER, lives in `researcher.py`: it is the kind that reaches the web, so
+it is kept out of this module, which must never import the web
+(`TestIsolation`).
 """
 
 from __future__ import annotations
@@ -37,7 +41,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from . import files, ratelimit, tools
 from .roles import _add_usage, _usage_of
@@ -162,6 +166,20 @@ instead.
 """
 
 
+class Toolbox(Protocol):
+    """A kind's closed dispatch for one run: what the loop below needs of it.
+    The loop is the same for every kind; what a call DOES, what the run's
+    conversation starts as and what aish reports of it are the kind's."""
+
+    def start(self) -> Outcome: ...
+
+    def compose(self) -> list[dict]: ...
+
+    def dispatch(self, name: str, args: dict) -> str: ...
+
+    def finish(self, outcome: Outcome) -> None: ...
+
+
 @dataclass(frozen=True)
 class Kind:
     """One kind of subagent: everything that differs between kinds, as code."""
@@ -171,12 +189,21 @@ class Kind:
     tools: tuple[dict, ...]
     max_model_calls: int
     max_seconds: int
-    command_timeout_s: int
-    read_max_bytes: int
     # The report is model prose. 6,000 characters (~900 words, ~1.5k
     # tokens): a review that names several findings with path:line and what
     # it could not check does not fit the skill runner's 2,000.
     report_chars: int
+    command_timeout_s: int = 0
+    read_max_bytes: int = 0
+    # Whose words the report is, in the result the acting model reads. Every
+    # kind's banner is one `Agent._history_read_outside` looks for, so a
+    # reopened chat re-derives "has read outside content" from a kept report.
+    banner: str = REPORT_BANNER
+    # Whether a run needs the subagent-tier sandbox prepared. A kind that runs
+    # no command and reads no file (the researcher) has nothing to confine.
+    needs_sandbox: bool = True
+    # The closed dispatch one run goes through; None is the reviewer's.
+    toolbox: Callable[[Request], Toolbox] | None = None
 
     @property
     def tool_names(self) -> frozenset[str]:
@@ -203,13 +230,16 @@ class Request:
 
     kind: Kind
     prompt: str
-    cwd: Path
-    roots: tuple[str, ...]
-    run_dir: Path
-    confinement: Any  # a `sandbox.SubagentConfinement`; refused unless tier "subagent"
     chat: Callable[..., Any]
     model: str
     model_name: str
+    # The reviewer's: where it works, what it may read, its run directory and
+    # its confinement. A kind that needs none of them is handed none of them —
+    # the researcher holds nothing of the chat but its prompt.
+    cwd: Path = Path()
+    roots: tuple[str, ...] = ()
+    run_dir: Path = Path()
+    confinement: Any = None  # a `sandbox.SubagentConfinement`; refused unless tier "subagent"
     num_ctx: int = 32768
     should_stop: Callable[[], bool] = lambda: False
 
@@ -241,6 +271,7 @@ class Outcome:
     usage: dict = field(default_factory=dict)
     ms: int = 0
     run_dir: str = ""
+    banner: str = REPORT_BANNER
 
     def ended_sentence(self) -> str:
         return {
@@ -305,7 +336,7 @@ class Outcome:
         report = self.report or "(the subagent gave no report)"
         return (
             f"{self.observed()}\n"
-            f"{REPORT_BANNER}"
+            f"{self.banner}"
             f"The {self.kind}'s report{cut}:\n{report}"
         )
 
@@ -363,12 +394,43 @@ _EXIT_RE = re.compile(r"\[exit code: (-?\d+)\]\s*\Z")
 
 
 class _Run:
+    """The reviewer's closed dispatch: a confined read and a confined command."""
+
     def __init__(self, request: Request):
         self.request = request
         self.reads: list[str] = []
         self.commands: list[tuple[str, int | None]] = []
         self.refused: list[str] = []
         self.launched = False
+
+    def start(self) -> Outcome:
+        request, kind = self.request, self.request.kind
+        confinement = request.confinement
+        outcome = Outcome(
+            kind=kind.name, model=request.model, run_dir=str(request.run_dir),
+            max_model_calls=kind.max_model_calls, max_seconds=kind.max_seconds,
+            git=getattr(getattr(confinement, "subagent_paths", None), "git", ""),
+            git_unavailable=getattr(confinement, "git_unavailable", ""),
+            banner=kind.banner,
+        )
+        request.scratch.mkdir(parents=True, exist_ok=True)
+        return outcome
+
+    def compose(self) -> list[dict]:
+        return compose(self.request)
+
+    def finish(self, outcome: Outcome) -> None:
+        outcome.reads = self.reads
+        outcome.commands = self.commands
+        outcome.refused = self.refused
+        if self.launched:
+            try:
+                report = self.request.confinement.refusals(exit_code=0)
+                outcome.sandbox = {"read": True, **report.as_record()}
+            except Exception as exc:  # noqa: BLE001 — recorded, never raised
+                outcome.sandbox = {"read": False, "why": f"the read raised {exc}"}
+        else:
+            outcome.sandbox = {"read": False, "why": "no command ran"}
 
     def dispatch(self, name: str, args: dict) -> str:
         if name not in self.request.kind.tool_names:
@@ -442,16 +504,9 @@ def run(request: Request) -> Outcome:
     can end is an `Outcome` whose `ended` says what aish observed."""
     kind = request.kind
     started = time.monotonic()
-    confinement = request.confinement
-    outcome = Outcome(
-        kind=kind.name, model=request.model, run_dir=str(request.run_dir),
-        max_model_calls=kind.max_model_calls, max_seconds=kind.max_seconds,
-        git=getattr(getattr(confinement, "subagent_paths", None), "git", ""),
-        git_unavailable=getattr(confinement, "git_unavailable", ""),
-    )
-    request.scratch.mkdir(parents=True, exist_ok=True)
-    subagent = _Run(request)
-    messages = compose(request)
+    subagent: Toolbox = kind.toolbox(request) if kind.toolbox is not None else _Run(request)
+    outcome = subagent.start()
+    messages = subagent.compose()
     final = ""
     try:
         while True:
@@ -505,17 +560,7 @@ def run(request: Request) -> Outcome:
         outcome.ended = ENDED_ERROR
         outcome.error = flatten(f"{type(exc).__name__}: {exc}", 300)
     finally:
-        outcome.reads = subagent.reads
-        outcome.commands = subagent.commands
-        outcome.refused = subagent.refused
-        if subagent.launched:
-            try:
-                report = confinement.refusals(exit_code=0)
-                outcome.sandbox = {"read": True, **report.as_record()}
-            except Exception as exc:  # noqa: BLE001 — recorded, never raised
-                outcome.sandbox = {"read": False, "why": f"the read raised {exc}"}
-        else:
-            outcome.sandbox = {"read": False, "why": "no command ran"}
+        subagent.finish(outcome)
         outcome.ms = int((time.monotonic() - started) * 1000)
     text = final.strip()
     outcome.report_cut = len(text) > kind.report_chars

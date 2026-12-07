@@ -1118,6 +1118,25 @@ Written once per `agent` call that ran a subagent, by `Agent._run_subagent` thro
 
 **What it does NOT establish:** that the report is right, or that the subagent looked where its report says it did beyond the reads and commands listed; its own steps are in no record beyond these lists.
 
+**The researcher's shape (2026-12-07, docs/subagents.md "The researcher").** Same kind, same join, same `ended` vocabulary, different lists — a researcher reads no file and runs no command, so `commands`, `sandbox`, `git`, `git_unavailable` and `run_dir` are absent, and `reads` and `refused` hold objects:
+
+```json
+{"kind": "subagent_run", "turn": 4, "call": 2, "subagent_type": "researcher",
+ "model": "gemini:gemini-3.5-flash", "ended": "answered", "model_calls": 9, "web_calls": 11,
+ "searches": 4, "queries": ["bosch smv4htx00e cena", "…"],
+ "reads": [{"url": "https://shop.example/p", "landed": "https://shop.example/p?x=1",
+            "reader": "fetch", "chars": 11840}],
+ "page_chars_total": 61230,
+ "refused": [{"reason": "walled", "what": "https://other.example/p"}],
+ "refused_by_reason": {"walled": 1}, "searches_walled": 0, "browser_unavailable": [],
+ "report_chars": 3120, "report_cut": false, "usage": {"input": 88000, "output": 2100},
+ "ms": 71400, "prompt_chars": 212, "run_in_task": 1}
+```
+
+`queries` are what it searched for, scrubbed. `reads` is every page it was handed, with the address the page LANDED on and which reader got it (`fetch`, or `browser` = the anonymous profile — a read the fetch could not do and the browser did counts once, as `browser`); `chars` is the length of the text its model was handed, and `page_chars_total` their sum — the characters that stayed out of the main chat. `refused` is every call that handed back no page or results, with a reason from the CLOSED vocabulary `researcher.REFUSAL_REASONS` (`no_such_tool`, `bad_arguments`, `over_web_budget`, `error`, and the reader's `not_http`, `carries_secret`, `not_public`, `unresolvable`, `http_error`, `fetch_failed`, `not_text`, `blank`, `walled`, `browser_unavailable`); `refused_by_reason` counts them. `searches_walled` counts searches during which the shared search-wall cooldown moved (another chat's search at the same moment can move it too). `browser_unavailable` lists aish's own sentence for each read where the anonymous browser could not be used. `run_in_task` is its ordinal among the task's researchers. **A researcher refused at the tool** writes `{kind, subagent_type: "researcher", ended: "blocked", why, prompt_chars, run_in_task}` for EVERY refusal (unlike the reviewer), `why` one of `prompt_over_cap`, `prompt_carries_secret`, `prompt_carries_personal`, `personal_unreadable`, `per_task_cap`, `rule_bound`, `no_seam`, `busy` — or `origin <origin>` from the authorization refusal both types share.
+
+**What it does NOT establish:** that a page said what the report says it said — the pages are not kept; that a `chars` figure is the page's size (it is what the reader handed on, after the per-page cap); or what the researcher's model calls carried — they leave no `sent` record.
+
 ### 3.29 · `evidence_check` — whether the verifier checked a task's answer, and what came of it (docs/verifier.md)
 
 ```json
