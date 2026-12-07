@@ -3002,10 +3002,13 @@ def _verifier_cli(args: list[str]) -> int:
     """`aish verifier` — whether the answer check ran on each task, why not,
     how long it took and delayed the answer, what it cost and found, and what
     the rework did: raw counts from the logs, never a verdict
-    (docs/verifier.md)."""
+    (docs/verifier.md). `--cases` / `--case <id>` lay each checked answer
+    out as a case — his message, the held draft, the findings, the ask, the
+    rework, the delivered answer, what he did next — as recorded. The text
+    quotes recorded answers, so it goes through `_plain_live`, as `explain`."""
     from . import verifier_report
 
-    return verifier_report.main(args)
+    return verifier_report.main(args, clean=_plain_live)
 
 
 def _paynotes_cli(args: list[str]) -> int:

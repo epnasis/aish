@@ -1152,7 +1152,9 @@ names it); `check.ms` is wall time including the
 watchdog, `role_ms` the role's own. `shape` is counted from `_turn_calls` (a call that
 raised inside aish before reaching it is not among them). `rework.claims[].present` is a
 string comparison after whitespace normalisation — an observation, not a judgement of
-whether the claim was fixed. Read by `aish verifier` (`verifier_report.py`).
+whether the claim was fixed. Read by `aish verifier` (`verifier_report.py`) and, joined to
+the task's `role`, `gate` and message records, by `aish verifier --cases` / `--case`
+(`verifier_cases.py`, docs/verifier.md §Cases).
 
 **What it does NOT establish:** that a flagged claim was false, that a clean check means
 a supported answer, or anything about tokens an abandoned (timed-out) call spent after

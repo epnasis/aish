@@ -23,11 +23,12 @@ import datetime
 import json
 import statistics
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import verifier
+from . import verifier, verifier_cases
 
 KIND = "evidence_check"
 
@@ -317,24 +318,77 @@ def render(report: Report, since: datetime.date | None) -> str:
     return "\n".join(lines)
 
 
-def main(args: list[str]) -> int:
-    usage_line = "usage: aish verifier [--since YYYY-MM-DD] [--json]"
-    as_json = "--json" in args
-    rest = [a for a in args if a != "--json"]
-    since: datetime.date | None = None
+USAGE = (
+    "usage: aish verifier [--since YYYY-MM-DD] [--json]\n"
+    "       aish verifier --cases [--since YYYY-MM-DD] [--json]\n"
+    "       aish verifier --case <id> [--json]"
+)
+
+
+def _parse(args: list[str]) -> dict[str, Any] | None:
+    """The flags, or None for anything this command does not take — an
+    unknown or repeated flag is refused, never ignored."""
+    parsed: dict[str, Any] = {"json": False, "cases": False, "case": None, "since": None}
+    rest = list(args)
     while rest:
         flag = rest.pop(0)
-        if flag == "--since" and rest:
+        if flag == "--json" and not parsed["json"]:
+            parsed["json"] = True
+        elif flag == "--cases" and not parsed["cases"]:
+            parsed["cases"] = True
+        elif flag == "--case" and parsed["case"] is None and rest:
+            parsed["case"] = rest.pop(0)
+        elif flag == "--since" and parsed["since"] is None and rest:
             try:
-                since = datetime.date.fromisoformat(rest.pop(0))
+                parsed["since"] = datetime.date.fromisoformat(rest.pop(0))
             except ValueError:
-                print(usage_line)
-                return 2
+                return None
         else:
-            print(usage_line)
-            return 2
+            return None
+    if parsed["case"] is not None and (parsed["cases"] or parsed["since"] is not None):
+        return None
+    if parsed["case"] is not None and not parsed["case"]:
+        return None
+    return parsed
+
+
+def main(args: list[str], clean: Callable[[str], str] = lambda text: text) -> int:
+    """`clean` is the terminal sanitiser the CLI hands in for the text
+    renders, which quote recorded text (an answer can carry a page's escape
+    sequences). JSON for cases is ASCII-escaped instead: lossless for a later
+    reader, and inert in a terminal."""
+    parsed = _parse(args)
+    if parsed is None:
+        print(USAGE)
+        return 2
+    since = parsed["since"]
+    if parsed["case"] is not None:
+        result = verifier_cases.scan()
+        try:
+            case = verifier_cases.detail(result, parsed["case"])
+        except OSError as exc:
+            print(f"the log holding {parsed['case']!r} could not be read: {exc}")
+            return 1
+        if case is None:
+            print(f"no checked answer with id {parsed['case']!r} "
+                  f"({len(result.cases)} found in {result.files} chat log(s); "
+                  "aish verifier --cases lists them)")
+            return 1
+        if parsed["json"]:
+            print(json.dumps(case, indent=2, ensure_ascii=True))
+        else:
+            print(clean(verifier_cases.render_case(case)))
+        return 0
+    if parsed["cases"]:
+        result = verifier_cases.scan(since=since)
+        if parsed["json"]:
+            print(json.dumps(verifier_cases.cases_json(result, since), indent=2,
+                             ensure_ascii=True))
+        else:
+            print(clean(verifier_cases.render_cases(result, since)))
+        return 0
     report = scan(since=since)
-    if as_json:
+    if parsed["json"]:
         print(json.dumps(json_report(report, since), indent=2, ensure_ascii=False))
     else:
         print(render(report, since))

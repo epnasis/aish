@@ -1,7 +1,8 @@
 # The verifier — an answer checked against what the chat read and did
 
 `aish/verifier.py`, `aish/charters/verifier.md`, `aish/verifier_report.py`
-(`aish verifier`), `Agent._check_evidence` and its helpers in `agent.py`.
+(`aish verifier`), `aish/verifier_cases.py` (`aish verifier --cases` / `--case`),
+`Agent._check_evidence` and its helpers in `agent.py`.
 Design: `~/aish/reports/subagents/verifier-design.md`; the independent review whose
 "exact v1" this builds: `verifier-design-review.md`; the build spec:
 `verifier-build.md` (all outside the repo, in the owner's report tree).
@@ -305,6 +306,71 @@ was delivered.
 
 **The retry only improves.** `roles.Partial` carries how many findings survived; of the
 two attempts, the one that kept more is returned (a tie takes the later).
+
+## Cases — `aish verifier --cases` / `--case <id>`
+
+The counts cannot answer "how much does it help": that needs each checked answer read
+as a CASE — what the draft said, what was flagged, what was delivered instead — by a
+person or a later, separate judging step. `verifier_cases.py` assembles one from what
+was recorded, in the same pure-scan family (no model call, no network, no write;
+`TestTheCommand::test_it_writes_nothing`). `TestASentBackCase` and `TestACleanCase` drive
+a real `Agent` run through a real `SessionLog` and read every piece back;
+`TestTheDraftWhenItsBytesAreGone` pins each reader state of the draft.
+
+```sh
+aish verifier --cases [--since YYYY-MM-DD] [--json]   # one line per check that RAN, newest first
+aish verifier --case <id> [--json]                    # one case, in reading order
+```
+
+**The id** is `<chat log name>:<turn id>` — the string id the writer minted on the first
+user message of the task's bracket (`SessionLog.message`), the same id a rating names and
+a redaction removes. Not the int `turn` on the trace records: reopening a chat restarts
+that counter, so two tasks in one log can share it (docs/diagnostics.md, turn
+bracketing). A log whose messages carry no id falls back to `t<bracket ordinal>`; a
+second check under one key (one per task end, so never expected) is numbered `-2`, not
+collapsed. Brackets are `aish explain`'s: `task_start` when the file has any, else his
+typed messages (the terminal writes no `task_start`). The window filter runs after the
+id is assigned, so `--since` never changes an id. `TestIdentity`.
+
+**Where each piece comes from**, and what is said when it is not there:
+
+| piece | read from | when absent |
+|---|---|---|
+| his message | the bracket's first user message, verbatim; when aish's own note opened the task (a resume, a continuation), his last typed message before it, labelled so | `not recorded` |
+| the draft | the evidence store, under the `role` record's `draft.digest` | `not recorded` (no verifier `role` record in the task, or one without `draft`); `absent from store` (a digest, no blob: purged or never written — the reader cannot tell which); `unreadable` (a blob that does not hash to its name). Never an empty draft. `evicted` / `never stored` belong to the per-chat store and cannot arise here |
+| findings | the `role` record's `output.findings` (claim, kind, evidence), and what code dropped | `not recorded` vs `empty` (nothing kept) |
+| still present | `evidence_check.rework.claims[n].present`, paired by position — written in the findings' order — and only when the counts agree | `null` |
+| the ask | aish's note in the log after the refused `gate{gate:"evidence.verify"}`, whole; else the gate's `message` (its first 400 characters), labelled | `not recorded` |
+| the rework | the `call` records between that gate and the task's `evidence_check`, name and arguments, joined to their `tool` step by call number for the status | — |
+| the delivered answer | the bracket's last assistant message that is not an interim tool turn | `not recorded` / `empty` |
+| what he did next | a `retry` step after the check in its bracket (regenerate or continue); the last `rating` naming the task's turn id or the answer's (`none` = withdrawn), with its comment; his next typed message, verbatim, flagged `after_retry` when a Retry came first (a regenerate logs the question again as the rerun's message) | said; and that aish records no edit of an answer — a `/fork` copies the log and writes nothing into it |
+
+A Retry's discarded attempt stays a case (`discarded_by_retry`): superseded records are
+read by evidence (docs/diagnostics.md). A `/fork` copies a log, ids and all, so one check
+can sit in two files: both are listed and each names the other (`also_in`) rather than
+the reader choosing which copy is "the" case.
+
+**What it does not say.** Whether the rework made the answer better, and anything from
+the wording of his next message: it is shown under "his next message" and nothing more.
+Every render ends with that sentence.
+
+**Damage.** A file that cannot be read is counted; a line that does not parse is counted
+and skipped; a file whose records trip the reader costs that file (`TestDamage`).
+
+**Secrets and the terminal.** As `aish explain`: recorded text is printed as recorded,
+with no read-time scrub — scrubbing reads the live Keychain, which a reader of the past
+may not consult; what the writer scrubbed is already scrubbed in the log, and the draft
+in the evidence store is unscrubbed by design ("Secrets", above). It prints only to his
+own terminal. The text goes through the CLI's live-output sanitiser (`_plain_live`, as
+`explain`), because an answer can carry a page's escape sequences; `--json` for cases is
+ASCII-escaped instead (`ensure_ascii`), which is lossless for a judging step and inert in
+a terminal. `TestTheCommand`.
+
+`--cases --json` carries every column of the table (id, when, model, outcome, findings
+kept by kind, check and added-delay seconds, rework model and tool calls, the Retry /
+superseded / copy flags) plus the scan's damage counts; `--case <id> --json` carries the
+complete texts. Together they rebuild a table of every checked answer since a date
+without opening a log.
 
 ## Switching it on
 

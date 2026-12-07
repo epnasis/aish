@@ -159,7 +159,9 @@ own chats, once per answer, only on a model it was examined on
 (`uv run python scripts/role-admission.py --model <model> verifier`); a check that
 fails or takes over a minute changes nothing. `AISH_VERIFY=0` turns it off, and
 `aish verifier` shows what it did — how often it ran, why not, how long it took,
-what it found. It checks support in the record, not truth.
+what it found; `aish verifier --cases` lists each checked answer and `--case <id>`
+shows one whole: your message, the held draft, what was flagged, what the rework did,
+the answer you got, and what you did next. It checks support in the record, not truth.
 
 ![A finished answer with the exchange rate, sources, and quick-reply follow-up chips](docs/images/answer.png)
 
@@ -1255,7 +1257,7 @@ older `/session` still works), `/help`, `/quit`.
 **Other commands**: `aish trash <list|restore NAME|delete NAME>` (see below),
 `aish secret`, `aish skill`, `aish explain`, `aish usage`, `aish verifier`
 (whether the answer check ran on each task and what it found — `--since
-YYYY-MM-DD`, `--json`), `aish personal`,
+YYYY-MM-DD`, `--json`; `--cases` lists every checked answer, `--case <id>` shows one), `aish personal`,
 `aish paynotes` (the payment notes index aish-web builds from the vault's
 `Payments/` folder: counts, age and last outcome only; it reads the index and
 cannot refresh it — only aish-web can open the vault; `AISH_PAYNOTES=0` stops
