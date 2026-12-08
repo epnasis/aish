@@ -79,6 +79,11 @@ TIE_NAMED = "named"
 
 BOOKED = "BOOK"
 REASON_CHARS = 200
+#: The plugin's meta key (`banklib.SESSION_REFUSED_KEY`): the epoch of the
+#: first request, since the session last answered, that Enable Banking
+#: refused by naming the session expired. The name
+#: is a contract with the plugin; absent means nothing was observed.
+SESSION_REFUSED_KEY = "session_refused_at"
 #: How long a read waits on a ledger the sync is writing before it says the
 #: ledger was locked.
 LEDGER_BUSY_WAIT_S = 2.0
@@ -110,7 +115,7 @@ def plugin_sync(limit_s: float) -> SyncOutcome:
     """Run his `bank_sync` tool once, no model involved, through
     `tool_plugins.execute` — the runner a model's call uses — with its
     timeout lowered to `limit_s`. Each ending is named, never interpreted:
-    the tool's own first output line is the reason of a failed run."""
+    the reason of a failed run is the tool's own words (`_failure_words`)."""
     from . import tool_plugins, tools
 
     found = [t for t in tool_plugins.discover(os.getcwd())[0] if t.name == SYNC_TOOL]
@@ -119,7 +124,7 @@ def plugin_sync(limit_s: float) -> SyncOutcome:
     tool = dataclasses.replace(found[0], timeout=int(max(1, min(limit_s, found[0].timeout))))
     outcome = tool_plugins.execute(tool, {}, os.getcwd())
     meta = getattr(outcome, "meta", {}) or {}
-    text = " ".join(str(outcome).strip().splitlines()[:1])[:REASON_CHARS]
+    text = _failure_words(str(outcome))
     if meta.get("error") == "timeout":
         return SyncOutcome(SYNC_TIME_LIMIT, f"the sync did not finish in {tool.timeout} s")
     if meta.get("error") == "unset_secret":
@@ -127,6 +132,32 @@ def plugin_sync(limit_s: float) -> SyncOutcome:
     if meta.get("status") not in (None, tools.STATUS_OK):
         return SyncOutcome(SYNC_FAILED, text or "the sync tool reported failure")
     return SyncOutcome(SYNC_OK)
+
+
+def _failure_words(output: str) -> str:
+    """What a failed sync said, cut to `REASON_CHARS`. The tool prints either
+    one `error: …` line or its JSON report, whose per-account `error` is the
+    reason — the report's first line is a bare `{`, which is all the ledger
+    recorded from 2026-12-04 to 2026-12-08 while the session was expired.
+    An account the tool did not attempt repeats another's error and is
+    counted, not quoted."""
+    text = output.strip()
+    try:
+        report, _ = json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        report = None
+    synced = report.get("synced") if isinstance(report, dict) else None
+    rows: list[Any] = synced if isinstance(synced, list) else []
+    errors = [str(row["error"]) for row in rows if isinstance(row, dict) and row.get("error")]
+    if not errors:
+        if text.startswith("{"):
+            # Never the bare brace again: say which of the two it was.
+            return ("the tool's report named no error" if isinstance(report, dict)
+                    else "the tool's report could not be read as JSON")
+        return " ".join(text.splitlines()[:1])[:REASON_CHARS]
+    asked = [e for e in errors if not e.startswith("not attempted")] or errors
+    words = " ".join(asked[0].split())[:REASON_CHARS]
+    return f"{words} [{len(errors)} of {len(rows)} account(s) failed]"
 
 
 # ---------------------------------------------------------------- the ledger
@@ -157,6 +188,10 @@ class Ledger:
     transactions: list[Transaction] = field(default_factory=list)
     #: Every account in the plugin's accounts table, normalized: the owner's own.
     own_accounts: frozenset[str] = frozenset()
+    #: YYYY-MM-DD of the first refusal, since the session last answered, in
+    #: which Enable Banking named the session expired (the plugin's record);
+    #: "" when none is recorded.
+    session_refused: str = ""
 
 
 def _cents(amount: Any, amount_num: Any) -> int | None:
@@ -217,6 +252,8 @@ def read_ledger(state_dir: os.PathLike | str, now: float, *, keep_raw: bool = Fa
                if "iban" in columns else [])
         stamps = {str(k): str(v) for k, v in conn.execute(
             "SELECT key, value FROM meta WHERE key LIKE 'last_sync_at:%'")}
+        refused = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (SESSION_REFUSED_KEY,)).fetchone()
         rows = conn.execute(
             "SELECT account, entry_id, booking_date, amount, amount_num, currency, "
             "counterparty, description, raw FROM transactions "
@@ -231,6 +268,10 @@ def read_ledger(state_dir: os.PathLike | str, now: float, *, keep_raw: bool = Fa
         conn.close()
     ledger = Ledger(readable=True, own_accounts=frozenset(
         mailcases.normalize_coordinate(i) for i in own if i.strip()))
+    try:
+        ledger.session_refused = _day(float(refused[0])).isoformat() if refused else ""
+    except (TypeError, ValueError, OverflowError, OSError):
+        ledger.session_refused = ""
     for account, entry, booked, amount, amount_num, currency, party, text, raw in rows:
         cents = _cents(amount, amount_num)
         # Only what a match compares and a reader may render: a real date and
@@ -553,10 +594,17 @@ def evidence_words(currency: str, cents: int, day: str) -> str:
 
 
 def status_words(ledger: Ledger, sync: SyncOutcome | None) -> str:
-    """The brief's bank clause: where the bank stands."""
+    """The brief's bank clause: where the bank stands. A sync the bank's API
+    refused as expired is said in both branches — for the first `FRESH_DAYS`
+    the ledger still reads as checked. It states the refusal and what is
+    known to end it, never that nothing more will come."""
+    relink = ("the bank's API has refused aish's sync as expired since "
+              f"{date_words(ledger.session_refused)}; nothing newer is fetched until you "
+              "relink — run link.py" if ledger.session_refused else "")
     if ledger.checked:
-        return f"Bank checked to {date_words(ledger.synced_to)}."
-    detail = []
+        tail = f" But {relink}." if relink else ""
+        return f"Bank checked to {date_words(ledger.synced_to)}.{tail}"
+    detail = [relink] if relink else []
     if sync is not None and sync.status == SYNC_TIME_LIMIT:
         detail.append(sync.reason)
     detail.append(f"last synced {date_words(ledger.synced_to)}" if ledger.synced_to

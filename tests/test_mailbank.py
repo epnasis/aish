@@ -384,6 +384,79 @@ class TestThePluginSync:
             assert got.reason == "error: consent expired"
 
 
+class TestTheExpiredLink:
+    """2026-12-04: Enable Banking ended the session months before its own
+    valid_until. For five days the report's ledger recorded the reason `{`
+    and the brief said only *last synced 3 Dec*."""
+
+    #: The shape `bank_sync` printed on 2026-12-08, shortened to two accounts.
+    REFUSED = json.dumps({"synced": [
+        {"account": "a1", "reached_bank": True,
+         "error": "Enable Banking API GET /accounts/u/transactions -> HTTP 401: "
+                  '{"code":401,"message":"Session is expired","error":"EXPIRED_SESSION"}'},
+        {"account": "a2", "reached_bank": False,
+         "error": "not attempted: Enable Banking refused the session"},
+    ], "cache": {}, "session": {"expired": True}}, indent=1) + "\n\n[exit code: 1]"
+
+    def test_the_recorded_reason_is_the_tools_error_not_a_brace(self, tmp_path, monkeypatch):
+        tool = TestThePluginSync().tool(tmp_path)
+        monkeypatch.setattr(tool_plugins, "discover", lambda cwd: ([tool], []))
+        monkeypatch.setattr(tool_plugins, "execute", lambda tool, args, cwd:
+                            tools.ToolOutcome(self.REFUSED, status="failed"))
+        got = REAL_PLUGIN_SYNC(120)
+        assert got.status == mailbank.SYNC_FAILED
+        assert "HTTP 401" in got.reason and "EXPIRED_SESSION" in got.reason
+        assert got.reason.endswith("[2 of 2 account(s) failed]")
+
+    @pytest.mark.parametrize("output,reason", [
+        ('{\n "synced": [{"account": "a1", "new": 0}]\n}', "the tool's report named no error"),
+        ('{\n "synced": [{"account": "a1", "err', "the tool's report could not be read as JSON"),
+        ("error: another bank sync still held the lock", "error: another bank sync still held "
+                                                         "the lock"),
+    ])
+    def test_a_report_with_no_error_is_never_a_brace(self, output, reason):
+        assert mailbank._failure_words(output) == reason
+
+    def refuse(self, state, at):
+        conn = sqlite3.connect(mailbank.ledger_path(state))
+        conn.execute("INSERT INTO meta VALUES (?, ?)",
+                     (mailbank.SESSION_REFUSED_KEY, str(int(at))))
+        conn.commit()
+        conn.close()
+
+    def test_no_record_no_words(self, tmp_path):
+        bank_db(tmp_path)
+        ledger = mailbank.read_ledger(tmp_path, NOW)
+        assert ledger.session_refused == ""
+        assert mailbank.status_words(ledger, None) == f"Bank checked to {short(day(0))}."
+
+    def test_a_stale_ledger_says_who_must_act(self, tmp_path):
+        bank_db(tmp_path, synced={"a1": NOW - 5 * DAY})
+        self.refuse(tmp_path, NOW - 4 * DAY)
+        words = mailbank.status_words(mailbank.read_ledger(tmp_path, NOW), None)
+        assert words == (
+            "Could not check the bank (the bank's API has refused aish's sync as expired "
+            f"since {short(day(-4))}; nothing newer is fetched until you relink — run link.py; "
+            f"last synced {short(day(-5))}).")
+
+    def test_a_still_fresh_ledger_says_it_too(self, tmp_path):
+        bank_db(tmp_path)
+        self.refuse(tmp_path, NOW)
+        ledger = mailbank.read_ledger(tmp_path, NOW)
+        assert ledger.checked
+        words = mailbank.status_words(ledger, None)
+        assert words.startswith(f"Bank checked to {short(day(0))}. But the bank's API has refused")
+        assert "until you relink" in words and "will arrive" not in words
+
+    def test_an_unreadable_record_is_no_record(self, tmp_path):
+        bank_db(tmp_path)
+        conn = sqlite3.connect(mailbank.ledger_path(tmp_path))
+        conn.execute("INSERT INTO meta VALUES (?, 'soon')", (mailbank.SESSION_REFUSED_KEY,))
+        conn.commit()
+        conn.close()
+        assert mailbank.read_ledger(tmp_path, NOW).session_refused == ""
+
+
 # ---------------------------------------------------------------- amounts at ingest
 
 

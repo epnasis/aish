@@ -1939,6 +1939,48 @@ one stale account. The brief's counts line, whenever a Pay line exists, says *Ba
 Nov.* or *Could not check the bank (last synced 31 Oct).* (*the sync did not finish in 120 s;
 …* when the limit passed). `TestTheLedger`, `TestTheSyncSeam`, `TestThePluginSync`.
 
+**An expired bank link is said, with who must act (2026-12-08).** What happened: the mBank
+session, authorized 2026-09-05 with a `valid_until` of 2027-03-04 (Enable Banking lists 180 days
+as mBank's maximum), synced for the last time on 3 Dec 07:30. Every run from 4 Dec failed; the
+one failure whose text survives (8 Dec, in a chat's `bank_transactions` result) is HTTP 401
+`EXPIRED_SESSION`, and `GET /sessions/<id>` that evening answered `status: EXPIRED` beside the
+unchanged `valid_until`. **Why the session ended about 90 days in, three months before its own
+date, is not known** — nothing the API returns says. Two defects hid it for five days. The
+plugin judged expiry from `valid_until` alone, so every tool result kept saying `expired:
+false`. And `plugin_sync` recorded the first line of the tool's output as the reason, which for
+the tool's JSON report is a bare `{` — the report ledger's `sync_reason` on all five days —
+while the brief said only *last synced 3 Dec*. Now: the plugin records the refusal itself (meta
+`session_refused_at`: the FIRST response, since the session last answered, that names the
+session expired — a sync or a live detail fetch; cleared by a request that succeeds or by a
+relink; a sync stops asking the remaining accounts, and a relink unlinks any account the new
+consent leaves out, so that every linked account does ride the one session), `read_ledger`
+reads that key (`Ledger.session_refused`), and the bank clause says *the bank's API has
+refused aish's sync as expired since 8 Dec; nothing newer is fetched until you relink — run
+link.py* — also in the first `FRESH_DAYS`, when the ledger still reads as checked. It states
+the refusal, never that nothing more will come: the job still tries every morning. The 4 Dec
+onset of this incident is recorded nowhere as a refusal; the key was first written on 8 Dec. A
+failed sync's recorded reason is the first account error of the tool's report plus how many
+accounts failed, and a report that names none, or cannot be parsed, is said in those words
+(`_failure_words`). The key's name is a contract with the plugin; absent or unreadable
+means nothing was observed, never "linked". `TestTheExpiredLink`.
+
+**Runbook — the bank stopped arriving.** (1) What the report job recorded:
+`~/.local/state/aish/mail/reports.jsonl`, each line's `bank` part (`sync`, `sync_reason`,
+`reason`, `synced_to`). (2) What the plugin knows: the `meta` table of
+`~/.local/state/aish/bank/bank.db` opened read-only — `session_refused_at`, the
+session's valid-until, `last_sync_at:<alias>`, and the automatic sync's retry-after (a failed
+automatic sync that reached Enable Banking holds the next one back six hours). (3) What Enable Banking says: `GET /sessions/<session_id>` (`status`) and `GET /application`
+(`active`) — requests about Enable Banking's own records; whether they count against any limit
+was not checked —
+through the plugin library's own request function, with the two `ENABLE_BANKING_*` secrets in the environment.
+(4) An expired session has one fix and it is the owner's — interactive, his mBank app confirms:
+`python3 ~/.config/aish/tools/_bank/link.py --redirect https://aish.wenda.eu/bank-link
+--listen 8123 --listen-host 192.168.10.20`, run in a terminal on mm (the gateway's
+`/bank-link` route is meant to proxy to that listener; on 2026-12-08, with no listener
+running, it answered 502 where an unknown path answered 404). The relink keeps the cache,
+syncs at once, and clears the refusal. This link lasted 90 days against a promised 180; one
+observation, so the next one's length is not known.
+
 **Amounts recorded at ingest.** Amounts used to be recorded only for mail on a trusted case (0
 of the 11 open Pay items had one on 2026-11-12). Now the watcher records, when it reads an
 AUTHENTICATED mail whose reading wants `pay`, the amounts `mailcases.extract_amounts` finds in
