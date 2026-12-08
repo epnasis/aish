@@ -737,6 +737,13 @@ class Control:
     # even when its form is the dialog's own, because a modal that took the
     # page over is where a real commit lives.
     in_modal: bool = False
+    # What the page DECLARES this control to be — `aria-expanded`,
+    # `aria-haspopup`, `aria-controls`, `aria-pressed`, <summary>, and the
+    # shape of a link's raw href — as closed tokens (`declaresOf` in
+    # `CONTROLS_JS`). RECORDED ONLY: no gate reads it. It exists because a
+    # worded control that only showed something was carded four times in one
+    # chat and the log could not say whether the page had declared it a toggle.
+    declares: dict = field(default_factory=dict)
     # A row the page put in the keyboard order (#372): admitted by its explicit
     # tabindex, named by its first text line, and pressed focus-then-Enter
     # FIRST — a centre click on a composite row lands on whichever child sits
@@ -2249,6 +2256,33 @@ CONTROLS_JS = "(opts) => {" + REACH_JS + REVEAL_JS + NAME_JS + r"""
     return '';
   };
 
+  const declaresOf = (el) => {
+    const said = {};
+    const attr = (name) => ((el.getAttribute && el.getAttribute(name)) || '')
+      .trim().toLowerCase();
+    const expanded = attr('aria-expanded');
+    if (expanded) said.expanded = expanded === 'true' ? 'true'
+      : expanded === 'false' ? 'false' : 'other';
+    const popup = attr('aria-haspopup');
+    if (popup) said.haspopup = ['true', 'menu', 'listbox', 'tree', 'grid',
+      'dialog'].indexOf(popup) >= 0 ? popup : 'other';
+    if (attr('aria-controls')) said.controls = true;
+    const pressed = attr('aria-pressed');
+    if (pressed) said.pressed = pressed === 'true' ? 'true'
+      : pressed === 'false' ? 'false' : 'other';
+    const tag = (el.tagName || '').toLowerCase();
+    if (tag === 'summary') said.summary = true;
+    if (tag === 'a') {
+      const raw = attr('href');
+      said.href = !el.hasAttribute('href') ? 'absent'
+        : raw === '' ? 'empty'
+        : raw.charAt(0) === '#' ? 'fragment'
+        : raw.indexOf('javascript:') === 0 ? 'javascript'
+        : 'address';
+    }
+    return said;
+  };
+
   const emit = (el, tagOn, kind, name, href, row, focusRow, reveal, revealer) => {
     // Offset by what earlier FRAMES already numbered, so one page has one
     // numbering however many documents it is made of — revealable included,
@@ -2332,6 +2366,12 @@ CONTROLS_JS = "(opts) => {" + REACH_JS + REVEAL_JS + NAME_JS + r"""
       // needs the document's base, which only the page can supply, so the
       // resolving happens here and the reading happens in Python.
       sends_to: sendsTo(el),
+      // What the page DECLARES this control to be, recorded and judged by
+      // nothing yet: a show/hide toggle says so (`aria-expanded`,
+      // `aria-haspopup`, `aria-controls`, <summary>), and a link that goes
+      // nowhere says that too. Closed tokens only, never the page's own
+      // strings — this rides the `pressed` record, above the banner.
+      declares: declaresOf(el),
     });
   };
 
@@ -3673,6 +3713,37 @@ OPTIONS_JS = """(el) => Array.from(el.options || []).map(
 )"""
 
 
+# Every value `declares` may carry. The page chooses WHICH of these is said and
+# never the string that says it, so nothing page-authored rides the record.
+_DECLARED: dict[str, tuple[Any, ...]] = {
+    "expanded": ("true", "false", "other"),
+    "haspopup": ("true", "menu", "listbox", "tree", "grid", "dialog", "other"),
+    "pressed": ("true", "false", "other"),
+    "href": ("absent", "empty", "fragment", "javascript", "address"),
+    "controls": (True,),
+    "summary": (True,),
+}
+
+
+def declared(raw: Any) -> dict:
+    """The enumeration's `declares`, with anything outside the closed set
+    dropped — the page is the other party to this record."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        key: value for key, value in raw.items()
+        if key in _DECLARED and value in _DECLARED[key]
+    }
+
+
+def matched_words(name: str) -> list[str]:
+    """Which entries of `_MUTATING_WORDS` this name contains — the scan
+    `is_worded` makes, returning the words instead of the verdict. Read by the
+    `pressed` record only, and uncounted, so no vocabulary counter moves."""
+    lowered = f" {name.lower()} "
+    return [word for word in _MUTATING_WORDS if word in lowered]
+
+
 def controls_from(found: list[dict[str, Any]]) -> list[Control]:
     """The JS result, as typed controls. Split out so the labelling rules are
     testable without a browser."""
@@ -3717,6 +3788,7 @@ def controls_from(found: list[dict[str, Any]]) -> list[Control]:
                 in_modal=bool(raw.get("in_modal")),
                 row=[str(line) for line in (raw.get("row") or [])][:ROW_LINES_MAX],
                 focus_row=bool(raw.get("focus_row")),
+                declares=declared(raw.get("declares")),
                 reveal=str(raw.get("reveal") or ""),
                 revealer=str(raw.get("revealer") or ""),
             )
@@ -3931,6 +4003,16 @@ def pressed_record(control: Control) -> dict:
     record: dict = {"n": control.n, "kind": control.kind, "label": control.address}
     if control.navigates and control.detail.startswith(("http://", "https://")):
         record["to"] = re.sub(r"^https?://", "", short_detail(control.detail))
+    # The facts the press gate reads about this control, never its verdict:
+    # absent means false / none.
+    if control.worded:
+        record["worded"] = True
+    if words := matched_words(control.name):
+        record["words"] = words
+    if control.submits:
+        record["submits"] = True
+    if control.declares:
+        record["declares"] = dict(control.declares)
     return record
 
 
