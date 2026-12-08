@@ -188,6 +188,12 @@ class TestTheCountingChangedNoMatching:
             "schedule_task", "automations", "find_skill", "update_skill",
             "use_skill", "agent", "forget_memory",
         ],
+        # Not a word list: the field names of the `pressed` record's
+        # `declares`, each keyed to the closed tokens the enumeration may
+        # report for it. No page text or label is ever matched against it.
+        "aish/browse.py:_DECLARED": [
+            "expanded", "haspopup", "pressed", "href", "controls", "summary",
+        ],
         # Not word lists: aish's own tool names and record field names.
         "aish/agent.py:MAIL_STORE_TOOLS": ["cases", "inbox_preferences", "inbox_items"],
         "aish/agent.py:pref_act": ["kind", "action", "pref_kind"],
