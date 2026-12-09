@@ -188,7 +188,7 @@ unless you explicitly *Share* a selection.
 | `run_command` | any shell command; `background=true` detaches long jobs | **approval prompt** (read-only commands auto-approve inside the project and in aish's own scratch/media/document dirs; `mkdir`/`touch`/`rm` inside the scratch workspace auto-approve; whatever auto-approves runs in aish's kernel sandbox) |
 | `processes` | is a program running — pid, name, running time | none (aish runs `ps` itself; arguments and environment are never shown) |
 | `write_file` / `edit_file` | create or edit files | **colored diff + y/N** |
-| `read_file` | read a file | auto inside the project; **prompts outside it and on secret paths** (`~/.ssh`, `.env*`, `*.pem`…) |
+| `read_file` | read a file | auto inside the project; **prompts outside it and on secret paths** (`~/.ssh`, `.env*`, `*.pem`…) — once per file per chat, until that chat is reopened or aish restarts |
 | `read_media` | look at a video or audio recording — a YouTube link, any media URL, or a file on disk. Returns a map (length, chapters, captions) and frames from any moment, each labelled with the time it actually came from | auto |
 | `read_pdf` | read a PDF — attached, on disk, or linked — keeping columns, tables and page numbers; `pages=` and `search=` for a long one | auto |
 | `make_report` | make a PDF document — a summary, an itinerary, a report to share — from markdown the assistant writes; the answer carries it as a file you tap to preview, save, print or share. It lives in the chat's scratch workspace, so it is deleted with the chat. Pictures are embedded only from files the chat may show (`show_image` them first); nothing is fetched, so a web picture becomes a link | auto (writes only into the chat's scratch workspace) |
@@ -775,7 +775,8 @@ thousands of entries without bloating the context.
    would sit in the file doing nothing.
    A few changes run with **no card**, because they cannot reach past you or
    destroy anything you did not opt in: a mail addressed only to you, and a new
-   note (or an addition to a note you tagged `aish`) in your Obsidian vault.
+   note (or an addition to a note you tagged `aish`) in your Obsidian vault —
+   a new note may bring pictures or PDFs aish made in this chat with it.
    Whenever one runs, **aish itself** adds a line to the answer saying what
    changed and where — *"Saved to your vault without asking you:
    Japan/Japonia 2027 — Plan wycieczki rodzinnej (created)"* — rendered as

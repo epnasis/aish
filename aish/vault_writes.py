@@ -36,9 +36,35 @@ What is deliberately NOT licensed, and why:
   the wrapper's trash-first copy, a claim aish cannot verify from here — so
   they card. The next slice is an aish-side backup taken BEFORE the write, at
   which point the licence can widen on evidence aish holds.
-- Any call with `attachments`: it copies arbitrary local files into a synced
-  vault, which is a different consequence from writing text.
+- Any call with `attachments`, with ONE exception below: it copies arbitrary
+  local files into a synced vault, which is a different consequence from
+  writing text.
 - `obsidian_delete`, ever, and every other tool name.
+
+**A `create` may carry attachments aish made itself, in this chat.** One
+bill-checking chat drew seventeen cards in a row for *create a note in
+Payments with its QR code*, each approved in about a second. The files were
+pictures aish had just drawn into the chat's own scratch folder. So a create
+is still licensed when EVERY attachment:
+
+- resolves — symlinks defused — inside THIS chat's scratch folder, and is a
+  regular file there, not a link;
+- is a picture or a PDF by its name (`ATTACHMENT_SUFFIXES`), no larger than
+  `ATTACHMENT_MAX_BYTES`, and there are at most `ATTACHMENTS_MAX` of them.
+  The type fence is what the text-only licence never needed: a note is
+  markdown, while a file dropped beside it could be an HTML or SVG page he
+  later opens from his vault;
+- has a plain name the wrapper will use verbatim, and NOTHING stands at
+  `<note's folder>/attachments/<name>` yet. That mirrors where the wrapper
+  copies to, exactly as the note's own target is mirrored; a name it might
+  rewrite, or a file already there, cards — so the licence never rests on
+  the wrapper choosing a free name;
+- and the vault's own `.obsidian/app.json` says attachments live in
+  `./attachments`, the layout this mirrors.
+
+Nothing else about attachments is licensed: not on `append`, not from the
+downloads or uploads stores, not from anywhere else on the machine. Without a
+scratch folder to test against (`scratch=None`), every attachment cards.
 
 **Everything fails CLOSED.** An unreadable config, an unreadable or ambiguous
 note, a path that cannot be resolved, a decode error — each is `None`, which
@@ -52,6 +78,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -78,27 +105,50 @@ _UNSAFE_TITLE_CHARS = re.compile(r'[\\/:#^\[\]|?*"<>\x00-\x1f]')
 _TRAILING_PUNCTUATION = ".,;:!。，；：！"
 _TITLE_MAX = 120
 
+# What a cardless create may copy in beside its note (see the module text).
+ATTACHMENT_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".pdf"})
+ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024
+ATTACHMENTS_MAX = 10
+# Where the wrapper copies them: `<note's folder>/attachments/`. Mirrored, and
+# checked against the vault's own setting before it is believed.
+ATTACHMENT_SUBDIR = "attachments"
+_ATTACHMENT_NAME = re.compile(r"[\w][\w .()+-]*\.[A-Za-z]{3,4}")
+_ATTACHMENT_NAME_MAX = 120
+
 # Only the head of a note is read: frontmatter is the first block of the file.
 _HEAD_BYTES = 64 * 1024
 
 
 def owner_opted_write(
-    name: str, args: Mapping, *, config_home: Path | None = None
+    name: str,
+    args: Mapping,
+    *,
+    config_home: Path | None = None,
+    scratch: os.PathLike | str | None = None,
 ) -> str | None:
     """The policy string when this call can destroy nothing the owner did not
     opt in, else None (card). `config_home` is the test seam; production reads
-    the same tree every other config consumer does."""
+    the same tree every other config consumer does. `scratch` is the calling
+    chat's own scratch folder — the only place a licensed attachment may come
+    from; without it every attachment cards."""
     if name != TOOL or not isinstance(args, Mapping):
         return None
-    if not _blank(args.get("attachments")):
+    attached = not _blank(args.get("attachments"))
+    action = str(args.get("action") or "").strip()
+    if attached and (action != "create" or scratch is None):
         return None
     try:
         vault = _vault_root(args.get("vault"), config_home)
         if vault is None:
             return None
-        action = str(args.get("action") or "").strip()
         if action == "create":
-            licensed = _create_target_is_new(vault, args)
+            licensed = _create_target_is_new(vault, args) and (
+                not attached
+                or (
+                    scratch is not None
+                    and _attachments_are_ours_and_new(vault, args, Path(scratch))
+                )
+            )
         elif action == "append":
             licensed = _opted_in_note(vault, args.get("note")) is not None
         elif action == "set_frontmatter":
@@ -210,10 +260,11 @@ def _plain_title(raw: object) -> str | None:
     return title
 
 
-def _create_target_is_new(vault: Path, args: Mapping) -> bool:
+def _create_target(vault: Path, args: Mapping) -> Path | None:
+    """Where this create would put its note, or None when aish cannot say."""
     title = _plain_title(args.get("title"))
     if title is None:
-        return False
+        return None
     folder_raw = args.get("folder")
     if _blank(folder_raw):
         folder = Path()
@@ -221,10 +272,15 @@ def _create_target_is_new(vault: Path, args: Mapping) -> bool:
         rel = _relative_ref(folder_raw)
         # A dot-directory is Obsidian's own, never a note destination.
         if rel is None or any(part.startswith(".") for part in rel.parts):
-            return False
+            return None
         folder = rel
     target = vault / folder / f"{title}.md"
-    if not _inside(vault, target):
+    return target if _inside(vault, target) else None
+
+
+def _create_target_is_new(vault: Path, args: Mapping) -> bool:
+    target = _create_target(vault, args)
+    if target is None:
         return False
     parent = target.parent
     if parent.exists() and not parent.is_dir():
@@ -245,6 +301,88 @@ def _present(path: Path) -> bool:
         except FileNotFoundError:
             continue
     return False
+
+
+# --------------------------------------------------------------------------
+# attachments a create may carry
+# --------------------------------------------------------------------------
+
+
+def _attachment_paths(raw: object) -> list[str] | None:
+    """The listed paths, read the way the wrapper reads them — a list, a JSON
+    array, or one path per line — or None for a shape that is none of those."""
+    items: list
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if text.startswith("["):
+            try:
+                loaded = json.loads(text)
+            except ValueError:
+                return None
+            if not isinstance(loaded, list):
+                return None
+            items = loaded
+        else:
+            items = text.split("\n")
+    else:
+        return None
+    if not all(isinstance(item, str) for item in items):
+        return None
+    return [item.strip() for item in items if item.strip()]
+
+
+def _vault_keeps_attachments_beside_notes(vault: Path) -> bool:
+    """Does the vault's OWN setting say attachments go in `./attachments`? The
+    layout this module mirrors; any other answer, or none, cards."""
+    settings = json.loads((vault / ".obsidian" / "app.json").read_text(encoding="utf-8"))
+    return (
+        isinstance(settings, dict)
+        and settings.get("attachmentFolderPath") == f"./{ATTACHMENT_SUBDIR}"
+    )
+
+
+def _attachments_are_ours_and_new(vault: Path, args: Mapping, scratch: Path) -> bool:
+    """Every attachment is a small picture or PDF sitting in this chat's own
+    scratch folder, and nothing stands where it would be copied to."""
+    paths = _attachment_paths(args.get("attachments"))
+    target = _create_target(vault, args)
+    if not paths or target is None or len(paths) > ATTACHMENTS_MAX:
+        return False
+    if not scratch.is_absolute() or not scratch.is_dir():
+        return False
+    if not _vault_keeps_attachments_beside_notes(vault):
+        return False
+    landing = target.parent / ATTACHMENT_SUBDIR
+    if not _inside(vault, landing):
+        return False
+    names: set[str] = set()
+    for raw in paths:
+        source = Path(raw).expanduser()
+        name = source.name
+        if (
+            not source.is_absolute()
+            or not _ATTACHMENT_NAME.fullmatch(name)
+            or len(name) > _ATTACHMENT_NAME_MAX
+            or source.suffix.lower() not in ATTACHMENT_SUFFIXES
+            # Two sources with one name: the wrapper would number the second,
+            # at a path this did not check.
+            or name.lower() in names
+        ):
+            return False
+        names.add(name.lower())
+        status = os.lstat(source)  # the entry itself: a link is refused, not followed
+        if not stat.S_ISREG(status.st_mode) or status.st_size > ATTACHMENT_MAX_BYTES:
+            return False
+        if status.st_nlink != 1:
+            # A second name for the same file reaches bytes scratch did not make.
+            return False
+        if not files.contains(scratch, source, strict=True):
+            return False
+        if _present(landing / name):
+            return False
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -456,6 +594,14 @@ def announce(args: Mapping, *, ran_ok: bool) -> str:
         title = _one_line(args.get("title"))
         target = f"{folder}/{title}" if folder else title
         done, tried = "created", "create"
+        try:
+            copied = len(_attachment_paths(args.get("attachments")) or [])
+        except (ValueError, TypeError):
+            copied = 0  # the licence parsed it; a reader must not raise here
+        if copied:
+            files_said = "1 file" if copied == 1 else f"{copied} files"
+            done = f"created, with {files_said} aish made in this chat"
+            tried = f"create, with {files_said} aish made in this chat"
     else:
         target = _one_line(args.get("note"))
         if action == "set_frontmatter":

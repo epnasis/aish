@@ -879,7 +879,14 @@ def make_import_approver(log, get_intent=None):
     return approve_import
 
 
-def make_tool_approver(log, get_intent=None, get_gate=None, get_offer=None):
+def scratch_of_current_chat(scratch_dir, log_path) -> Path | None:
+    """The agent's scratch folder when it is the one keyed on the chat now
+    being written to (`agent.chat_scratch_dir`), else None."""
+    scratch = Path(scratch_dir)
+    return scratch if scratch.name == Path(log_path).stem else None
+
+
+def make_tool_approver(log, get_intent=None, get_gate=None, get_offer=None, get_scratch=None):
     """Gate a mutating plugin tool call (issue #141). Reuses the command
     prompt's shape — the tool name + its structured args stand in for a shell
     string — and there is no denylist. CLI stays y/N (the comment/adjust
@@ -913,7 +920,9 @@ def make_tool_approver(log, get_intent=None, get_gate=None, get_offer=None):
         policy = None if asked_by_rule else (
             recipients.OWNER_ONLY
             if recipients.owner_scoped_send(name, args)
-            else vault_writes.owner_opted_write(name, args)
+            else vault_writes.owner_opted_write(
+                name, args, scratch=get_scratch() if get_scratch is not None else None
+            )
         )
         if policy:
             print(f"\n{DIM}✓ auto-approved ({policy}): "
@@ -3226,6 +3235,16 @@ def main() -> int:
     # with the approver — so the scope binds late through this holder.
     agent_holder: list = []
 
+    def get_scratch():
+        # The scratch folder of the chat being written to NOW, or None. One
+        # live Agent serves every chat this terminal opens and keeps the
+        # scratch it was built with, so after /new or /resume that folder is
+        # another chat's — and a licence that says "made in this chat" must
+        # not be handed it.
+        if not agent_holder:
+            return None
+        return scratch_of_current_chat(agent_holder[0].scratch_dir, logref.log.path)
+
     def get_scope():
         # The WORKSPACE boundary, not `roots`: a read-only command touching
         # aish's own scratch/media/document stores must auto-approve, the same
@@ -3284,7 +3303,10 @@ def main() -> int:
             approve_read=make_read_approver(
                 logref, trust_dir=trust_dir, get_intent=get_intent
             ),
-            approve_tool=make_tool_approver(logref, get_intent, get_gate, get_offer),
+            approve_tool=make_tool_approver(
+                logref, get_intent, get_gate, get_offer,
+                get_scratch=get_scratch,
+            ),
             approve_import=make_import_approver(logref, get_intent),
             echo=echo,
             stream=stream_line,
@@ -3321,7 +3343,10 @@ def main() -> int:
             approve_read=make_read_approver(
                 logref, trust_dir=trust_dir, get_intent=get_intent
             ),
-            approve_tool=make_tool_approver(logref, get_intent, get_gate, get_offer),
+            approve_tool=make_tool_approver(
+                logref, get_intent, get_gate, get_offer,
+                get_scratch=get_scratch,
+            ),
             approve_import=make_import_approver(logref, get_intent),
             echo=echo,
             stream=stream_line,

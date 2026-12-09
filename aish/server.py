@@ -1495,7 +1495,10 @@ def _task_sender(session: "Session") -> bool:
     return session.origin == "user"
 
 
-def _auto_safe(name: str, args: dict, origin: str, *, kept_outside: bool = False) -> str | None:
+def _auto_safe(
+    name: str, args: dict, origin: str, *, kept_outside: bool = False,
+    scratch: "os.PathLike | str | None" = None,
+) -> str | None:
     """The policy that lets this call run with NO approval card, named — or None
     when it must be carded. Two policies, deliberately not one list, because
     they are safe for unrelated reasons (#377):
@@ -1520,7 +1523,7 @@ def _auto_safe(name: str, args: dict, origin: str, *, kept_outside: bool = False
     the consequence-scoped ones do, as they do in every session."""
     if recipients.owner_scoped_send(name, args):
         return recipients.OWNER_ONLY
-    if policy := vault_writes.owner_opted_write(name, args):
+    if policy := vault_writes.owner_opted_write(name, args, scratch=scratch):
         return policy
     if origin != "user" and not kept_outside and name in TRIGGERED_SAFE_TOOLS:
         return f"unattended: {origin}"
@@ -1569,7 +1572,7 @@ def card_latency(answer: dict) -> dict:
 def make_web_approvers(bridge, logref, allow_path, deny_path, ask_all, get_scope, trust_dir,
                        get_origin=None, get_session_prefixes=None, get_intent=None,
                        get_gate=None, get_card_reason=None, get_kept_outside=None,
-                       get_offer=None):
+                       get_offer=None, get_scratch=None):
     """The three approval callbacks, backed by browser round trips. Mirrors
     cli.make_approver semantics exactly: denylist first (also on edited
     commands), then auto-approval scoped to the live session roots, then a
@@ -1861,8 +1864,11 @@ def make_web_approvers(bridge, logref, allow_path, deny_path, ask_all, get_scope
         # A RULE that holds a call for the owner is asking HIM, so no policy
         # may answer for him: the owner's "ask me first" is a card, always.
         kept = bool(get_kept_outside()) if get_kept_outside is not None else False
+        # The chat's own scratch folder: the one place a cardless vault create
+        # may take an attachment from (`vault_writes`). Absent ⇒ those card.
+        scratch = get_scratch() if get_scratch is not None else None
         auto = (None if gate() == ASKED_BY_RULE
-                else _auto_safe(name, args, origin, kept_outside=kept))
+                else _auto_safe(name, args, origin, kept_outside=kept, scratch=scratch))
         if auto:
             # Capability policy (#160, #377): a safe mutation runs without a
             # card — either because nobody is there to answer one, or because
@@ -7898,6 +7904,7 @@ def create_app(
             get_kept_outside=(
                 lambda: agent_holder[0].holds_kept_outside_note() if agent_holder else False
             ),
+            get_scratch=lambda: agent_holder[0].scratch_dir if agent_holder else None,
         )
         # Coalesce a command's per-line output into fewer, larger `stream`
         # events (issue #109) — huge output otherwise emits one WS event + one

@@ -6,7 +6,8 @@ that drew four cards for one show/hide link.
 
     uv run --with playwright python scripts/verify_declares.py
 
-Exit 0 when every control reports exactly what is expected, 1 otherwise.
+It also checks which of those controls still draw a card of their own: only a
+declared disclosure is freed. Exit 0 when everything is as expected, else 1.
 """
 
 from __future__ import annotations
@@ -45,6 +46,20 @@ EXPECTED = {
 }
 
 
+#: Whether each worded control still draws a card of its own. The declared
+#: disclosures do not; everything else the page says frees nothing.
+CARDED = {
+    "Dane do przelewu": False,
+    "Więcej o płatności": False,
+    "Szczegóły płatności": True,
+    "Historia przelewów": True,
+    "Faktury i płatności": False,   # a link with a real destination, as before
+    "Pokaż faktury z terminem płatności": True,
+    "Zmień dane": True,
+    "Wyślij": True,
+}
+
+
 async def main() -> int:
     from playwright.async_api import async_playwright
 
@@ -78,6 +93,11 @@ async def main() -> int:
         ok = got == want
         failures += not ok
         print(f"  {'ok  ' if ok else 'FAIL'}  {name!r}: {got!r}")
+        if control is not None and name in CARDED:
+            carded = control.worded
+            ok = carded is CARDED[name]
+            failures += not ok
+            print(f"  {'ok  ' if ok else 'FAIL'}    draws its own card: {carded}")
         if control is not None:
             print(f"        pressed record: {browse.pressed_record(control)!r}")
     return 1 if failures else 0

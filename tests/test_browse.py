@@ -7072,6 +7072,111 @@ class TestTheReferenceLedger:
         assert len(view.refs) == 0
 
 
+class TestADeclaredShowHideToggleIsARead:
+    """`Dane do przelewu` drew four cards in one chat for a link that unfolds
+    the account number under an invoice (session-20261208-213919). A control
+    the PAGE declares a disclosure is a read — the navigating-link exemption's
+    twin — and nothing about its name is consulted to say so."""
+
+    @staticmethod
+    def one(name="Dane do przelewu", kind="link", **raw):
+        return browse.controls_from([{"n": 1, "kind": kind, "name": name, **raw}])[0]
+
+    def test_undeclared_it_is_carded_exactly_as_before(self):
+        c = self.one()
+        assert (c.worded, c.mutating) == (True, True)
+
+    @pytest.mark.parametrize("declares", [
+        {"expanded": "false"}, {"expanded": "true"}, {"summary": True},
+        {"expanded": "false", "controls": True, "href": "fragment"},
+    ])
+    def test_declared_a_disclosure_it_is_a_read(self, declares):
+        c = self.one(declares=declares)
+        assert (c.worded, c.mutating) == (False, False)
+
+    @pytest.mark.parametrize("declares", [
+        {"pressed": "false"},          # a pressed-toggle can be a commitment
+        {"haspopup": "dialog"},        # says a popup exists, not that this only opens it
+        {"controls": True},
+        {"href": "fragment"},          # a link that goes nowhere is a button
+        {"expanded": "other"},         # not a value the spec gives it
+        {"expanded": "<b>true</b>"},   # the page's own string, dropped
+    ])
+    def test_nothing_else_the_page_says_frees_it(self, declares):
+        c = self.one(declares=declares)
+        assert (c.worded, c.mutating) == (True, True)
+
+    def test_never_on_a_submit(self):
+        c = self.one(kind=browse.BUTTON, name="Wyślij", submits=True,
+                     declares={"expanded": "false"})
+        assert (c.worded, c.mutating) == (True, True)
+
+    def test_never_inside_a_modal(self):
+        c = self.one(kind=browse.BUTTON, name="Potwierdź", in_modal=True,
+                     declares={"expanded": "false"})
+        assert (c.worded, c.mutating) == (True, True)
+
+    @pytest.mark.parametrize("name", ["Zapłać", "Kup teraz", "Usuń", "Wypowiedz umowę"])
+    def test_a_name_that_says_buy_pay_or_delete_is_still_refused(self, name):
+        assert browse.commits(name)
+
+    HOST = "eon.pl"
+
+    def _gate(self, raw, *, evidence="", granted=True, origin="user"):
+        """The SHIPPED gate, driven: (refusal, cards drawn, grant taken)."""
+        controls = browse.controls_from([{"n": 1, **raw}])
+        asked = []
+        agent = Agent(
+            model="fake", approve=lambda _c: True, client_chat=lambda **kw: {},
+            approve_tool=lambda n, a, p: asked.append(p) or True, origin=origin,
+        )
+        agent._browse_view.remember(snapshot(
+            url=f"https://{self.HOST}/mojeon/Faktury-i-platnosci",
+            controls=controls, commit_evidence=evidence,
+        ))
+        if granted:
+            agent._approved_sites.add(self.HOST)
+        out = agent._browse_gate("browse_act", {"target": controls[0].address})
+        return out, asked, self.HOST in agent._approved_sites
+
+    LINK = {"kind": "link", "name": "Dane do przelewu"}
+
+    def test_the_gate_asks_about_the_undeclared_link_as_it_always_did(self):
+        out, asked, _ = self._gate(self.LINK)
+        assert out is None and len(asked) == 1
+        assert "Dane do przelewu" in asked[0]
+
+    def test_the_gate_does_not_ask_about_the_declared_one(self):
+        out, asked, _ = self._gate({**self.LINK, "declares": {"expanded": "false"}})
+        assert out is None and asked == []
+
+    def test_and_it_takes_no_site_grant_for_it(self):
+        """A read asks nothing and grants nothing (#295 M4)."""
+        out, asked, took = self._gate(
+            {**self.LINK, "declares": {"expanded": "false"}}, granted=False,
+        )
+        assert out is None and asked == [] and took is False
+
+    def test_on_a_checkout_page_its_name_is_taken_at_its_word_again(self):
+        out, asked, _ = self._gate(
+            {**self.LINK, "declares": {"expanded": "false"}},
+            evidence="a payment provider frame",
+        )
+        assert out is None and len(asked) == 1
+
+    def test_a_declared_toggle_that_says_delete_is_refused_not_freed(self):
+        out, asked, _ = self._gate(
+            {"kind": browse.BUTTON, "name": "Usuń", "declares": {"expanded": "false"}},
+        )
+        assert out is not None and asked == []
+
+    def test_an_unworded_toggle_was_free_and_still_is(self):
+        out, asked, _ = self._gate(
+            {"kind": browse.BUTTON, "name": "Więcej", "declares": {"expanded": "false"}},
+        )
+        assert out is None and asked == []
+
+
 class TestTheTracePressedRecord:
     """The trace could not say which control a press became: a step recorded
     `target=press:c17·…` and nothing about what c17 resolved to live, so the
@@ -7103,12 +7208,12 @@ class TestTheTracePressedRecord:
         (session-20261208-213919)."""
         c = browse.controls_from([{
             "n": 31, "kind": "link", "name": "Dane do przelewu",
-            "declares": {"expanded": "false", "controls": True, "href": "fragment"},
+            "declares": {"controls": True, "href": "fragment"},
         }])[0]
         assert browse.pressed_record(c) == {
             "n": 31, "kind": "link", "label": "Dane do przelewu",
             "worded": True, "words": ["przelew"],
-            "declares": {"expanded": "false", "controls": True, "href": "fragment"},
+            "declares": {"controls": True, "href": "fragment"},
         }
 
     def test_a_navigating_link_keeps_its_words_and_is_not_worded(self):
@@ -7144,15 +7249,14 @@ class TestTheTracePressedRecord:
         assert browse.matched_words("Dane do przelewu") == ["przelew"]
         assert browse.vocab.drain() == {}
 
-    def test_the_gate_reads_none_of_it(self):
-        """RECORDED ONLY — a control's fate is the same with and without what
-        the page declares."""
-        raw = {"n": 1, "kind": "link", "name": "Dane do przelewu"}
-        bare = browse.controls_from([dict(raw)])[0]
-        said = browse.controls_from([{
-            **raw, "declares": {"expanded": "false", "controls": True},
+    def test_the_press_still_records_what_a_freed_control_declared(self):
+        c = browse.controls_from([{
+            "n": 1, "kind": "link", "name": "Dane do przelewu",
+            "declares": {"expanded": "false"},
         }])[0]
-        assert (bare.worded, bare.mutating) == (said.worded, said.mutating) == (True, True)
+        rec = browse.pressed_record(c)
+        assert rec["words"] == ["przelew"] and "worded" not in rec
+        assert rec["declares"] == {"expanded": "false"}
 
     def test_sealed_carries_pressed_onto_the_tool_step(self):
         out = web_module.sealed(

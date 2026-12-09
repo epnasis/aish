@@ -37,6 +37,7 @@ import difflib
 import hashlib
 import re
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from typing import Any
@@ -740,9 +741,9 @@ class Control:
     # What the page DECLARES this control to be — `aria-expanded`,
     # `aria-haspopup`, `aria-controls`, `aria-pressed`, <summary>, and the
     # shape of a link's raw href — as closed tokens (`declaresOf` in
-    # `CONTROLS_JS`). RECORDED ONLY: no gate reads it. It exists because a
-    # worded control that only showed something was carded four times in one
-    # chat and the log could not say whether the page had declared it a toggle.
+    # `CONTROLS_JS`). Recorded on every press, and read by ONE rule: a
+    # control declared a disclosure (`discloses`) that submits nothing and
+    # sits in no modal is a read (`shows_or_hides`).
     declares: dict = field(default_factory=dict)
     # A row the page put in the keyboard order (#372): admitted by its explicit
     # tabindex, named by its first text line, and pressed focus-then-Enter
@@ -1551,6 +1552,7 @@ def says_it_commits(
     navigates: bool = False,
     widget_form: bool = False,
     in_modal: bool = False,
+    discloses: bool = False,
 ) -> bool:
     """Does this control's NAME commit something, given where it sits?
 
@@ -1590,11 +1592,49 @@ def says_it_commits(
     today."""
     if navigates and not submits:
         return False
+    if shows_or_hides(discloses, submits=submits, in_modal=in_modal):
+        return False
     if in_widget and _only_chrome(name) and (
         not submits or _popup_confirm(submits, widget_form, in_modal)
     ):
         return False
     return is_worded(name)
+
+
+def discloses(declares: Mapping[str, Any]) -> bool:
+    """Has the page itself declared this control a show/hide toggle?
+
+    `aria-expanded` in either state, or a `<summary>` — the two ways HTML says
+    *pressing this opens or closes something on this page*. Deliberately not
+    `aria-pressed` (a Follow or Subscribe button is a pressed-toggle, and that
+    is a commitment), not `aria-haspopup` alone (it says a popup exists, not
+    that this press only opens it), and not `aria-controls` alone."""
+    return declares.get("expanded") in ("true", "false") or declares.get("summary") is True
+
+
+def shows_or_hides(disclosing: bool, *, submits: bool, in_modal: bool) -> bool:
+    """A control the page declares a disclosure is a READ, whatever it is
+    called — the twin of the navigating-link exemption above, on the same
+    ground and behind the same fences.
+
+    `Dane do przelewu` on a bill portal drew four cards in one chat for a link
+    that unfolds the account number under an invoice: the word for *transfer*
+    is in its name, it goes nowhere, and each press only showed more of the
+    page (session-20261208-213919). Opening a panel is what scrolling is to a
+    page that is already loaded; the commit, if there is one, is a control
+    INSIDE the panel, and that one keeps its own gate.
+
+    **From what the page declares, never from the name.** No word was added to
+    or taken from any list. **Never on a submit**, and **never inside a
+    modal** — a confirm dialog's own `Potwierdź` is where a real commit lives,
+    the fence #349 already drew. The names that say buy, pay or delete are
+    refused upstream of this and stay refused (`commits`). And the gate cards
+    it anyway on a page that shows it is a checkout (`_needs_its_own_card`).
+
+    THE RESIDUAL, STATED: a page that stamps `aria-expanded` on a formless
+    button that commits gets one press with no card — the same class as the
+    unworded commit #299 owns, reached by a page that mislabels itself."""
+    return disclosing and not submits and not in_modal
 
 
 def _popup_confirm(submits: bool, widget_form: bool, in_modal: bool) -> bool:
@@ -1621,6 +1661,7 @@ def is_mutating(
     in_widget: bool = False,
     widget_form: bool = False,
     in_modal: bool = False,
+    discloses: bool = False,
 ) -> bool:
     """Would pressing this change something the owner would mind?
 
@@ -1673,7 +1714,7 @@ def is_mutating(
     # the list that fired at all was the date picker's "Confirm".
     return says_it_commits(
         name, submits=submits, in_widget=in_widget,
-        widget_form=widget_form, in_modal=in_modal,
+        widget_form=widget_form, in_modal=in_modal, discloses=discloses,
     )
 
 
@@ -2366,8 +2407,7 @@ CONTROLS_JS = "(opts) => {" + REACH_JS + REVEAL_JS + NAME_JS + r"""
       // needs the document's base, which only the page can supply, so the
       // resolving happens here and the reading happens in Python.
       sends_to: sendsTo(el),
-      // What the page DECLARES this control to be, recorded and judged by
-      // nothing yet: a show/hide toggle says so (`aria-expanded`,
+      // What the page DECLARES this control to be: a show/hide toggle says so (`aria-expanded`,
       // `aria-haspopup`, `aria-controls`, <summary>), and a link that goes
       // nowhere says that too. Closed tokens only, never the page's own
       // strings — this rides the `pressed` record, above the banner.
@@ -3739,7 +3779,9 @@ def declared(raw: Any) -> dict:
 def matched_words(name: str) -> list[str]:
     """Which entries of `_MUTATING_WORDS` this name contains — the scan
     `is_worded` makes, returning the words instead of the verdict. Read by the
-    `pressed` record only, and uncounted, so no vocabulary counter moves."""
+    `pressed` record and by the gate's checkout re-card of a declared toggle
+    (`_needs_its_own_card`), which only ever adds a card. Uncounted, so no
+    vocabulary counter moves."""
     lowered = f" {name.lower()} "
     return [word for word in _MUTATING_WORDS if word in lowered]
 
@@ -3766,6 +3808,7 @@ def controls_from(found: list[dict[str, Any]]) -> list[Control]:
                     in_widget=bool(raw.get("in_widget")),
                     widget_form=bool(raw.get("widget_form")),
                     in_modal=bool(raw.get("in_modal")),
+                    discloses=discloses(declared(raw.get("declares"))),
                 ),
                 worded=says_it_commits(
                     name,
@@ -3777,6 +3820,7 @@ def controls_from(found: list[dict[str, Any]]) -> list[Control]:
                     navigates=bool(raw.get("href")),
                     widget_form=bool(raw.get("widget_form")),
                     in_modal=bool(raw.get("in_modal")),
+                    discloses=discloses(declared(raw.get("declares"))),
                 ),
                 disabled=bool(raw.get("disabled")),
                 submits=bool(raw.get("submits")),

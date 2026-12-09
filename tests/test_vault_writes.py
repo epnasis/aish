@@ -634,3 +634,173 @@ def test_without_any_tool_approver_the_tool_is_hidden_exactly_as_gmail_send_is(
     assert "obsidian_write" not in {t["function"]["name"] for t in chat.calls[0]["tools"]}
     assert not (vault / "Stale.md").exists()
     assert "no tool approver" in tool_messages(agent.messages)[0]["content"]
+
+
+# --------------------------------------------------------------------------
+# a create carrying files aish made in this chat
+# --------------------------------------------------------------------------
+
+
+class TestACreateMayCarryFilesAishMadeInThisChat:
+    """session-20261208-213919: seventeen cards in a row for *create a note in
+    Payments with its QR code*, each approved in about a second, each file a
+    picture aish had just drawn into the chat's own scratch folder."""
+
+    @pytest.fixture
+    def scratch(self, tmp_path):
+        folder = tmp_path / "state" / "scratch" / "session-x"
+        folder.mkdir(parents=True)
+        return folder
+
+    @pytest.fixture
+    def laid_out(self, vault):
+        """The vault says attachments live beside the note, in ./attachments."""
+        (vault / ".obsidian").mkdir()
+        (vault / ".obsidian" / "app.json").write_text(
+            json.dumps({"attachmentFolderPath": "./attachments"}), encoding="utf-8"
+        )
+        return vault
+
+    @staticmethod
+    def _png(folder: Path, name: str = "qr_eon.png", size: int = 500) -> Path:
+        path = folder / name
+        path.write_bytes(b"\x89PNG" + b"0" * size)
+        return path
+
+    @staticmethod
+    def _args(*paths, **more) -> dict:
+        return {"action": "create", "title": "2026-12 E.ON", "folder": "Payments",
+                "content": "x", "attachments": "\n".join(str(p) for p in paths), **more}
+
+    def _licensed(self, args, scratch):
+        return vault_writes.owner_opted_write("obsidian_write", args, scratch=scratch)
+
+    def test_a_picture_from_this_chats_scratch_needs_no_card(self, laid_out, scratch):
+        args = self._args(self._png(scratch))
+        assert self._licensed(args, scratch) == vault_writes.OWNER_OPTED
+
+    def test_both_surfaces_agree(self, laid_out, scratch, monkeypatch):
+        args = self._args(self._png(scratch))
+        bridge = _Bridge()
+        approvers = server_module.make_web_approvers(
+            bridge, _FakeLog(), Path("/x/allow"), Path("/x/deny"),
+            ask_all=False, get_scope=lambda: (".", []), trust_dir=lambda p: "",
+            get_origin=lambda: "user", get_scratch=lambda: scratch,
+        )
+        approvers[3]("obsidian_write", args)
+        assert not bridge.asked
+        asked = []
+        monkeypatch.setattr("builtins.input", lambda _p="": asked.append(_p) or "n")
+        from aish.cli import make_tool_approver
+
+        make_tool_approver(_FakeLog(), get_scratch=lambda: scratch)("obsidian_write", args)
+        assert not asked
+
+    def test_with_no_scratch_to_test_against_it_cards(self, laid_out, scratch, monkeypatch):
+        args = self._args(self._png(scratch))
+        assert self._licensed(args, None) is None
+        assert _web_cards("obsidian_write", args)
+        assert _cli_cards("obsidian_write", args, monkeypatch)
+
+    def test_a_json_list_and_several_files(self, laid_out, scratch):
+        paths = [str(self._png(scratch, f"qr_{n}.png")) for n in range(3)]
+        args = self._args(attachments=json.dumps(paths))
+        assert self._licensed(args, scratch) == vault_writes.OWNER_OPTED
+
+    def test_a_pdf_is_allowed_and_a_page_is_not(self, laid_out, scratch):
+        assert self._licensed(self._args(self._png(scratch, "report.pdf")), scratch)
+        for name in ("page.html", "drawing.svg", "run.sh", "noextension", "x.png.html"):
+            assert self._licensed(self._args(self._png(scratch, name)), scratch) is None, name
+
+    @pytest.mark.parametrize("where", ["/etc/hosts", "~/.ssh/id_rsa", "relative.png"])
+    def test_a_file_from_anywhere_else_cards(self, laid_out, scratch, where):
+        assert self._licensed(self._args(where), scratch) is None
+
+    def test_another_chats_scratch_and_the_other_stores_card(self, laid_out, scratch):
+        for other in ("session-y", "../tool-downloads", "../uploads"):
+            folder = scratch.parent / other
+            folder.mkdir(parents=True, exist_ok=True)
+            assert self._licensed(self._args(self._png(folder)), scratch) is None, other
+
+    def test_a_link_in_scratch_is_a_card_wherever_it_points(self, laid_out, scratch, tmp_path):
+        secret = tmp_path / "secret.png"
+        secret.write_bytes(b"k")
+        (scratch / "out.png").symlink_to(secret)
+        assert self._licensed(self._args(scratch / "out.png"), scratch) is None
+        inside = self._png(scratch, "real.png")
+        (scratch / "alias.png").symlink_to(inside)
+        assert self._licensed(self._args(scratch / "alias.png"), scratch) is None
+
+    def test_a_second_name_for_a_file_is_a_card(self, laid_out, scratch, tmp_path):
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(b"k")
+        os.link(outside, scratch / "twin.png")
+        assert self._licensed(self._args(scratch / "twin.png"), scratch) is None
+
+    def test_a_scratch_reached_through_a_link_out_of_it_cards(self, laid_out, scratch, tmp_path):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        self._png(elsewhere, "qr.png")
+        (scratch / "sub").symlink_to(elsewhere)
+        assert self._licensed(self._args(scratch / "sub" / "qr.png"), scratch) is None
+
+    def test_a_file_already_standing_where_it_would_land_cards(self, laid_out, scratch):
+        args = self._args(self._png(scratch))
+        _note(laid_out, "Payments/attachments/qr_eon.png", "the one he already has")
+        assert self._licensed(args, scratch) is None
+
+    def test_two_files_with_one_name_card(self, laid_out, scratch):
+        (scratch / "a").mkdir()
+        (scratch / "b").mkdir()
+        one, two = self._png(scratch / "a"), self._png(scratch / "b")
+        assert self._licensed(self._args(one, two), scratch) is None
+
+    def test_a_name_the_wrapper_might_rewrite_cards(self, laid_out, scratch):
+        for name in (".hidden.png", "tab\there.png", " lead.png"):
+            assert self._licensed(self._args(self._png(scratch, name)), scratch) is None, name
+
+    def test_too_big_or_too_many_cards(self, laid_out, scratch):
+        big = self._png(scratch, "big.png", vault_writes.ATTACHMENT_MAX_BYTES + 1)
+        assert self._licensed(self._args(big), scratch) is None
+        many = [self._png(scratch, f"q{n}.png")
+                for n in range(vault_writes.ATTACHMENTS_MAX + 1)]
+        assert self._licensed(self._args(*many), scratch) is None
+
+    def test_a_vault_laid_out_differently_or_unreadably_cards(self, vault, scratch):
+        args = self._args(self._png(scratch))
+        assert self._licensed(args, scratch) is None          # no app.json at all
+        (vault / ".obsidian").mkdir()
+        app = vault / ".obsidian" / "app.json"
+        for text in ('{"attachmentFolderPath": "Files"}', "{}", "not json", "[]"):
+            app.write_text(text, encoding="utf-8")
+            assert self._licensed(args, scratch) is None, text
+
+    def test_the_note_itself_must_still_be_new(self, laid_out, scratch):
+        _note(laid_out, "Payments/2026-12 E.ON.md", UNTAGGED)
+        assert self._licensed(self._args(self._png(scratch)), scratch) is None
+
+    def test_an_append_with_an_attachment_still_cards(self, laid_out, scratch):
+        _seed(laid_out)
+        args = {"action": "append", "note": "Tagged", "content": "x",
+                "attachments": str(self._png(scratch))}
+        assert self._licensed(args, scratch) is None
+
+    def test_what_he_is_told_says_a_file_came_with_it(self, laid_out, scratch):
+        args = self._args(self._png(scratch))
+        assert vault_writes.announce(args, ran_ok=True) == (
+            "Saved to your vault without asking you: Payments/2026-12 E.ON "
+            "(created, with 1 file aish made in this chat)"
+        )
+        assert vault_writes.announce(
+            {"action": "create", "title": "Plain"}, ran_ok=True
+        ) == "Saved to your vault without asking you: Plain (created)"
+
+
+def test_the_terminal_hands_over_scratch_only_for_the_chat_it_is_in(tmp_path):
+    """One live Agent serves every chat a terminal opens and keeps the scratch
+    it was built with; after /new that folder is another chat's."""
+    from aish.cli import scratch_of_current_chat
+
+    scratch = tmp_path / "scratch" / "session-a"
+    assert scratch_of_current_chat(scratch, tmp_path / "session-a.jsonl") == scratch
+    assert scratch_of_current_chat(scratch, tmp_path / "session-b.jsonl") is None

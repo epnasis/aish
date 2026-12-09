@@ -4560,6 +4560,10 @@ class Agent:
         # read-vouch that licensed driving, or a press grant that silently
         # covered subdomain egress, would be a permission nobody was shown.
         self._approved_sites: set[str] = set()
+        # Files the owner let aish read in THIS CHAT, by their RESOLVED real
+        # location — see `_read_already_approved`. Per chat and in memory only:
+        # a restart asks again, which is the safe direction.
+        self._approved_reads: set[Path] = set()
         # Form-fills the owner has already said yes to, by their CARD TEXT —
         # which names the host, every value and the committing press, so two
         # batches share an entry only when he would be shown the same words. A
@@ -5783,6 +5787,7 @@ class Agent:
         self.roots[:] = [Path(anchor).resolve()]
         self.session_prefixes.clear()  # same object rule as roots above
         self._sandbox_refused.clear()  # a refusal belongs to the chat it came from
+        self._approved_reads.clear()  # and so does his yes to reading a file
         self._sync_cwd_in_context()  # restored cwd shows in the system prompt too
         for path in trusted:
             resolved = Path(path).resolve()
@@ -14223,6 +14228,18 @@ class Agent:
         careful and never less."""
         if control.worded:
             return True
+        if (
+            browse.shows_or_hides(
+                browse.discloses(control.declares),
+                submits=control.submits, in_modal=control.in_modal,
+            )
+            and browse.matched_words(control.name)
+            and self._browse_view.commit_evidence()
+        ):
+            # A declared show/hide toggle is a read — except on a page that
+            # shows it is a checkout, where its name is taken at its word
+            # again. Escalating only, like the line below.
+            return True
         if not control.mutating:
             return False
         return bool(self._browse_view.commit_evidence())
@@ -14478,6 +14495,22 @@ class Agent:
         if files.is_outside_roots(path, self.cwd, self.workspace_roots()):
             return "outside"
         return None
+
+    def _read_already_approved(self, path: str) -> bool:
+        """Did he already let aish read THIS FILE in this chat?
+
+        A file read a page at a time asked once per page: of 37 read cards in
+        three months, 11 were the same path asked again in the same chat
+        (`link.py` three times in two minutes). His yes was to aish reading the
+        file, and a second card for it can only be answered the same way.
+
+        Keyed on where the path RESOLVES now, through the one resolver (#309),
+        and resolved again on every call: a symlink approved once and pointed
+        somewhere else since is a different file and asks. The sensitivity and
+        boundary checks still run first and are not widened — this answers only
+        for a file he was shown by name and approved."""
+        real = files.resolved(path, self.cwd)
+        return real is not None and real in self._approved_reads
 
     def _is_tool_output_cache(self, path: str) -> bool:
         """Does this path land inside aish's own continuation store (#317)?
@@ -16768,8 +16801,20 @@ class Agent:
             label, thunk = self._read_file_call(args)
             self._note(label)
             reason = self._read_prompt_reason(path)
-            if reason is not None and not self.approve_read(path, reason):
-                return _gate_outcome(READ_DENIED, decision="denied")
+            if reason is not None and not self._read_already_approved(path):
+                # Resolved BEFORE the card: what is remembered is the file he
+                # was asked about, not wherever the name points by the time he
+                # answers.
+                asked_about = files.resolved(path, self.cwd)
+                answer = self.approve_read(path, reason)
+                if not answer:
+                    return _gate_outcome(READ_DENIED, decision="denied")
+                if answer is True:
+                    # Only a plain yes is remembered: an approver that one day
+                    # answers with an object meaning something narrower must
+                    # not have it read as a standing grant.
+                    if asked_about is not None:
+                        self._approved_reads.add(asked_about)
             return thunk()
 
         if (source := _entity_source(name, args, self.cwd)) is not None:

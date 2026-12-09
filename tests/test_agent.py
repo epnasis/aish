@@ -2053,6 +2053,92 @@ class TestRootScoping:
         assert result == READ_DENIED
         assert "private" not in result
 
+    def _reads(self, tmp_path, calls, approve_read):
+        root = tmp_path / "project"
+        root.mkdir(exist_ok=True)
+        script = [model_says(tool_calls=[tool_call("read_file", **c)]) for c in calls]
+        agent, _ = make_agent(script + [model_says("ok")], approve_read=approve_read,
+                              cwd=str(root))
+        agent.run_task("read it")
+        return agent
+
+    def test_a_file_he_approved_is_not_asked_about_again_in_the_chat(self, tmp_path):
+        """session-20261208-213919: `link.py` was carded three times in two
+        minutes, once per page of the same file."""
+        outside = tmp_path / "elsewhere.txt"
+        outside.write_text("".join(f"line {n}\n" for n in range(50)))
+        asked = []
+        agent = self._reads(
+            tmp_path,
+            [{"path": str(outside)}, {"path": str(outside), "offset": 20},
+             {"path": str(outside), "offset": 40}],
+            lambda p, r: asked.append(p) or True,
+        )
+        assert asked == [str(outside)]
+        assert "line 45" in tool_messages(agent.messages)[2]["content"]
+
+    def test_another_file_still_asks(self, tmp_path):
+        one, two = tmp_path / "one.txt", tmp_path / "two.txt"
+        one.write_text("a\n")
+        two.write_text("b\n")
+        asked = []
+        self._reads(tmp_path, [{"path": str(one)}, {"path": str(two)}],
+                    lambda p, r: asked.append(p) or True)
+        assert asked == [str(one), str(two)]
+
+    def test_a_denied_read_is_asked_again(self, tmp_path):
+        outside = tmp_path / "elsewhere.txt"
+        outside.write_text("private\n")
+        asked = []
+        self._reads(tmp_path, [{"path": str(outside)}, {"path": str(outside)}],
+                    lambda p, r: asked.append(p) or False)
+        assert len(asked) == 2
+
+    def test_a_link_pointed_elsewhere_since_is_a_different_file(self, tmp_path):
+        first, second = tmp_path / "first.txt", tmp_path / "second.txt"
+        first.write_text("first\n")
+        second.write_text("second\n")
+        link = tmp_path / "link.txt"
+        link.symlink_to(first)
+        asked = []
+
+        def approve(path, _reason):
+            asked.append(path)
+            link.unlink()
+            link.symlink_to(second)
+            return True
+
+        self._reads(tmp_path, [{"path": str(link)}, {"path": str(link)}], approve)
+        assert len(asked) == 2
+
+    def test_only_a_plain_yes_is_remembered(self, tmp_path):
+        outside = tmp_path / "elsewhere.txt"
+        outside.write_text("x\n")
+        asked = []
+        self._reads(tmp_path, [{"path": str(outside)}, {"path": str(outside)}],
+                    lambda p, r: asked.append(p) or "yes")
+        assert len(asked) == 2
+
+    def test_a_sensitive_file_is_remembered_by_file_not_by_folder(self, tmp_path):
+        root = tmp_path / "project"
+        root.mkdir()
+        (root / ".env").write_text("A=1\n")
+        (root / ".env.local").write_text("B=2\n")
+        asked = []
+        self._reads(tmp_path, [{"path": ".env"}, {"path": ".env"}, {"path": ".env.local"}],
+                    lambda p, r: asked.append((p, r)) or True)
+        assert asked == [(".env", "sensitive"), (".env.local", "sensitive")]
+
+    def test_landing_in_another_chat_forgets_which_files_he_approved(self, tmp_path):
+        outside = tmp_path / "elsewhere.txt"
+        outside.write_text("x\n")
+        asked = []
+        agent = self._reads(tmp_path, [{"path": str(outside)}],
+                            lambda p, r: asked.append(p) or True)
+        assert agent._read_already_approved(str(outside))
+        agent.restore_workspace(agent.cwd, [])
+        assert not agent._read_already_approved(str(outside))
+
     def test_read_inside_root_needs_no_prompt(self, tmp_path):
         (tmp_path / "ok.txt").write_text("fine\n")
         agent, _ = make_agent(
