@@ -1270,7 +1270,10 @@ detaches it into a background job that survives aish exiting (`/jobs` lists them
 older `/session` still works), `/help`, `/quit`.
 
 **Other commands**: `aish trash <list|restore NAME|delete NAME>` (see below),
-`aish secret`, `aish skill`, `aish explain`, `aish usage`, `aish verifier`
+`aish secret`, `aish skill`, `aish explain`, `aish usage`, `aish cards`
+(approval cards per gate over the last 30 days — how many, approved/denied,
+median time on screen, questions asked again in the same chat, and how many
+ran with no card; `--days N`, `--all`, `--json`), `aish verifier`
 (whether the answer check ran on each task and what it found — `--since
 YYYY-MM-DD`, `--json`; `--cases` lists every checked answer, `--case <id>` shows one), `aish personal`,
 `aish paynotes` (the payment notes index aish-web builds from the vault's

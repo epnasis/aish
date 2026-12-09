@@ -3007,6 +3007,42 @@ def _tooluse_cli(args: list[str]) -> int:
     return 0
 
 
+def _cards_cli(args: list[str]) -> int:
+    """`aish cards` — a census of approval cards per gate: how many, how they
+    were answered, how long they were on screen, and how many asked a question
+    the same chat had already been asked. Read off the logs as recorded; it
+    cannot say why a gate asked (docs/diagnostics.md). `--state-dir PATH`
+    reads logs from elsewhere than the live state tree."""
+    from . import cards as cards_mod
+
+    usage_line = "usage: aish cards [--days N | --all] [--state-dir PATH] [--json]"
+    days: int | None = 30
+    root: Path | None = None
+    as_json = "--json" in args
+    rest = [a for a in args if a != "--json"]
+    while rest:
+        flag = rest.pop(0)
+        if flag == "--days" and rest:
+            value = rest.pop(0)
+            if not value.isdigit():
+                print(usage_line)
+                return 2
+            days = int(value)
+        elif flag == "--all":
+            days = None
+        elif flag == "--state-dir" and rest:
+            root = Path(rest.pop(0)).expanduser()
+        else:
+            print(usage_line)
+            return 2
+    report = cards_mod.scan(root=root, days=days)
+    if as_json:
+        print(json.dumps(cards_mod.json_report(report, days), indent=2))
+    else:
+        print(cards_mod.render(report, days))
+    return 0
+
+
 def _verifier_cli(args: list[str]) -> int:
     """`aish verifier` — whether the answer check ran on each task, why not,
     how long it took and delayed the answer, what it cost and found, and what
@@ -3078,6 +3114,8 @@ def main() -> int:
         return _vocab_cli(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "tooluse":
         return _tooluse_cli(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "cards":
+        return _cards_cli(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "verifier":
         return _verifier_cli(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "paynotes":

@@ -87,6 +87,7 @@ This binds your own diagnoses too: a hypothesis is for designing the experiment 
 | `tool_plugins.py`, `secrets.py` | `docs/tools-layer.md` |
 | `tool_menu.py`, which tools a model call is HANDED (`_sent_menu`, the off-menu net) | `docs/tool-menu.md` |
 | `explain.py`, `evidence.py`, `turns.py`, `tooluse.py`, the `brief` and `sent` records | `docs/diagnostics.md` |
+| `cards.py`, `aish cards` (the approval-card census) | `docs/diagnostics.md` |
 | `ratelimit.py`, `_chat_turn`'s retry loop, anything that retries a model call | `docs/rate-limits.md` |
 | `usage.py`, `aish usage`, anything that reports or attributes token spend | `docs/token-accounting.md` |
 | `vocab.py`, `aish vocab`, **any list of words matched against page text, a control label, error text or a command name** | `docs/vocabularies.md` |
