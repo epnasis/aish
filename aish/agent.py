@@ -467,6 +467,17 @@ class TaskCancelled(Exception):
     """Raised inside the loop when cancel() interrupts a streaming turn."""
 
 
+class _ModelSwitch(Exception):
+    """A model call that is not being served — queued for headroom, failed, or
+    waiting to retry — gives way to the model the owner queued. Never raised
+    while a request is in flight: a running step finishes on the model it
+    started on. `during` is which of those it was, for the record."""
+
+    def __init__(self, during: str) -> None:
+        super().__init__(during)
+        self.during = during
+
+
 # session.py's string, not a copy: it is how the log tells a stopped turn from
 # an answered one (`SessionLog.last_task`, #387).
 CANCELLED_RESULT = STOPPED_ANSWER
@@ -3133,7 +3144,8 @@ KNOWLEDGE_WRITE_TOOLS = frozenset({"remember", "forget_memory"})
 # gate records. `thinking` is deliberately left out: it is the high-volume kind
 # and buys nothing #197 asks for. Renderless kinds are stamped by _emit_record.
 TURN_STAMPED_STEPS = frozenset(
-    {"tool_start", "tool", "knowledge", "trim", "model_error", "outcome", "item_act"}
+    {"tool_start", "tool", "knowledge", "trim", "model_error", "outcome", "item_act",
+     "model_switch"}
 )
 
 # The result of a decision made beside the acting model — a rule compiled from
@@ -4732,6 +4744,16 @@ class Agent:
         # server sets from the event loop, the worker thread consumes here).
         self.check_pending_cwd = check_pending_cwd
         self.check_pending_messages = check_pending_messages
+        # The model the owner picked while a task runs (`queue_model`): taken
+        # between steps, or the moment a call is found not being served. One
+        # slot — a second pick replaces the first, as a second /cd does.
+        self._queued_model: tuple[Callable[..., Any], str, str] | None = None
+        self._queued_model_lock = threading.Lock()
+        # Told the new spec at the moment it takes effect, BEFORE the
+        # `model_switch` step is emitted: the web server notes it in the log
+        # there, so the session's `model` record sits directly ahead of the
+        # step and every later call is attributed to the model that ran it.
+        self.on_model_switch: Callable[[str], None] | None = None
         self._run_meta: dict | None = None
         self._cancel = threading.Event()
         # Turn/call identity (docs/trace-contract.md §2), advanced by
@@ -5074,6 +5096,81 @@ class Agent:
         calls, or by terminating the running shell command. Thread-safe —
         called from the server loop while run_task holds a worker thread."""
         self._cancel.set()
+
+    def model_spec(self) -> str:
+        return self.model if self.provider == "ollama" else f"{self.provider}:{self.model}"
+
+    def queue_model(self, chat: Callable[..., Any], provider: str, name: str) -> bool:
+        """The owner picked another model while a task runs. Thread-safe —
+        called from the server loop while run_task holds a worker thread.
+
+        Nothing changes here. The running step finishes on the model it
+        started on; the switch is taken at the next step boundary, or sooner
+        when the current call turns out not to be running at all — queued for
+        rate-limit headroom, just failed, or waiting to retry.
+
+        False when the pick IS the model already running: nothing is queued,
+        and an earlier pick still waiting is withdrawn. A queued model is what
+        cuts a retry wait short and stands in for a failed call's next move,
+        so one that would change nothing must never sit in the slot."""
+        spec = name if provider == "ollama" else f"{provider}:{name}"
+        with self._queued_model_lock:
+            if spec == self.model_spec():
+                self._queued_model = None
+                return False
+            self._queued_model = (chat, provider, name)
+            return True
+
+    def model_queued(self) -> bool:
+        return self._queued_model is not None
+
+    def take_queued_model(self) -> tuple[Callable[..., Any], str, str] | None:
+        """Get-and-clear, for the caller that applies a switch the task ended
+        without reaching (the server, once the turn is over)."""
+        with self._queued_model_lock:
+            queued, self._queued_model = self._queued_model, None
+        return queued
+
+    def _apply_queued_model(self, during: str, model_call: int | None = None) -> bool:
+        """Take the queued model, if any, and say so as a step on the turn.
+
+        Only the identity section of the system prompt depends on the model,
+        so only that is replaced — everything else the model has been handed
+        stays byte-identical. `identity_updated` records whether the old
+        section was found to replace; nothing here assumes it was."""
+        queued = self.take_queued_model()
+        if queued is None:
+            return False
+        chat, provider, name = queued
+        previous = self.model_spec()
+        old_identity = identity_context(self.model, self.provider)
+        self.chat, self.provider, self.model = chat, provider, name
+        current = self.model_spec()
+        if current == previous:
+            return False
+        system = self.messages[0].get("content")
+        identity_updated = False
+        if isinstance(system, str) and old_identity in system:
+            identity_updated = True
+            self._set_system_content(
+                system.replace(old_identity, identity_context(name, provider))
+            )
+        if self.on_model_switch is not None:
+            self.on_model_switch(current)
+        step: dict[str, Any] = {
+            "kind": "model_switch",
+            "from_model": previous,
+            "to_model": current,
+            "during": during,
+            "identity_updated": identity_updated,
+        }
+        if model_call is not None:
+            # The call that was abandoned unserved; the next call has its own
+            # number, brief and request record.
+            step["model_call"] = model_call
+        self._emit_step(**step)
+        self._note(f"model switched: {previous} → {current}")
+        return True
 
     def reset(self) -> None:
         """Drop the conversation, keep the system prompt."""
@@ -6530,6 +6627,7 @@ class Agent:
             # is a tool call, so both are placed outside the dispatch path and
             # leave the #81 gates and the loop-detection counters untouched.
             self._apply_pending_cwd()
+            self._apply_queued_model("step_boundary")
             self._inject_pending_messages()
             if self.plan_owner_changed.is_set():
                 # The owner dropped a task or asked for a replan while this
@@ -7113,6 +7211,25 @@ class Agent:
         return CANCELLED_RESULT
 
     def _chat_turn(self) -> tuple[str, list[dict], tuple[int, int], list | None, str]:
+        """One model call, on whichever model the owner has chosen by the time
+        it is actually served.
+
+        A request in flight is never disturbed. A call that is NOT being
+        served — queued for headroom, failed, waiting out a retry — is an
+        opening for a queued switch: it is abandoned there and made afresh on
+        the new model, as a new call with its own number and records."""
+        while True:
+            try:
+                return self._chat_turn_on_current_model()
+            except _ModelSwitch as switch:
+                self._apply_queued_model(switch.during, model_call=self._model_call)
+
+    def _stop_or_model_queued(self) -> bool:
+        return self._cancel.is_set() or self.model_queued()
+
+    def _chat_turn_on_current_model(
+        self,
+    ) -> tuple[str, list[dict], tuple[int, int], list | None, str]:
         """One model call; returns (content, normalized tool_calls, token usage,
         provider-native raw blocks or None, thinking text or ""). Streams
         content through on_token when set.
@@ -7197,7 +7314,7 @@ class Agent:
                 with backends.observe_sent(observed.append), backends.observe_timing(
                     timing
                 ), ratelimit.hooks(
-                    should_stop=self._cancel.is_set,
+                    should_stop=self._stop_or_model_queued,
                     on_wait=self.status.note,
                     ceiling=self._wait_ceiling(),
                 ):
@@ -7205,6 +7322,10 @@ class Agent:
             except TaskCancelled:
                 raise  # a user stop is not a transport error — never retry
             except ratelimit.Cancelled as exc:
+                if not self._cancel.is_set() and self.model_queued():
+                    # Left the headroom queue for the model he picked; nothing
+                    # was sent on this one.
+                    raise _ModelSwitch("headroom_wait") from exc
                 # Stopped while queued for headroom. The user is owed the cancel
                 # path, not an error naming the provider for their own decision.
                 raise TaskCancelled from exc
@@ -7239,6 +7360,15 @@ class Agent:
                         "seen": ratelimit.describe_chain(exc),
                     })
                     observed_fields["lost_connection"] = len(lost)
+                if self.model_queued() and not self._cancel.is_set():
+                    # A failed call is not a running one, whatever would have
+                    # come next for it — a retry, a shrink or the end of the
+                    # turn. The owner already picked the model to ask instead.
+                    self._record_model_error(
+                        last, attempt, 0.0, False, waited=waited, budget=budget,
+                        observed=observed_fields, switching_model=True,
+                    )
+                    raise _ModelSwitch("after_failure") from exc
                 if overflow and not shrunk and self._shrink_pass(
                     "overflow_oldest_first", dry_run=True
                 ):
@@ -7318,8 +7448,11 @@ class Agent:
                     self._shrink_pass("lost_connection_oldest_first")
                 waited_by_kind[last.kind] = waited + delay
                 if ratelimit.wait(
-                    delay, self._cancel, self.status.note, what=ratelimit.wait_caption(last)
+                    delay, self._cancel, self.status.note, what=ratelimit.wait_caption(last),
+                    interrupt=self.model_queued,
                 ):
+                    if not self._cancel.is_set():
+                        raise _ModelSwitch("retry_wait") from exc
                     # A Stop during the wait is a stop, not a failed call: the
                     # user is owed the cancel path, not a ModelUnavailable that
                     # blames the provider for their own decision.
@@ -7415,8 +7548,13 @@ class Agent:
         bound: str = "",
         observed: dict | None = None,
         shrinking: bool = False,
+        switching_model: bool = False,
     ) -> None:
         """A failed model call, as evidence (#261).
+
+        `switching_model`: the owner had queued another model, so this call is
+        neither retried nor given up on — `action` says `switch_model`, and the
+        `model_switch` step that follows says to what.
 
         `observed` carries what was measured on this send (#419): `elapsed_s`,
         and on a provider that counts them, `lost_connection` — how many sends
@@ -7462,7 +7600,7 @@ class Agent:
             # legitimately answer "Retry-After: 0", and the last attempt of a
             # retryable failure also waits zero. Both would read as the opposite
             # of what happened — the confident-false-record class §0 is about.
-            "action": "give_up" if final else "retry",
+            "action": "switch_model" if switching_model else "give_up" if final else "retry",
             "sent_chars": self._total_chars(),
             "sent_messages": len(self.messages),
             **failure.record(),
@@ -7480,6 +7618,12 @@ class Agent:
         self._emit_step(**step)
         # The terminal has no trace timeline to draw the row on, so it gets the
         # sentence instead — `_note` is silent wherever `on_step` renders.
+        if switching_model:
+            self._note(
+                f"✕ {failure.kind.replace('_', ' ')} (attempt {attempt}) — "
+                "not retried: switching to the model you picked"
+            )
+            return
         self._note(_model_error_line(
             failure, attempt, delay, final, bound, shrinking=shrinking,
             lost=int((observed or {}).get("lost_connection", 0)),

@@ -149,7 +149,11 @@ class TestTheCountingChangedNoMatching:
         # (contract §2). `outcome` (§3.18), already in the baseline, is a
         # rendered step a reader joins to its turn; so is `item_act` (§3.25)
         # since it became a drawn row (slice 1c, 2026-11-12).
-        "aish/agent.py:TURN_STAMPED_STEPS": {"added": ["item_act"], "removed": []},
+        # `model_switch` (§3.30): the owner changed the model mid-turn, a
+        # rendered step a reader joins to its turn (2026-12-10).
+        "aish/agent.py:TURN_STAMPED_STEPS": {
+            "added": ["item_act", "model_switch"], "removed": [],
+        },
         # `arch -arm64 <cmd>` runs <cmd>, and the `brew` alias expands to it:
         # a saved bare `arch` rule auto-approved `brew install` (agent-core.md,
         # "`arch` is a launcher"). Not a word list either — a command list.

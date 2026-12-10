@@ -585,4 +585,43 @@ check("a record from a newer aish still draws a legible row", () => {
   assert(subOf(row).length > 0, "no subtitle");
 });
 
+// ---- the model_switch row ------------------------------------------------
+// A model picked mid-turn is a step on the turn: which model, from which, and
+// which opening the switch took — as the record states it, never worked out.
+
+check("a model switch between steps draws its own row", () => {
+  const s = makeSandbox();
+  s.traceStep({
+    kind: "model_switch", from_model: "gemini:old", to_model: "local:new",
+    during: "step_boundary",
+  });
+  const row = rows(s).find((r) => titleOf(r).includes("switched the model"));
+  assert(row, "no model_switch row drawn");
+  assert(titleOf(row).includes("local:new"), titleOf(row));
+  assert(subOf(row).includes("from gemini:old"), subOf(row));
+  assert(subOf(row).includes("after the running step finished"), subOf(row));
+});
+
+check("a failed call that gave way to a picked model says so, not 'gave up'", () => {
+  const s = makeSandbox();
+  const row = errorRow(s, {
+    kind: "model_error", class: "rate_limit", status: 429, attempt: 1,
+    attempts: 8, action: "switch_model",
+  });
+  assert(subOf(row).includes("switching to the model you picked"), subOf(row));
+  assert(!subOf(row).includes("gave up"), subOf(row));
+  assert(!subOf(row).includes("retrying in"), subOf(row));
+});
+
+check("an opening this page does not know is shown as written; a missing one is said to be missing", () => {
+  let s = makeSandbox();
+  s.traceStep({ kind: "model_switch", from_model: "a", to_model: "b", during: "something_new" });
+  let row = rows(s).find((r) => titleOf(r).includes("switched the model"));
+  assert(subOf(row).includes("something new"), subOf(row));
+  s = makeSandbox();
+  s.traceStep({ kind: "model_switch", from_model: "a", to_model: "b" });
+  row = rows(s).find((r) => titleOf(r).includes("switched the model"));
+  assert(subOf(row).includes("aish did not record when"), subOf(row));
+});
+
 process.exit(failures ? 1 : 0);

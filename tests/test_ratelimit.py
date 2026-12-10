@@ -625,7 +625,7 @@ class TestModelErrorRecord:
         agent, _ = self.agent_with(FakeAPIError("quota", status=429))
         ratelimit_wait_calls = {"n": 0}
 
-        def stop_during_wait(delay, stop, note=None, what=""):
+        def stop_during_wait(delay, stop, note=None, what="", interrupt=None):
             ratelimit_wait_calls["n"] += 1
             agent.cancel()
             return True

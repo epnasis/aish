@@ -324,6 +324,8 @@ A `model_error` row used to land on the timeline beside the live *Thinking…* r
 
 `tests/js/test_model_error_row.js` pins the placement, each drop-and-lift path, and the hot/cold shape for both sequences (retried-then-tools; failed → gave up → *You retried* → answer).
 
+**A `model_switch` row is the owner reaching into a turn (2026-12-10)**, so it wears the icon *You added* and *You retried* wear. *You switched the model — X* / *from Y · after the running step finished*: the tail is the record's `during` in words, a value the page does not know is shown as written, and a missing one is said to be missing. It nests under the open *Thinking…* row when it replaced a wait or a retry of that call — the placement a `model_error` row has, by the same code. A `model_error` with `action: switch_model` reads *not retried: switching to the model you picked*. `model_queued` is a toast only; `model_changed` with `applied` updates the bar without closing whatever sheet is open, because it is news about the chat and not the answer to a tap. Pinned in `tests/js/test_model_error_row.js`.
+
 ### `[ANSWERING-COLLAPSE]` — collapse the timeline when the reply starts
 Fires once at the transition so the answer isn't buried under a tall step list, and never fights a manual re-expand (`t.userToggled`) — which, since the card became collapsed-by-default, is the ONLY way an open live trace comes about. — `test_answering_collapse.js`
 

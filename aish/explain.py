@@ -1861,12 +1861,20 @@ OUTCOME_TITLES = {
 STEP_BRIEF_CHANGED = "brief_changed"
 STEP_MODEL_ERROR = "model_error"
 STEP_RETRY = "retry"
+STEP_MODEL_SWITCH = "model_switch"
+# Which opening a queued model switch was taken at, as the step screen says it.
+MODEL_SWITCH_DURING = {
+    "step_boundary": "between steps, after the running one finished",
+    "retry_wait": "in place of a wait to retry",
+    "headroom_wait": "in place of a wait for rate-limit headroom",
+    "after_failure": "in place of what a failed call would have done next",
+}
 STEP_KNOWLEDGE = "knowledge"
 STEP_REPEAT_NUDGE = "repeat_nudge"
 # Between-round kinds share one pane: the fact and its numbers.
 EVENT_STEPS = frozenset(
     {STEP_TRIM, STEP_STEERING, STEP_BRIEF_CHANGED, STEP_MODEL_ERROR, STEP_RETRY, STEP_KNOWLEDGE,
-     STEP_REPEAT_NUDGE, STEP_HARNESS, STEP_OUTCOME}
+     STEP_REPEAT_NUDGE, STEP_HARNESS, STEP_OUTCOME, STEP_MODEL_SWITCH}
 )
 # The injected text of a `knowledge` step could not be told apart from the
 # other system parts of the brief (see _reminder): a state of its own, because
@@ -2431,6 +2439,14 @@ def _steps(turn: Turn, log: Log, doc: dict) -> list[dict]:
             steps.append(_event_step(STEP_MODEL_ERROR, dict(step), facts, id=sid,
                                      title="model call failed",
                                      model_call=step.get("model_call")))
+        elif kind == "model_switch":
+            during = str(step.get("during") or "")
+            facts = [{"k": "from", "v": str(step.get("from_model") or "?")},
+                     {"k": "to", "v": str(step.get("to_model") or "?")},
+                     {"k": "taken", "v": MODEL_SWITCH_DURING.get(during, during or "?")}]
+            steps.append(_event_step(STEP_MODEL_SWITCH, dict(step), facts,
+                                     id=event_id("sw"), title="you switched the model",
+                                     before=before(index)))
         elif kind == "brief":
             number = int(step.get("model_call") or 0)
             if number > 1:

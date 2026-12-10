@@ -1189,6 +1189,25 @@ the task's `role`, `gate` and message records, by `aish verifier --cases` / `--c
 a supported answer, or anything about tokens an abandoned (timed-out) call spent after
 the watchdog let it go.
 
+### 3.30 · `model_switch` — the owner changed the model while the turn ran (2026-12-10)
+
+```json
+{"kind": "model_switch", "turn": 4, "from_model": "gemini:gemini-4-hydrogen",
+ "to_model": "local:qwen3-8b", "during": "retry_wait", "model_call": 7,
+ "identity_updated": true}
+```
+
+RENDERED and turn-stamped, on `retry`'s terms: an owner decision that changes what runs is a step on the timeline. The session's `model` record is written directly ahead of it.
+
+| Field | Establishes |
+|---|---|
+| `from_model` / `to_model` | The specs before and after, as `--model` would spell them. |
+| `during` | Which opening the switch was taken at: `step_boundary` (between steps — the step that was running finished on `from_model`), `headroom_wait` (the call left the rate-limit queue; nothing was sent), `after_failure` (a send failed and the switch replaced whatever came next for it), `retry_wait` (a wait before a retry was cut short). |
+| `model_call` | Present for the three non-boundary openings: the call that was abandoned unserved. The call that follows on `to_model` has its own number, `brief` and `sent`. |
+| `identity_updated` | Whether the system prompt's identity section for `from_model` was found and replaced. False means the model was still handed the old one. |
+
+**What it does NOT establish:** why the owner switched; that `to_model` then answered (read the `sent`/`reasoning` that follow, or the `model_error`s); or how long a cut-short wait had left — the `model_error` before it carries the wait that was PLANNED (`waited_s`), not the part that elapsed. A model picked during a turn's last step leaves no such record: it takes effect after `task_end`, as a bare `model` record.
+
 ### 3.20 · `mail_verdict` — the inbox assistant's verdict on one mail (#142 W5)
 
 **BUILT 2026-10-24 (slice S1, shadow).** Rationale and fences: `docs/mail-assistant.md`. One record per (mail, Reader model), written by `mailverdicts.build_record` for every inbound mail a shadow pass or a backtest arm assessed — gated, unadmitted and failed readings included (§0 corollary 2: a mail that was not read says so).

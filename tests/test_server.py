@@ -259,7 +259,7 @@ _EPHEMERAL_EVENTS = {
     "token", "echo", "status", "error", "hello", "replay", "history",
     "queued", "dequeued", "cwd_queued", "cwd_dequeued", "approval_request",
     "approval_resolved", "cwd_changed",
-    "model_changed", "session_state", "file_list", "job_list",
+    "model_changed", "model_queued", "session_state", "file_list", "job_list",
     "model_list", "session_list", "session_deleted", "session_renamed",
     "browser_view",
 }
@@ -5722,6 +5722,111 @@ class TestModels:
             error = recv_until(ws, "error")
             assert "no cloud model used recently" in error["text"]
             assert client.app.state.server.active.agent.model == "fake"
+
+    def test_a_model_picked_mid_turn_is_queued_and_taken_at_the_next_step(
+        self, app_env, monkeypatch, tmp_path
+    ):
+        """Not refused as "busy": the step that is running finishes on the old
+        model, the next call goes to the new one, and the switch is a step on
+        the turn with the log's `model` record directly ahead of it."""
+        new_chat = FakeChat([model_says("finished on gemini")])
+        monkeypatch.setattr(
+            server_module.backends, "make_chat", lambda spec: (new_chat, "gemini", "gemini-3-pro")
+        )
+        client, old_chat = make_client(
+            app_env,
+            [
+                model_says(tool_calls=[tool_call("run_command", command=f"touch {tmp_path}/x")]),
+                model_says("never asked"),
+            ],
+        )
+        with client, connected(client) as (ws, hello, _):
+            ws.send_json({"type": "task", "text": "run it"})
+            request = recv_until(ws, "approval_request")  # mid-step → busy
+            ws.send_json({"type": "set_model", "spec": "gemini:gemini-3-pro"})
+            queued = recv_until(ws, "model_queued")
+            assert queued["model"] == "gemini:gemini-3-pro"
+            session = client.app.state.server.active
+            assert session.agent.model != "gemini-3-pro"  # nothing changed yet
+            ws.send_json({"type": "approval", "id": request["id"], "action": "approve"})
+            seen = []
+            while not seen or seen[-1]["type"] != "done":
+                seen.append(ws.receive_json())
+            assert any("finished on gemini" in json.dumps(e) for e in seen)
+            assert not any("never asked" in json.dumps(e) for e in seen)
+            changed = next(e for e in seen if e["type"] == "model_changed")
+            assert changed["model"] == "gemini:gemini-3-pro" and changed["applied"] is True
+            switch = next(
+                e for e in seen if e["type"] == "step" and e.get("kind") == "model_switch"
+            )
+            assert switch["from_model"] == "fake"
+            assert switch["to_model"] == "gemini:gemini-3-pro"
+            assert switch["during"] == "step_boundary"
+            assert "turn" in switch
+            tasks = [c for c in old_chat.calls if c.get("tools")]
+            assert len(tasks) == 1
+            assert new_chat.calls[0]["model"] == "gemini-3-pro"
+            log_path = app_env["state_dir"] / hello["session"]
+        records = [json.loads(line) for line in log_path.read_text().splitlines() if line]
+        at = next(i for i, r in enumerate(records) if "model_switch" in json.dumps(r))
+        assert records[at - 1].get("kind") == "model"
+        assert records[at - 1].get("model") == "gemini:gemini-3-pro"
+
+    def test_picking_the_running_model_mid_turn_queues_nothing(
+        self, app_env, monkeypatch, tmp_path
+    ):
+        """The picker's current row is tappable: a pick that changes nothing
+        is answered as the model in use, never as a switch to come."""
+        same = FakeChat([])
+        monkeypatch.setattr(
+            server_module.backends, "make_chat", lambda spec: (same, "ollama", "fake")
+        )
+        client, _ = make_client(
+            app_env,
+            [
+                model_says(tool_calls=[tool_call("run_command", command=f"touch {tmp_path}/x")]),
+                model_says("finished"),
+            ],
+        )
+        with client, connected(client) as (ws, _, _):
+            ws.send_json({"type": "task", "text": "run it"})
+            request = recv_until(ws, "approval_request")
+            ws.send_json({"type": "set_model", "spec": "fake"})
+            answer = recv_until(ws, "model_changed")
+            assert answer["model"] == "fake" and "applied" not in answer
+            session = client.app.state.server.active
+            assert session.agent.model_queued() is False
+            assert session.agent.chat is not same  # the running backend was left alone
+            ws.send_json({"type": "approval", "id": request["id"], "action": "approve"})
+            seen = []
+            while not seen or seen[-1]["type"] != "done":
+                seen.append(ws.receive_json())
+            assert not any(e.get("kind") == "model_switch" for e in seen)
+
+    def test_a_model_picked_mid_turn_applies_when_the_turn_ends_first(
+        self, app_env, monkeypatch, tmp_path
+    ):
+        """Stopped before another step: there is no step to take it at, so it
+        takes effect as the turn ends — never dropped, never left queued."""
+        new_chat = FakeChat([])
+        monkeypatch.setattr(
+            server_module.backends, "make_chat", lambda spec: (new_chat, "gemini", "gemini-3-pro")
+        )
+        client, _ = make_client(
+            app_env,
+            [model_says(tool_calls=[tool_call("run_command", command=f"touch {tmp_path}/x")])],
+        )
+        with client, connected(client) as (ws, _, _):
+            ws.send_json({"type": "task", "text": "run it"})
+            recv_until(ws, "approval_request")
+            ws.send_json({"type": "set_model", "spec": "gemini:gemini-3-pro"})
+            recv_until(ws, "model_queued")
+            ws.send_json({"type": "stop"})
+            changed = recv_until(ws, "model_changed")
+            assert changed["model"] == "gemini:gemini-3-pro" and changed["applied"] is True
+            session = client.app.state.server.active
+            assert session.agent.model == "gemini-3-pro"
+            assert session.agent.take_queued_model() is None
 
     def test_set_model_claude_max_needs_restart(self, app_env):
         client, _ = make_client(app_env, [])

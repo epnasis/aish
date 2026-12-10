@@ -554,7 +554,11 @@ def no_real_backoff_sleep(monkeypatch):
     restores it, which is what keeps the waiting itself covered.
     """
     monkeypatch.setattr(
-        ratelimit_module, "wait", lambda delay, stop, note=None, what="": stop.is_set()
+        ratelimit_module,
+        "wait",
+        lambda delay, stop, note=None, what="", interrupt=None: (
+            stop.is_set() or bool(interrupt is not None and interrupt())
+        ),
     )
 
 

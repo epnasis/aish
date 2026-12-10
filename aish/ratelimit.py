@@ -553,8 +553,14 @@ def wait(
     stop: threading.Event,
     note: Callable[[str], None] | None = None,
     what: str = "Rate-limited",
+    interrupt: Callable[[], bool] | None = None,
 ) -> bool:
-    """Sleep `delay` seconds, interruptibly. True if `stop` was set.
+    """Sleep `delay` seconds, interruptibly. True if `stop` was set, or if
+    `interrupt` answered true — the caller reads `stop` to tell which.
+
+    `interrupt` is polled each tick, for a reason to end the wait that is not
+    a Stop: the owner picking another model has no use for the rest of a wait
+    on this one.
 
     `what` is the caption's subject — the failure being waited out. It used to
     be hardcoded "Rate-limited", which was true when every wait was seconds
@@ -571,10 +577,15 @@ def wait(
     `time.sleep` would make the Stop button a lie for exactly the stretch a
     user is most likely to press it.
     """
+    def interrupted() -> bool:
+        return interrupt is not None and interrupt()
+
     if delay <= 0:
-        return stop.is_set()
+        return stop.is_set() or interrupted()
     deadline = time.monotonic() + delay
     while (left := deadline - time.monotonic()) > 0:
+        if interrupted():
+            return True
         if note is not None:
             # The wait is the longest thing a task does without producing a
             # step, so a chat that goes quiet for half a minute says why while
@@ -582,7 +593,7 @@ def wait(
             note(f"{what} — retrying in {left:.0f}s")
         if stop.wait(min(WAIT_TICK_S, left)):
             return True
-    return stop.is_set()
+    return stop.is_set() or interrupted()
 
 
 # ---------------------------------------------------------------- the governor

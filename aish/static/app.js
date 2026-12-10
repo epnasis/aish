@@ -1652,6 +1652,7 @@ function handle(event) {
     case "session_list": renderSessions(event); break;
     case "model_list": renderModels(event); break;
     case "model_changed": onModelChanged(event); break;
+    case "model_queued": onModelQueued(event); break;
     case "cwd_changed": renderWorkspace(event); break;
     case "who_list": $("who-text").textContent = event.text || "—"; break;
     case "job_list":
@@ -3567,7 +3568,10 @@ function traceStep(step) {
     const what = String(step.class || "error").replace(/_/g, " ");
     const status = step.status ? ` (${step.status})` : "";
     let tail;
-    if (step.action === "retry") {
+    if (step.action === "switch_model") {
+      // You had picked another model; the row that follows says which.
+      tail = `attempt ${step.attempt} — not retried: switching to the model you picked`;
+    } else if (step.action === "retry") {
       const secs = Math.round(step.waited_s || 0);
       // A second lost connection on local: sends a SMALLER request (#419);
       // the trim row that follows says what was cut.
@@ -3603,6 +3607,26 @@ function traceStep(step) {
     const into = t.thinkingRow ? stepUnder(t.thinkingRow) : null;
     traceRow(t, traceSvg("denied", "var(--red)"), `Model call failed — ${what}${status}`, tail, into)
       .row.classList.add("step-model-error");
+    updateTraceHead(t);
+    return;
+  }
+  if (step.kind === "model_switch") {
+    // You picked another model while the turn ran. A step that was running
+    // finished on the old one; the row says which opening the switch took, as
+    // the record states it. Under the open call when it replaced a wait or a
+    // retry of that call — the same placement a failed call's row has.
+    t.started += 1;
+    const taken = {
+      step_boundary: "after the running step finished",
+      retry_wait: "instead of waiting to retry",
+      headroom_wait: "instead of waiting for rate-limit headroom",
+      after_failure: "the call had failed — the new model was asked instead",
+    }[step.during]
+      // A value this page does not know is shown as written, never explained.
+      || (step.during ? String(step.during).replace(/_/g, " ") : "aish did not record when");
+    const into = t.thinkingRow ? stepUnder(t.thinkingRow) : null;
+    traceRow(t, traceSvg("chat", "var(--blue)"), `You switched the model — ${step.to_model}`,
+      `from ${step.from_model} · ${taken}`, into).row.classList.add("step-model-switch");
     updateTraceHead(t);
     return;
   }
@@ -13802,6 +13826,7 @@ function ssStepIcon(doc, step) {
     return traceSvg(icon, color);
   }
   if (step.kind === "model_error") return traceSvg("denied", "var(--red)");
+  if (step.kind === "model_switch") return traceSvg("chat", "var(--blue)");
   if (step.kind === "knowledge") return traceSvg("knowledge", "var(--yellow)");
   return traceSvg("dot", "var(--dim)"); // trim, retry, brief_changed
 }
@@ -14414,6 +14439,9 @@ function ssEventSegs(doc, step) {
     const record = step.record || {};
     b.meta(record.continued ? "continued from what it had already done"
                             : "its records are kept, superseded", "THE RECORD");
+    b.rec(step.record || {});
+  } else if (step.kind === "model_switch") {
+    b.meta("THE RECORD");
     b.rec(step.record || {});
   } else if (step.kind === "brief_changed") {
     b.meta("the brief this call was handed is in that model call's whole context");
@@ -19958,9 +19986,23 @@ function renderModels(event) {
   for (const model of event.models) list.appendChild(modelRow(model));
 }
 
+// Picked while the chat is working: the server holds it and the turn takes it
+// at its next opening. The name on the bar stays the model that is RUNNING
+// until `model_changed` says the switch took effect.
+function onModelQueued(event) {
+  closeSheets();
+  const saved = !event.saved ? ""
+    : event.pinned_by ? ` (saved as default — but this server starts with ${event.pinned_by}, which wins after a restart)`
+      : " (saved as default)";
+  showToast(`model: ${event.model} — queued: a step that is running finishes first; a call that is only waiting or has failed hands over at once${saved}`);
+}
+
 function onModelChanged(event) {
   showModelName(event.model);
   setCtxFill(null); // the last figure was against the previous model's window
+  // A queued switch taking effect is news about the chat, not the answer to a
+  // tap: whatever sheet is open now was opened for something else.
+  if (event.applied) return;
   closeSheets();
   if (!event.saved) showToast(`model: ${event.model}`);
   else if (event.pinned_by) {

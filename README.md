@@ -913,7 +913,10 @@ this UI. Highlights:
   press it again to move down the list, `⌘⇧K` to move up, `↩` to open — `⌘B` shows or hides the chat list, `⌘⇧M` opens the model list (press
   it again to move down a row, `↑`/`↓` work too, `↩` picks) and `⌘M` switches
   between local and cloud — to the model on the other side that a chat used
-  most recently — `⌘` on a Mac, `Ctrl` on Windows and Linux, and only that one:
+  most recently (a switch made while aish is working lets the running step
+  finish on the old model and uses the new one from the next step — or at
+  once, when aish was only waiting on a busy quota or a failed call; the
+  timeline gets a *You switched the model* row) — `⌘` on a Mac, `Ctrl` on Windows and Linux, and only that one:
   on a Mac `Ctrl+K` stays the text field's own kill-line. Each button's tooltip
   names its chord.
 - **Global interactive console.** The real TTY shell described above, openable

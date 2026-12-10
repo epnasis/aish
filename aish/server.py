@@ -4806,10 +4806,29 @@ class WebServer:
         finally:
             await self._finish_turn(session)
 
+    def _apply_model_queued_past_the_turn(self, session: Session) -> None:
+        """A model picked during the turn's last step: the turn ended before
+        the loop reached another boundary, so there is no step to record it on.
+        It takes effect here, exactly as a switch made on an idle chat does."""
+        take = getattr(session.agent, "take_queued_model", None)
+        queued = take() if take is not None else None
+        if queued is None:
+            return
+        session.agent.chat, session.agent.provider, session.agent.model = queued
+        spec = model_spec(session.agent)
+        session.logref.model(spec)
+        session.bridge.emit({"type": "echo", "text": f"model switched to {spec}"})
+        session.bridge.emit(
+            {"type": "model_changed", "model": spec, "applied": True}, record=False
+        )
+
     async def _finish_turn(self, session: Session) -> None:
         """Shared end-of-turn drain for both the model task and ! command paths:
         clear busy, apply a /cd requested mid-turn, then start the next queued
         message or signal a background session's return to idle."""
+        # Before busy clears: once it has, a pick is applied directly, and a
+        # stale queued one drained after it would overwrite the newer choice.
+        self._apply_model_queued_past_the_turn(session)
         session.busy = False
         if session.item_notes:  # buttons pressed while the turn ran
             held, session.item_notes = session.item_notes, []
@@ -5672,8 +5691,13 @@ class WebServer:
         await self._set_model(client, {"spec": target})
 
     async def _set_model(self, client: Client, message: dict) -> None:
+        """Switch this chat's model. Idle, it changes at once. Mid-turn it is
+        QUEUED on the agent: the running step finishes on the model it started
+        on, and the loop takes the new one at the next step — or sooner, when
+        the current call is waiting on a quota or a failure rather than
+        running. `_finish_turn` applies one the turn ended without reaching."""
         session = client.viewing
-        if session is None or await self._reject_busy(client, session):
+        if session is None:
             return
         spec = str(message.get("spec", "")).strip()
         if not spec:
@@ -5692,10 +5716,14 @@ class WebServer:
         except backends.BackendError as exc:
             await self._refuse(client, str(exc))
             return
-        session.agent.chat = chat
-        session.agent.model = name
-        session.agent.provider = provider
-        session.logref.model(model_spec(session.agent))
+        # Mid-turn the pick is queued — unless it is the model already
+        # running, which changes nothing and is answered as such.
+        queued = session.busy and session.agent.queue_model(chat, provider, name)
+        if not session.busy:
+            session.agent.chat = chat
+            session.agent.model = name
+            session.agent.provider = provider
+            session.logref.model(model_spec(session.agent))
         client.chosen_model = (chat, provider, name)
         saved = False
         if message.get("save"):
@@ -5710,14 +5738,17 @@ class WebServer:
                     if self.set_new_chat_backend is not None:
                         self.set_new_chat_backend((chat, provider, name))
         changed: dict = {
-            "type": "model_changed", "model": model_spec(session.agent), "saved": saved
+            "type": "model_queued" if queued else "model_changed",
+            "model": spec if queued else model_spec(session.agent),
+            "saved": saved,
         }
         if saved and self.model_pinned_by:
             # The save reached config.toml and this running server, but the
             # launch pins its own model and that pin wins at the next start —
             # saying only "saved as default" would be a promise the restart breaks.
             changed["pinned_by"] = self.model_pinned_by
-        session.bridge.emit({"type": "echo", "text": f"model switched to {spec}"})
+        if not session.busy:
+            session.bridge.emit({"type": "echo", "text": f"model switched to {spec}"})
         await client.ws.send_json(changed)
 
     async def _cd(self, client: Client, path: str) -> None:
@@ -7987,6 +8018,18 @@ def create_app(
         else:
             agent = Agent(client_chat=chat, num_ctx=num_ctx, think=think, **common)
             agent.provider = provider
+
+            def on_model_switch(spec: str) -> None:
+                # A model queued mid-turn took effect (worker thread). The log
+                # notes it first, so its `model` record lands directly ahead
+                # of the `model_switch` step; `applied` tells the page this is
+                # news about the chat, not the answer to a tap.
+                logref.model(spec)
+                bridge.emit(
+                    {"type": "model_changed", "model": spec, "applied": True}, record=False
+                )
+
+            agent.on_model_switch = on_model_switch
         agent_holder.append(agent)
 
         if path is not None:
