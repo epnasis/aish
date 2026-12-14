@@ -869,8 +869,13 @@ class TestCommentRulesNeedTheHold:
         repo.mkdir()
 
         def git(*args: str) -> str:
-            return subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                                  text=True, check=True).stdout.strip()
+            return subprocess.run(
+                ["git", "-C", str(repo), *args],
+                capture_output=True,
+                text=True,
+                check=True,
+                env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"},
+            ).stdout.strip()
 
         git("init", "-q")
         git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",

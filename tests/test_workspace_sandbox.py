@@ -366,6 +366,46 @@ class TestWorkspaceSandbox:
         assert "/usr/bin" not in policy.exec_trees
         assert "/usr/local/bin" not in policy.exec_trees
 
+    def test_workspace_env_strips_ambient_foreign_venv(self, tmp_path):
+        foreign_venv = tmp_path / "foreign" / ".venv"
+        (foreign_venv / "bin").mkdir(parents=True)
+        (foreign_venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+        work = tmp_path / "work"
+        work_venv = work / ".venv"
+        (work_venv / "bin").mkdir(parents=True)
+        (work_venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+        wp = sandbox.WorkspacePaths(
+            work=str(work),
+            scratch=str(tmp_path / "scratch"),
+            root=str(tmp_path / "root"),
+            venv_dir=str(work_venv.resolve()),
+        )
+        env = sandbox.workspace_env_vars(
+            wp,
+            {
+                "PATH": f"{foreign_venv / 'bin'}:/usr/bin:/bin",
+                "VIRTUAL_ENV": str(foreign_venv),
+            },
+        )
+        assert str(foreign_venv / "bin") not in env["PATH"].split(":")
+        assert str(work_venv.resolve() / "bin") in env["PATH"].split(":")
+        assert env["VIRTUAL_ENV"] == str(work_venv.resolve())
+
+        wp_no_venv = sandbox.WorkspacePaths(
+            work=str(tmp_path / "work2"),
+            scratch=str(tmp_path / "scratch2"),
+            root=str(tmp_path / "root2"),
+        )
+        env2 = sandbox.workspace_env_vars(
+            wp_no_venv,
+            {
+                "PATH": f"{foreign_venv / 'bin'}:/usr/bin:/bin",
+                "VIRTUAL_ENV": str(foreign_venv),
+            },
+        )
+        assert str(foreign_venv / "bin") not in env2["PATH"].split(":")
+        assert "VIRTUAL_ENV" not in env2
+
     def test_refuses_recursive_self_clone_and_enforces_private_mode(self, tmp_path):
         proj = _init_project(tmp_path)
         state = proj / "nested_state"
