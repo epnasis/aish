@@ -1155,3 +1155,183 @@ class TestACachedOutputCarriesWhereItCameFrom:
         assert len(alive) == 3
         assert all(tp.continuation_source(k, tmp_path) == source for k in alive)
         assert len(list(tmp_path.glob("*.src"))) == 3
+
+
+class TestSandboxMetadata:
+    """Phase 0B: TOOL.md sandbox/network/read_paths/write_paths manifest contract."""
+
+    def test_defaults_are_confined_with_no_network(self, tmp_path):
+        tool, errors = _parse_tool(write_tool(tmp_path / "t", VALID))
+        assert errors == [] and tool is not None
+        assert tool.sandbox == "confined"
+        assert tool.network is False
+        assert tool.read_paths == ()
+        assert tool.write_paths == ()
+
+    def test_explicit_fields_parse_and_invalid_values_reject(self, tmp_path):
+        manifest = (
+            "---\nname: net\ndescription: d\nexec: ./run.sh\nmutating: yes\n"
+            "returns: text\nsandbox: host\nnetwork: yes\n"
+            "read_paths: ~/docs, ./extra\nwrite_paths: ~/vault\n"
+            'schema: {"text": {"type": "string"}}\n---\nb'
+        )
+        tool, errors = _parse_tool(write_tool(tmp_path / "net", manifest))
+        assert errors == [] and tool is not None
+        assert tool.sandbox == "host"
+        assert tool.network is True
+        assert len(tool.read_paths) == 2
+        assert len(tool.write_paths) == 1
+
+        _, bad_sb = _parse_tool(
+            write_tool(
+                tmp_path / "b2", VALID.replace("returns: text", "returns: text\nsandbox: magic")
+            )
+        )
+        assert any("sandbox must be 'confined' or 'host'" in e for e in bad_sb)
+
+        _, bad_net = _parse_tool(
+            write_tool(
+                tmp_path / "b3", VALID.replace("returns: text", "returns: text\nnetwork: maybe")
+            )
+        )
+        assert any("network must be yes/no" in e for e in bad_net)
+
+    def test_non_mutating_tool_cannot_declare_write_paths(self, tmp_path):
+        manifest = VALID.replace("returns: text", "returns: text\nwrite_paths: ~/vault")
+        tool, errors = _parse_tool(write_tool(tmp_path / "ro", manifest))
+        assert tool is None
+        assert any("write_paths cannot be declared on a non-mutating tool" in e for e in errors)
+
+    def test_project_scope_refuses_sandbox_host(self, tmp_path, monkeypatch):
+        proj = tmp_path / "proj"
+        tool_dir = proj / ".aish" / "tools" / "hosty"
+        write_tool(
+            tool_dir,
+            VALID.replace("returns: text", "returns: text\nsandbox: host"),
+        )
+        monkeypatch.setattr(tp, "INCLUDE_PROJECT_DIRS", True)
+        monkeypatch.setattr(tp, "GLOBAL_TOOLS_DIR", tmp_path / "global")
+        tools_found, warnings = discover(str(proj))
+        assert [t.name for t in tools_found] == []
+        assert any("REFUSED" in w and "sandbox: host" in w for w in warnings)
+
+
+class TestPluginConfinement:
+    """Phase 0B: execute() & preview() route through sandbox.SandboxBackend cleanly."""
+
+    def test_execute_routes_through_sandbox_and_strips_env_secrets(self, tmp_path, monkeypatch):
+        from fake_sandbox import PassThroughSandbox
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-leak-123")
+        runner = PassThroughSandbox()
+        tool, _ = _parse_tool(
+            write_tool(
+                tmp_path / "envcheck",
+                VALID.replace("echoer", "envcheck"),
+                script='#!/bin/sh\ncat >/dev/null\necho "key=${OPENAI_API_KEY:-none}"\n',
+            )
+        )
+        out = execute(tool, {"text": "hi"}, cwd=str(tmp_path), sandbox_runner=runner)
+        assert "key=none" in out
+        assert len(runner.plugin_prepared) == 1
+        assert len(runner.plugin_launched) == 1
+
+    def test_execute_fails_closed_when_sandbox_unavailable(self, tmp_path):
+        from fake_sandbox import UnavailableSandbox
+
+        marker = tmp_path / "ran.txt"
+        tool, _ = _parse_tool(
+            write_tool(
+                tmp_path / "blocked",
+                VALID.replace("echoer", "blocked"),
+                script=f'#!/bin/sh\necho ran > "{marker}"\n',
+            )
+        )
+        out = execute(
+            tool,
+            {"text": "hi"},
+            cwd=str(tmp_path),
+            sandbox_runner=UnavailableSandbox("no sandbox on linux"),
+        )
+        assert out.meta["status"] == "failed"
+        assert out.meta["error"] == "sandbox_unavailable"
+        assert "no sandbox on linux" in out
+        assert not marker.exists()
+
+    def test_preview_fails_safe_without_running_unconfined_when_unavailable(self, tmp_path):
+        from fake_sandbox import UnavailableSandbox
+
+        marker = tmp_path / "preview-ran.txt"
+        manifest = (
+            "---\nname: prev\ndescription: d\nexec: ./run.sh\nmutating: yes\n"
+            'returns: text\npreview: yes\nschema: {"id": {"type": "string"}}\n---\nb'
+        )
+        tool, _ = _parse_tool(
+            write_tool(
+                tmp_path / "prev",
+                manifest,
+                script=f'#!/bin/sh\necho ran > "{marker}"\necho "preview ok"\n',
+            )
+        )
+        got = tp.preview(
+            tool,
+            {"id": "1"},
+            cwd=str(tmp_path),
+            sandbox_runner=UnavailableSandbox(),
+        )
+        assert got is None
+        assert not marker.exists()
+
+    def test_host_mode_skips_prepare_plugin_but_strips_env_secrets(
+        self, tmp_path, monkeypatch
+    ):
+        from fake_sandbox import UnavailableSandbox
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-leak-456")
+        tool, _ = _parse_tool(
+            write_tool(
+                tmp_path / "hosttool",
+                VALID.replace("echoer", "hosttool").replace(
+                    "returns: text", "returns: text\nsandbox: host"
+                ),
+                script='#!/bin/sh\ncat >/dev/null\necho "key=${OPENAI_API_KEY:-none}"\n',
+            )
+        )
+        runner = UnavailableSandbox()
+        out = execute(tool, {"text": "hi"}, cwd=str(tmp_path), sandbox_runner=runner)
+        assert "key=none" in out
+        assert runner.prepared == 0
+
+    def test_nonzero_exit_reports_kernel_refusals(self, tmp_path):
+        from fake_sandbox import RefusingSandbox
+
+        from aish import sandbox
+
+        runner = RefusingSandbox(sandbox.Refusal("cat", "file-read-data", "/Users/x/.env"))
+        tool, _ = _parse_tool(
+            write_tool(
+                tmp_path / "deny",
+                VALID.replace("echoer", "deny"),
+                script="#!/bin/sh\nexit 1\n",
+            )
+        )
+        out = execute(tool, {"text": "hi"}, cwd=str(tmp_path), sandbox_runner=runner)
+        assert "sandbox blocked: cat file-read-data /Users/x/.env" in out
+
+    def test_agent_execute_plugin_passes_fences_and_runner(self, tmp_path):
+        from fake_sandbox import PassThroughSandbox
+        from test_agent import make_agent
+
+        from aish import entities
+
+        runner = PassThroughSandbox()
+        agent, _ = make_agent(
+            [], cwd=str(tmp_path), state_dir=tmp_path / "state", sandbox_runner=runner
+        )
+        tool, _ = _parse_tool(write_tool(tmp_path / "p", VALID))
+        out = agent._execute_plugin(tool, {"text": "hello"})
+        assert '"text": "hello"' in out
+        assert len(runner.plugin_prepared) == 1
+        prep = runner.plugin_prepared[0]
+        assert prep["scratch"] == str(agent.scratch_dir)
+        assert entities.knowledge_root() in prep["sealed"]

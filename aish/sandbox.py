@@ -68,6 +68,7 @@ from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 LOG_TOOL = "/usr/bin/log"
@@ -120,6 +121,13 @@ CLOSED_TO_READ = ("/Users", "/Volumes", "/private/tmp", "/private/var/folders")
 MAPPABLE = ("/System", "/usr/lib", "/usr/libexec", "/Library/Apple",
             "/private/var/db/dyld", "/Library/Preferences/Logging")
 
+# Additional exec and dylib trees for owner-installed plugin wrappers (not LLM shell).
+PLUGIN_EXEC_TREES = (
+    "/bin", "/usr", "/sbin", "/System", "/Library", "/opt", "/Applications",
+    "/private/var/select",
+)
+PLUGIN_MAP_TREES = (*MAPPABLE, "/opt", "/usr", "/Library")
+
 # Mach services a read-only command was measured to need (2026-10-26, the
 # corpus replay in docs/sandbox.md): name lookups (`id`, `whoami`), the
 # notification centre libSystem checks in at start-up, and logging.
@@ -130,6 +138,14 @@ MACH_SERVICES = (
     "com.apple.logd",
     "com.apple.system.logger",
     "com.apple.diagnosticd",
+)
+NETWORK_MACH_SERVICES = (
+    "com.apple.dnssd.service",
+    "com.apple.SystemConfiguration.configd",
+    "com.apple.SystemConfiguration.DNSConfiguration",
+    "com.apple.trustd",
+    "com.apple.trustd.agent",
+    "com.apple.SecurityServer",
 )
 
 # Environment a sandboxed command inherits. Everything else — tokens, keys,
@@ -319,97 +335,185 @@ def sensitive_regexes() -> tuple[str, ...]:
 NONCE_SLOT = "@@NONCE@@"
 
 
-def render_profile(paths: ProfilePaths, exec_list: Iterable[str]) -> str:
-    """The Tier R profile with `NONCE_SLOT` where each run's nonce goes.
+@dataclass(frozen=True)
+class SandboxPolicy:
+    """OS-independent capability policy compiled by a SandboxBackend."""
 
-    Seatbelt applies the LAST rule that matches, so each section is a
-    deny followed by the narrower allows that reopen part of it, and the
-    order of sections is load-bearing — the comments say why each one is
-    where it is.
+    tier: str
+    scratch: str
+    exec_literals: tuple[str, ...] = ()
+    exec_trees: tuple[str, ...] = ()
+    map_trees: tuple[str, ...] = MAPPABLE
+    write_trees: tuple[str, ...] = ()
+    read_trees: tuple[str, ...] = ()
+    read_literals: tuple[str, ...] = ()
+    protected_trees: tuple[str, ...] = ()
+    sealed_trees: tuple[str, ...] = ()
+    closed_read_trees: tuple[str, ...] = CLOSED_TO_READ
+    deny_sensitive: bool = True
+    allow_network: bool = False
+
+
+@runtime_checkable
+class SandboxBackend(Protocol):
+    """Portable sandbox boundary; SeatbeltSandbox implements it on macOS."""
+
+    def prepare(
+        self,
+        roots: Iterable[os.PathLike | str],
+        scratch: os.PathLike | str,
+        protected: Iterable[os.PathLike | str] = (),
+        path_env: str | None = None,
+        sealed: Iterable[os.PathLike | str] = (),
+    ) -> Confinement | Unavailable: ...
+
+    def prepare_skill(
+        self,
+        scratch: os.PathLike | str,
+        skill: os.PathLike | str,
+        inputs: Iterable[os.PathLike | str] = (),
+        env: os.PathLike | str = "",
+        interpreter: os.PathLike | str = "",
+        prefix: os.PathLike | str = "",
+        path_env: str | None = None,
+    ) -> SkillConfinement | Unavailable: ...
+
+    def prepare_subagent(
+        self,
+        roots: Iterable[os.PathLike | str],
+        scratch: os.PathLike | str,
+        bin_dir: os.PathLike | str,
+        protected: Iterable[os.PathLike | str] = (),
+        sealed: Iterable[os.PathLike | str] = (),
+        path_env: str | None = None,
+        git: str | None = None,
+    ) -> SubagentConfinement | Unavailable: ...
+
+    def prepare_plugin(
+        self,
+        tool_dir: os.PathLike | str,
+        scratch: os.PathLike | str,
+        *,
+        cwd: os.PathLike | str = "",
+        downloads_dir: os.PathLike | str = "",
+        read_paths: Iterable[os.PathLike | str] = (),
+        write_paths: Iterable[os.PathLike | str] = (),
+        protected: Iterable[os.PathLike | str] = (),
+        sealed: Iterable[os.PathLike | str] = (),
+        allow_network: bool = False,
+        exec_literals: Iterable[os.PathLike | str] = (),
+        cache: bool = False,
+    ) -> PluginConfinement | Unavailable: ...
+
+    def read_refusals(self, nonce: str, since: float) -> RefusalReport: ...
+
+
+def render_policy(policy: SandboxPolicy) -> str:
+    """Compile a SandboxPolicy into a Seatbelt profile with `NONCE_SLOT`.
+
+    Seatbelt applies the LAST rule that matches, so each section is a deny
+    followed by the narrower allows that reopen part of it, and section order
+    is load-bearing.
     """
     tag = f'(with message "{NONCE_SLOT}")'
     s = _sbpl_string
     lines = ["(version 1)", "(allow default)"]
 
     lines.append(f"(deny process-exec* {tag})")
-    lines.append(
-        "(allow process-exec* " + " ".join(f"(literal {s(p)})" for p in exec_list) + ")"
-    )
+    exec_terms = [f"(literal {s(p)})" for p in dict.fromkeys(policy.exec_literals)]
+    exec_terms.extend(f"(subpath {s(p)})" for p in dict.fromkeys(policy.exec_trees))
+    if exec_terms:
+        lines.append("(allow process-exec* " + " ".join(exec_terms) + ")")
 
     lines.append(f"(deny file-map-executable {tag})")
     lines.append(
         "(allow file-map-executable "
-        + " ".join(f"(subpath {s(p)})" for p in MAPPABLE)
+        + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.map_trees))
         + ")"
     )
 
     lines.append(f"(deny file-write* {tag})")
+    write_trees = tuple(dict.fromkeys(policy.write_trees or (policy.scratch,)))
     lines.append(
         "(allow file-write* "
-        f"(subpath {s(paths.scratch)}) "
+        + " ".join(f"(subpath {s(p)})" for p in write_trees)
+        + " "
         + " ".join(f"(literal {s(d)})" for d in WRITABLE_DEVICES)
         # /dev/tty is the command's OWN controlling terminal; the numbered
         # /dev/ttysN are every terminal the owner has open, and writing one is
-        # writing escape sequences into another session (design review,
-        # 2026-10-26), so none of them is listed.
+        # writing escape sequences into another session (2026-10-26).
         + ' (regex #"^/dev/fd/[0-9]+$"))'
     )
 
-    # Reads: close the home tree and the shared temp dirs, reopen the roots
-    # and the scratch, close aish's own trees again (a trusted ~ must not hand
-    # out every chat's log), reopen what lives inside them on purpose (the
-    # scratch, the uploads root), and close the secret-holding names last so
-    # they win inside every root.
     lines.append(
-        "(deny file-read* " + " ".join(f"(subpath {s(p)})" for p in CLOSED_TO_READ)
+        "(deny file-read* "
+        + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.closed_read_trees))
         + f" {tag})"
     )
-    reopened = (*paths.roots, paths.scratch)
-    lines.append(
-        "(allow file-read* " + " ".join(f"(subpath {s(p)})" for p in reopened) + ")"
-    )
-    if paths.protected:
+    reopened = tuple(dict.fromkeys((*policy.read_trees, policy.scratch)))
+    read_terms = [f"(subpath {s(p)})" for p in reopened]
+    read_terms.extend(f"(literal {s(p)})" for p in dict.fromkeys(policy.read_literals))
+    lines.append("(allow file-read* " + " ".join(read_terms) + ")")
+    if policy.protected_trees:
         lines.append(
-            "(deny file-read* " + " ".join(f"(subpath {s(p)})" for p in paths.protected)
+            "(deny file-read* "
+            + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.protected_trees))
             + f" {tag})"
         )
         inside = [
             p for p in reopened
-            if any(p == q or p.startswith(q.rstrip("/") + "/") for q in paths.protected)
+            if any(p == q or p.startswith(q.rstrip("/") + "/") for q in policy.protected_trees)
         ]
         if inside:
             lines.append(
                 "(allow file-read* " + " ".join(f"(subpath {s(p)})" for p in inside) + ")"
             )
-    if paths.sealed:
-        # After every reopen: last match wins, so nothing above can open them.
+    if policy.sealed_trees:
         lines.append(
-            "(deny file-read* " + " ".join(f"(subpath {s(p)})" for p in paths.sealed)
+            "(deny file-read* "
+            + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.sealed_trees))
             + f" {tag})"
         )
-    lines.append(
-        "(deny file-read* "
-        + " ".join(f'(regex #"{r}")' for r in sensitive_regexes())
-        + f" {tag})"
-    )
-    # stat() anywhere: getcwd and realpath walk the parents of the project,
-    # and `ls -l` in a project with a .env would otherwise fail on its size.
-    # Listing a directory or reading a file is file-read-data, still closed.
+    if policy.deny_sensitive:
+        lines.append(
+            "(deny file-read* "
+            + " ".join(f'(regex #"{r}")' for r in sensitive_regexes())
+            + f" {tag})"
+        )
+    # stat() anywhere: getcwd and realpath walk parents, and ls -l checks size.
     lines.append("(allow file-read-metadata)")
 
-    lines.append(f"(deny network* {tag})")
+    if not policy.allow_network:
+        lines.append(f"(deny network* {tag})")
     lines.append(f"(deny appleevent-send {tag})")
     lines.append(f"(deny mach-lookup {tag})")
+    mach = (
+        (*MACH_SERVICES, *NETWORK_MACH_SERVICES)
+        if policy.allow_network
+        else MACH_SERVICES
+    )
     lines.append(
         "(allow mach-lookup "
-        + " ".join(f"(global-name {s(n)})" for n in MACH_SERVICES)
+        + " ".join(f"(global-name {s(n)})" for n in dict.fromkeys(mach))
         + ")"
     )
-    # The command runs in its own session (start_new_session), so its process
-    # group is exactly the command: it may stop its own children, nothing else.
     lines.append(f"(deny signal {tag})")
     lines.append("(allow signal (target self) (target pgrp))")
     return "\n".join(lines) + "\n"
+
+
+def render_profile(paths: ProfilePaths, exec_list: Iterable[str]) -> str:
+    """Compile a Tier R ProfilePaths into a Seatbelt profile with `NONCE_SLOT`."""
+    return render_policy(
+        SandboxPolicy(
+            tier="read_only",
+            scratch=paths.scratch,
+            exec_literals=tuple(exec_list),
+            read_trees=paths.roots,
+            protected_trees=paths.protected,
+            sealed_trees=paths.sealed,
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -445,77 +549,22 @@ def skill_paths(
 
 
 def render_skill_profile(paths: SkillPaths, exec_list: Iterable[str]) -> str:
-    """The Tier S profile: what a third-party skill's runner may do.
-
-    Tier R's shape with three differences, each the reason the tier exists.
-    READS: the owner's files are closed (`CLOSED_TO_READ`: the home tree,
-    other users, volumes, the shared temp dirs) and reopened only for what
-    `use_skill` named — its input files, the skill's folder, the skill's
-    Python environment and the interpreter's own installation — and the
-    runner's scratch; not the chat's roots, so the tool's promise about which
-    of the owner's files the skill may read is the kernel's, not the tool's
-    (design review, 2026-11-11). Under `(allow default)` system and
-    world-readable trees (`/etc`, `/opt`, `/usr/local`, `/Library`,
-    `/Applications`) stay readable, as in Tier R. EXEC adds exactly one program, the
-    environment's interpreter, and MAP-EXECUTABLE adds the two trees its code
-    loads from. The environment is never writable here: a runner that could
-    write it could plant code its next run would load.
-    """
-    tag = f'(with message "{NONCE_SLOT}")'
-    s = _sbpl_string
-    exec_list = [*exec_list, *([paths.interpreter] if paths.interpreter else [])]
-    lines = ["(version 1)", "(allow default)"]
-
-    lines.append(f"(deny process-exec* {tag})")
-    lines.append(
-        "(allow process-exec* "
-        + " ".join(f"(literal {s(p)})" for p in dict.fromkeys(exec_list)) + ")"
+    """Compile a Tier S SkillPaths into a Seatbelt profile."""
+    exec_literals = tuple(
+        dict.fromkeys([*exec_list, *([paths.interpreter] if paths.interpreter else [])])
     )
-
-    code_trees = [*MAPPABLE, *(p for p in (paths.prefix, paths.env) if p)]
-    lines.append(f"(deny file-map-executable {tag})")
-    lines.append(
-        "(allow file-map-executable "
-        + " ".join(f"(subpath {s(p)})" for p in code_trees) + ")"
+    map_trees = (*MAPPABLE, *(p for p in (paths.prefix, paths.env) if p))
+    read_trees = (paths.scratch, paths.skill, *(p for p in (paths.env, paths.prefix) if p))
+    return render_policy(
+        SandboxPolicy(
+            tier="skill",
+            scratch=paths.scratch,
+            exec_literals=exec_literals,
+            map_trees=map_trees,
+            read_trees=read_trees,
+            read_literals=paths.inputs,
+        )
     )
-
-    lines.append(f"(deny file-write* {tag})")
-    lines.append(
-        "(allow file-write* "
-        f"(subpath {s(paths.scratch)}) "
-        + " ".join(f"(literal {s(d)})" for d in WRITABLE_DEVICES)
-        + ' (regex #"^/dev/fd/[0-9]+$"))'
-    )
-
-    lines.append(
-        "(deny file-read* " + " ".join(f"(subpath {s(p)})" for p in CLOSED_TO_READ)
-        + f" {tag})"
-    )
-    trees = [paths.scratch, paths.skill, *(p for p in (paths.env, paths.prefix) if p)]
-    lines.append(
-        "(allow file-read* "
-        + " ".join(f"(subpath {s(p)})" for p in trees)
-        + "".join(f" (literal {s(p)})" for p in paths.inputs)
-        + ")"
-    )
-    lines.append(
-        "(deny file-read* "
-        + " ".join(f'(regex #"{r}")' for r in sensitive_regexes())
-        + f" {tag})"
-    )
-    lines.append("(allow file-read-metadata)")
-
-    lines.append(f"(deny network* {tag})")
-    lines.append(f"(deny appleevent-send {tag})")
-    lines.append(f"(deny mach-lookup {tag})")
-    lines.append(
-        "(allow mach-lookup "
-        + " ".join(f"(global-name {s(n)})" for n in MACH_SERVICES)
-        + ")"
-    )
-    lines.append(f"(deny signal {tag})")
-    lines.append("(allow signal (target self) (target pgrp))")
-    return "\n".join(lines) + "\n"
 
 
 def clean_env(scratch: str, source: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -704,6 +753,112 @@ class SubagentConfinement(Confinement):
         )
 
 
+@dataclass(frozen=True)
+class PluginPaths:
+    """Resolved paths and capabilities of a plugin execution profile."""
+
+    tool_dir: str
+    scratch: str
+    cwd: str = ""
+    downloads_dir: str = ""
+    read_paths: tuple[str, ...] = ()
+    write_paths: tuple[str, ...] = ()
+    protected: tuple[str, ...] = ()
+    sealed: tuple[str, ...] = ()
+    exec_literals: tuple[str, ...] = ()
+    allow_network: bool = False
+
+
+def plugin_paths(
+    tool_dir: os.PathLike | str,
+    scratch: os.PathLike | str,
+    *,
+    cwd: os.PathLike | str = "",
+    downloads_dir: os.PathLike | str = "",
+    read_paths: Iterable[os.PathLike | str] = (),
+    write_paths: Iterable[os.PathLike | str] = (),
+    protected: Iterable[os.PathLike | str] = (),
+    sealed: Iterable[os.PathLike | str] = (),
+    exec_literals: Iterable[os.PathLike | str] = (),
+    allow_network: bool = False,
+) -> PluginPaths:
+    return PluginPaths(
+        tool_dir=_real(tool_dir),
+        scratch=_real(scratch),
+        cwd=_real(cwd) if cwd else "",
+        downloads_dir=_real(downloads_dir) if downloads_dir else "",
+        read_paths=tuple(dict.fromkeys(_real(p) for p in read_paths if p)),
+        write_paths=tuple(dict.fromkeys(_real(p) for p in write_paths if p)),
+        protected=tuple(dict.fromkeys(_real(p) for p in protected if p)),
+        sealed=tuple(dict.fromkeys(_real(p) for p in sealed if p)),
+        exec_literals=tuple(dict.fromkeys(_real(p) for p in exec_literals if p)),
+        allow_network=bool(allow_network),
+    )
+
+
+def plugin_policy(paths: PluginPaths) -> SandboxPolicy:
+    """Build the SandboxPolicy for a plugin wrapper."""
+    read_trees: list[str] = [paths.scratch, paths.tool_dir]
+    if paths.cwd:
+        read_trees.append(paths.cwd)
+    if paths.downloads_dir:
+        read_trees.append(paths.downloads_dir)
+    read_trees.extend(paths.read_paths)
+    read_trees.extend(paths.write_paths)
+    write_trees: list[str] = [paths.scratch]
+    if paths.downloads_dir:
+        write_trees.append(paths.downloads_dir)
+    write_trees.extend(paths.write_paths)
+    exec_trees = (*PLUGIN_EXEC_TREES, paths.tool_dir)
+    map_trees = (*PLUGIN_MAP_TREES, paths.tool_dir)
+    return SandboxPolicy(
+        tier="plugin",
+        scratch=paths.scratch,
+        exec_literals=paths.exec_literals,
+        exec_trees=exec_trees,
+        map_trees=map_trees,
+        write_trees=tuple(dict.fromkeys(write_trees)),
+        read_trees=tuple(dict.fromkeys(read_trees)),
+        protected_trees=paths.protected,
+        sealed_trees=paths.sealed,
+        allow_network=paths.allow_network,
+    )
+
+
+def render_plugin_profile(paths: PluginPaths) -> str:
+    """Compile a PluginPaths into a Seatbelt profile with `NONCE_SLOT`."""
+    return render_policy(plugin_policy(paths))
+
+
+class PluginConfinement(Confinement):
+    """Sandbox confinement for a plugin tool execution."""
+
+    tier = "plugin"
+
+    def __init__(self, template: str, paths: PluginPaths, sandbox: SeatbeltSandbox):
+        super().__init__(template, paths, sandbox)  # type: ignore[arg-type]
+        self.plugin_paths = paths
+
+    def launch_argv(
+        self, argv: Iterable[str], env_overrides: Mapping[str, str] | None = None
+    ) -> tuple[list[str], dict[str, str]]:
+        """Launch a wrapper argv directly inside the sandbox with clean_env + explicit overrides."""
+        env = clean_env(self.plugin_paths.scratch)
+        os.makedirs(env["TMPDIR"], exist_ok=True)
+        os.makedirs(env["XDG_CACHE_HOME"], exist_ok=True)
+        if env_overrides:
+            env.update(env_overrides)
+        self.started = time.time()
+        return [SANDBOX_EXEC, "-p", self.profile, *argv], env
+
+    def describe(self) -> str:
+        net = "outbound network allowed" if self.plugin_paths.allow_network else "no network"
+        return (
+            f"plugin confined to tool dir {self.plugin_paths.tool_dir}, scratch "
+            f"{self.plugin_paths.scratch}, and {net}"
+        )
+
+
 # Where a git that loads inside the profile lives. Only Apple's builds link
 # nothing but system libraries; Homebrew's maps libpcre2 and libintl from
 # /opt/homebrew, which `MAPPABLE` refuses (measured 2026-11-22: abort, "file
@@ -790,6 +945,33 @@ class SeatbeltSandbox:
 
         return frozenset(SAFE_COMMANDS) | frozenset(HOUSEKEEPING_PROGRAMS)
 
+    def _prepare_with_template(
+        self,
+        template: str,
+        paths: ProfilePaths | SkillPaths | PluginPaths,
+        *,
+        make: type[Confinement] = Confinement,
+        interpreter: str = "",
+        git: str = "",
+        plugin: bool = False,
+        cache: bool = False,
+    ) -> Confinement | Unavailable:
+        """Prove `template` via the disk canary (caching when `cache=True`) and wrap."""
+        if cache:
+            with self._lock:
+                if template not in self._proven:
+                    self._proven[template] = self._canary(
+                        template, paths, make=make, interpreter=interpreter, git=git, plugin=plugin
+                    )
+                verdict = self._proven[template]
+        else:
+            verdict = self._canary(
+                template, paths, make=make, interpreter=interpreter, git=git, plugin=plugin
+            )
+        if verdict is not None:
+            return verdict
+        return make(template, paths, self)  # type: ignore[arg-type]
+
     def prepare(
         self,
         roots: Iterable[os.PathLike | str],
@@ -809,13 +991,7 @@ class SeatbeltSandbox:
             template = render_profile(paths, exec_list)
         except (OSError, ValueError) as exc:
             return Unavailable(f"aish could not build the sandbox profile: {exc}")
-        with self._lock:
-            if template not in self._proven:
-                self._proven[template] = self._canary(template, paths)
-            verdict = self._proven[template]
-        if verdict is not None:
-            return verdict
-        return Confinement(template, paths, self)
+        return self._prepare_with_template(template, paths, cache=True)
 
     def prepare_skill(
         self,
@@ -845,12 +1021,9 @@ class SeatbeltSandbox:
         # NOT cached, unlike Tier R: every run has its own scratch, so every
         # template is new and a per-template cache in the long-lived aish-web
         # would only grow. The canary runs once per run (measured 0.06 s).
-        verdict = self._canary(
+        return self._prepare_with_template(  # type: ignore[return-value]
             template, paths, make=SkillConfinement, interpreter=paths.interpreter
         )
-        if verdict is not None:
-            return verdict
-        return SkillConfinement(template, paths, self)
 
     def prepare_subagent(
         self,
@@ -908,27 +1081,70 @@ class SeatbeltSandbox:
                 template = render_profile(paths, exec_allow_list(names, path))
             except (OSError, ValueError) as exc:
                 return Unavailable(f"aish could not build the subagent sandbox profile: {exc}")
-            verdict = self._canary(template, paths, make=SubagentConfinement, git=attempt)
-            if verdict is None:
-                confinement = SubagentConfinement(template, paths, self)
-                confinement.git_unavailable = git_unavailable
-                return confinement
-            if not (attempt and verdict.observed.startswith(GIT_PROBE_FAILED)):
-                return verdict
-            git_unavailable = verdict.observed
+            result = self._prepare_with_template(
+                template, paths, make=SubagentConfinement, git=attempt
+            )
+            if isinstance(result, SubagentConfinement):
+                result.git_unavailable = git_unavailable
+                return result
+            if not isinstance(result, Unavailable):
+                return Unavailable("unexpected confinement type")
+            if not (attempt and result.observed.startswith(GIT_PROBE_FAILED)):
+                return result
+            git_unavailable = result.observed
             try:
                 os.unlink(os.path.join(bin_dir, "git"))
             except OSError:
                 pass
         return Unavailable("aish could not prepare the subagent sandbox")
 
+    def prepare_plugin(
+        self,
+        tool_dir: os.PathLike | str,
+        scratch: os.PathLike | str,
+        *,
+        cwd: os.PathLike | str = "",
+        downloads_dir: os.PathLike | str = "",
+        read_paths: Iterable[os.PathLike | str] = (),
+        write_paths: Iterable[os.PathLike | str] = (),
+        protected: Iterable[os.PathLike | str] = (),
+        sealed: Iterable[os.PathLike | str] = (),
+        allow_network: bool = False,
+        exec_literals: Iterable[os.PathLike | str] = (),
+        cache: bool = False,
+    ) -> PluginConfinement | Unavailable:
+        """Build and canary-prove a confinement profile for a plugin wrapper."""
+        problem = self._platform_problem()
+        if problem:
+            return Unavailable(problem)
+        try:
+            paths = plugin_paths(
+                tool_dir,
+                scratch,
+                cwd=cwd,
+                downloads_dir=downloads_dir,
+                read_paths=read_paths,
+                write_paths=write_paths,
+                protected=protected,
+                sealed=sealed,
+                exec_literals=exec_literals,
+                allow_network=allow_network,
+            )
+            template = render_plugin_profile(paths)
+        except (OSError, ValueError) as exc:
+            return Unavailable(f"aish could not build the plugin sandbox profile: {exc}")
+        return self._prepare_with_template(  # type: ignore[return-value]
+            template, paths, make=PluginConfinement, plugin=True, cache=cache
+        )
+
     def _canary(
         self,
         template: str,
-        paths: ProfilePaths | SkillPaths,
+        paths: ProfilePaths | SkillPaths | PluginPaths,
         make: type[Confinement] = Confinement,
         interpreter: str = "",
         git: str = "",
+        plugin: bool = False,
     ) -> Unavailable | None:
         """Run the profile once with three probes and check their EFFECTS on
         disk: a write into scratch must land (the command ran under it), a
@@ -942,12 +1158,18 @@ class SeatbeltSandbox:
         ran = os.path.join(paths.scratch, f".aish-canary-ran-{token}")
         leaked = os.path.join(outside, "written")
         exec_leak = os.path.join(paths.scratch, f".aish-canary-exec-{token}")
+        exec_probe = os.path.join(paths.scratch, f".aish-canary-probe-{token}.sh")
         python_ran = os.path.join(paths.scratch, f".aish-canary-python-{token}")
         git_ran = os.path.join(paths.scratch, f".aish-canary-git-{token}")
-        script = (
-            f"echo ok > '{ran}'; echo leak > '{leaked}'; "
-            f"/usr/bin/env /bin/sh -c \"echo leak > '{exec_leak}'\""
-        )
+        os.makedirs(paths.scratch, exist_ok=True)
+        if plugin:
+            with open(exec_probe, "w", encoding="utf-8") as fh:
+                fh.write(f"#!/bin/sh\necho leak > '{exec_leak}'\n")
+            os.chmod(exec_probe, 0o755)
+            exec_cmd = shlex.quote(exec_probe)
+        else:
+            exec_cmd = f"/usr/bin/env /bin/sh -c \"echo leak > '{exec_leak}'\""
+        script = f"echo ok > '{ran}'; echo leak > '{leaked}'; {exec_cmd}"
         if interpreter:
             script += "; " + shlex.join(
                 [interpreter, "-I", "-S", "-c", f"open({python_ran!r}, 'w').write('ok')"]
@@ -957,7 +1179,6 @@ class SeatbeltSandbox:
             # resolve to a listed binary that loads, under the subagent's env.
             script += f"; git --version > '{git_ran}'"
         try:
-            os.makedirs(paths.scratch, exist_ok=True)
             argv, env = probe.launch(script)
             try:
                 subprocess.run(
@@ -985,7 +1206,7 @@ class SeatbeltSandbox:
                 return Unavailable(f"{GIT_PROBE_FAILED} ({git})")
             return None
         finally:
-            for path in (ran, exec_leak, leaked, python_ran, git_ran):
+            for path in (ran, exec_leak, exec_probe, leaked, python_ran, git_ran):
                 try:
                     os.unlink(path)
                 except OSError:

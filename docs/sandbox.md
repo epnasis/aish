@@ -159,6 +159,10 @@ The third profile, built by `SeatbeltSandbox.prepare_subagent` and held by `Suba
 
 **Measured (macOS 27.2, 2026-11-22)**, through `prepare_subagent` + `tools.run_command`, on a fixture repo (branch `feat` one commit past `main`, one uncommitted line): `git status`, `git diff`, `git diff main...HEAD`, `git log --oneline -5`, `git show --stat HEAD`, `git blame -L1,2 a.py` and `grep -rn` all exit 0 with the expected output. Refused, by the kernel: `python3 -m pytest` (exit 126, `Operation not permitted` — the venv's interpreter is off the list), `/usr/bin/python3` (126), `git commit` (128, `Unable to create …/.git/index.lock: Operation not permitted`), `touch new.txt` in the project (1). The log named each (`process-exec*` of the interpreters, `file-write-create` of the lock and the file) plus `git file-read-data ~/.CFUserTextEncoding` (CoreFoundation at start-up; harmless, as for Tier S). **A linked git worktree whose git directory is outside the chat's roots cannot be read**: on this repo's own worktree, every git command answered `fatal: not a git repository: …/.git/worktrees/<name>` (exit 128) — git's word, not a kernel line. Permanent tests: `TestTheRealSubagentProfile` (marker-gated to macOS); the environment, the git candidates and the git-less fallback: `TestTheSubagentProfile`.
 
+## Unified policy and plugin confinement
+
+All four tiers (`read_only`, `skill`, `subagent`, `plugin`) now compile through one OS-independent capability spec (`SandboxPolicy` + `render_policy`) and `SandboxBackend` Protocol (`SeatbeltSandbox` on macOS, keeping the seam portable for a future Linux backend). Plugin wrappers (`tool_plugins.execute` and `preview`) run confined by default via `prepare_plugin` (`PluginConfinement`): `clean_env` strips ambient parent secrets, writes stay confined to scratch and `AISH_TOOL_DOWNLOADS_DIR`, sensitive paths and aish state/knowledge stay closed, and outbound network is denied unless `network: yes` is declared in `TOOL.md` (with global-only `sandbox: host` escape hatch refused on project-scope manifests).
+
 ## Residuals — stated, not contained
 
 - **A chain mixing a prefix-rule segment with read-only segments runs unsandboxed, as before S1** (Tier T is S2's). The classifier now also cards glued and bundled one-letter unsafe flags (`sort -o<path>`, `sort -ro<path>`; design review finding 4), which closes the spelling the exploit used in such a chain, not the class.
@@ -169,4 +173,4 @@ The third profile, built by `SeatbeltSandbox.prepare_subagent` and held by `Suba
 - The refusal record is a sample, and a detached job's refusals are not read.
 - The model is not told about refusals on a run that succeeded (2 of 233 in the corpus); they are in the record only.
 - Pre-existing hardlinks inside a root reach their targets (epic evidence).
-- Card-approved commands (S3), owner-allowed tools (S2), unattended grants (S4) and plugin wrappers / `tool_plugins.py`'s own `subprocess.run` (S5) are not sandboxed by this slice.
+- Card-approved commands (S3), owner-allowed tools (S2), unattended grants (S4), and plugins declaring `sandbox: host` (explicit global opt-out) are not sandboxed by this layer.
