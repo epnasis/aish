@@ -46,8 +46,10 @@ def write_file(tmp_path, began=BEGAN, task_id="trip", **over):
     directory = tmp_path / "automations"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{task_id}.json"
-    path.write_text(json.dumps(raw(task_id, **over)), encoding="utf-8")
+    text = json.dumps(raw(task_id, **over))
+    path.write_text(text, encoding="utf-8")
     os.utime(path, (began.timestamp(), began.timestamp()))
+    schedule.admit_task(tmp_path / "state", task_id, text)
     return path
 
 

@@ -345,7 +345,9 @@ class TestMonitorFire:
         schedule.write_snapshot(state, "shop-price", "x", saved_at=SAVED, session="s.jsonl")
         tick(sched)
         task_file = tmp_path / "automations" / "shop-price.json"
-        task_file.write_text(json.dumps(monitor_raw(enabled=False)), encoding="utf-8")
+        disabled_text = json.dumps(monitor_raw(enabled=False))
+        task_file.write_text(disabled_text, encoding="utf-8")
+        schedule.admit_task(state, "shop-price", disabled_text)
         tick(sched)
         assert stored(tmp_path) is not None
         task_file.unlink()
@@ -425,7 +427,9 @@ class TestMonitorReports:
         tick(sched)
         spec = spec_of(seam)
         task_file = tmp_path / "automations" / "shop-price.json"
-        task_file.write_text(json.dumps(monitor_raw(notify="never")), encoding="utf-8")
+        edited_text = json.dumps(monitor_raw(notify="never"))
+        task_file.write_text(edited_text, encoding="utf-8")
+        schedule.admit_task(tmp_path / "state", "shop-price", edited_text)
         assert spec.notify == "on_change"
         with pytest.raises(AttributeError):
             spec.notify = "never"  # type: ignore[misc]

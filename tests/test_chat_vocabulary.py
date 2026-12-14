@@ -43,6 +43,8 @@ REPO = Path(__file__).resolve().parent.parent
 INDEX = (REPO / "aish" / "static" / "index.html").read_text()
 APP_JS = (REPO / "aish" / "static" / "app.js").read_text()
 SERVER = (REPO / "aish" / "server.py").read_text()
+SERVER_APPROVALS = (REPO / "aish" / "server_approvals.py").read_text()
+SERVER_HISTORY = (REPO / "aish" / "server_history.py").read_text()
 CLI = (REPO / "aish" / "cli.py").read_text()
 SHIPPED_SKILLS = sorted((REPO / "docs" / "shipped-skills").glob("*.md"))
 
@@ -270,8 +272,8 @@ def test_the_wire_still_says_session() -> None:
     file is still `session-*.jsonl`. Renaming those would have been a migration
     nobody asked for, and this pins that it did not happen by accident."""
     assert '"approve_session"' in APP_JS or "approve_session:" in APP_JS
-    assert 'action == "approve_session"' in SERVER
-    assert 'name.startswith("session-")' in SERVER
+    assert 'action == "approve_session"' in SERVER_APPROVALS
+    assert 'name.startswith("session-")' in SERVER_HISTORY
     # The CLI's half: the verdict string the approver RECORDS is a stored value
     # `aish explain` and the web trace card read back out of logs written years
     # apart. Only the line the user reads was reworded (#260).
@@ -308,4 +310,4 @@ def test_an_old_log_still_replays_its_approval_echo() -> None:
         "redundant echo line the live turn never showed"
     )
     assert "chat-allowed" in alternatives, "the current wording is not matched"
-    assert 'text": f"✓ chat-allowed:' in SERVER, "the server emits something else"
+    assert 'text": f"✓ chat-allowed:' in SERVER_APPROVALS, "the server emits something else"
