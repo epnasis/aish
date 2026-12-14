@@ -1,6 +1,13 @@
 # Agent core — the loop, the gate, the scope
 
-`agent.py`, `approval.py`, `tools.py`, `files.py`, `web.py`, `backends.py`, `claude_max.py`.
+`agent.py`, `agent_workspace.py`, `context_assembler.py`, `agent_gates.py`, `agent_media.py`, `agent_actions.py`, `approval.py`, `tools.py`, `files.py`, `web.py`, `backends.py`, `claude_max.py`.
+
+Extracted helper modules (Phase 0C):
+- `agent_workspace.py`: workspace root resolution, project tree fingerprinting, scratch/session cleanup helpers.
+- `context_assembler.py`: system prompt assembly, reminder deltas, budget/history trimming plans, recovery stubs.
+- `agent_gates.py`: provenance/egress/login/browse/rule gates (`_mail_link_gate`, `_login_gate`, `_browse_gate`, `_rule_gate`) and approval-reason formatting.
+- `agent_media.py`: image/PDF/recording attachment, `recall_media`, `report_file`, and `read_tool_output` handlers.
+- `agent_actions.py`: skills, plugin tools, rules, subagents, writes, automations, and mail-store dispatch handlers.
 
 **How to use this file.** The laws come first — they are the invariants the whole gate rests on, and most of the code below is one of them applied. Then the loop, the gate, and the tool modules, each naming the test class that pins it. If you are changing what runs without asking, read L1–L4 before anything else.
 

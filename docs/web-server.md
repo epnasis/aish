@@ -1,6 +1,10 @@
 # Web server — aish-web
 
-`server.py` (~4.4k lines), `pty_session.py`, `email_poll.py`. The same Agent behind a Starlette WebSocket instead of a TTY.
+`server.py`, `server_approvals.py`, `server_history.py`, `pty_session.py`, `email_poll.py`. The same Agent behind a Starlette WebSocket instead of a TTY.
+
+Extracted helper modules (Phase 0C):
+- `server_approvals.py`: `Bridge`, `StreamCoalescer`, `WebStatus`, `TRIGGERED_SAFE_TOOLS`, `make_web_approvers`, push/autonomy helpers.
+- `server_history.py`: `safe_session_path`, `serve_config_font`, report presentation, `RunProfile`, `retry_decision`, `continuation_note`, offline transcript and quick-reply helpers, `parse_issue_block`, `_attachment_disposition`.
 
 **How to use this file.** The laws come first — six invariants that explain most of the code, cited by the sections below instead of re-argued. Then the four objects (`Bridge`, `Session`, `Client`, `WebServer`), the wire protocol, and one section per subsystem, each naming the test class that pins it. `tests/test_server_docs.py` fails if a route or a `Test*` class is documented nowhere.
 
