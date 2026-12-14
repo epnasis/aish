@@ -293,6 +293,21 @@ def prune_chat_subagent_runs(state_dir: os.PathLike | str) -> list[Path]:
     return _prune_orphans(state_dir, Path(state_dir) / "subagent-runs")
 
 
+def chat_workspaces_dir(state_dir: os.PathLike | str, session_path: os.PathLike | str) -> Path:
+    """Directory holding one chat's isolated CoW workspace clones."""
+    return Path(state_dir) / "workspaces" / Path(session_path).stem
+
+
+def remove_chat_workspaces(state_dir: os.PathLike | str, session_path: os.PathLike | str) -> None:
+    """Destroy one chat's isolated workspace clones with the chat."""
+    _remove_scratch(chat_workspaces_dir(state_dir, session_path))
+
+
+def prune_chat_workspaces(state_dir: os.PathLike | str) -> list[Path]:
+    """Delete orphan workspace folders whose session log is gone."""
+    return _prune_orphans(state_dir, Path(state_dir) / "workspaces")
+
+
 def _prune_orphans(state_dir: os.PathLike | str, root: Path) -> list[Path]:
     """Delete each subdirectory under `root` whose `<state_dir>/<name>.jsonl` is gone."""
     removed: list[Path] = []

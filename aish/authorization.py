@@ -41,6 +41,8 @@ OWNER_SESSION_ONLY = frozenset({
     "agent",
     # Deleting his knowledge with nobody there; attended, it holds on a card.
     "forget_memory",
+    # Ephemeral isolated workspace edits/applies are owner-chat only (#462).
+    "workspace",
 })
 
 

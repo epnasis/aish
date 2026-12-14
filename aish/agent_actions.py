@@ -1188,6 +1188,26 @@ def dispatch_write(agent: Any, name: str, args: dict) -> str:
         result = _agent.files.commit(plan)
         agent.echo(result)
         return result
+    ws = getattr(agent, "_workspace", None)
+    if (
+        ws is not None
+        and ws.active
+        and _agent.files.contains(ws.work, plan.target, agent.cwd)
+    ):
+        if _agent.files.contains_fence(ws.work / ".git", plan.target, agent.cwd):
+            return _agent._gate_outcome(
+                "REFUSED: cannot write inside .git of the isolated workspace.",
+                decision="blocked",
+            )
+        rel_in_work = str(Path(plan.target).resolve().relative_to(ws.work.resolve()))
+        if _agent.files.is_sensitive_path(rel_in_work, str(ws.work)):
+            return _agent._gate_outcome(
+                f"REFUSED: cannot write sensitive path in isolated workspace: {rel_in_work}",
+                decision="blocked",
+            )
+        result = _agent.files.commit(plan)
+        agent.echo(result)
+        return result
     diff_meta = {"diff": plan.diff, "added": plan.added, "removed": plan.removed}
     decision = agent.approve_write(plan)
     if isinstance(decision, _agent.Denied):
@@ -1777,3 +1797,131 @@ def automation_card(
     except OSError as exc:
         return f"ERROR: cannot write {plan.target}: {exc}"
     return None
+
+
+def workspace_action(agent: Any, args: dict) -> str:
+    """Manage an isolated Copy-on-Write workspace sandbox for autonomous edits/tests (#462)."""
+    from . import agent as _agent
+    from . import workspace_sandbox
+
+    if agent.origin != "user":
+        return _agent._gate_outcome(
+            "REFUSED: isolated workspaces are available only in owner-interactive sessions.",
+            decision="rejected",
+        )
+    action = str(args.get("action", "") or "").strip()
+    if action == "enter":
+        if agent._workspace is not None and agent._workspace.active:
+            ws = agent._workspace
+            return (
+                f"[Isolated workspace already active at {ws.work}. Real project "
+                f"{ws.root_str} is untouched until workspace(action='apply').]"
+            )
+        run_home = (
+            _agent.chat_workspaces_dir(agent.state_dir, agent.current_session())
+            if agent.state_dir is not None and agent.current_session is not None
+            else agent.workspaces_dir
+        )
+        try:
+            ws = workspace_sandbox.create_workspace(agent.cwd, run_home)
+        except (ValueError, OSError) as exc:
+            return _agent._gate_outcome(f"REFUSED: {exc}", decision="blocked")
+        state = Path(agent.state_dir) if agent.state_dir else _agent.paths.state_home()
+        confinement = agent._sandbox().prepare_workspace(
+            ws.work,
+            ws.scratch,
+            agent.cwd,
+            protected=[state, _agent.paths.config_home()],
+            sealed=[_agent.entities.knowledge_root()],
+        )
+        if not confinement:
+            ws.cleanup()
+            observed = getattr(confinement, "observed", "sandbox unavailable")
+            return _agent._gate_outcome(
+                f"ERROR: isolated workspace sandbox is unavailable ({observed}).",
+                decision="rejected",
+            )
+        ws.confinement = confinement
+        agent._workspace = ws
+        agent._note(f"✓ entered isolated workspace ({ws.strategy}): {ws.work}")
+        return (
+            f"[Isolated workspace active at {ws.work} (strategy: {ws.strategy}).\n"
+            f"Edit/create files under {ws.work} and run tests with `run_command` — "
+            "both run inside the network-off workspace sandbox with no per-step approval card.\n"
+            f"Real files in {ws.root_str} are untouched until you call "
+            "workspace(action='apply').]"
+        )
+
+    ws = agent._workspace
+    if action == "status":
+        if ws is None or not ws.active:
+            return "[No active isolated workspace.]"
+        plan = workspace_sandbox.build_apply_plan(ws)
+        changed = [f"{c.kind}:{c.rel} (+{c.added} -{c.removed})" for c in plan.changes]
+        return (
+            f"Isolated workspace: {ws.work} (root: {ws.root_str})\n"
+            f"Changed files ({len(changed)}): {', '.join(changed) or 'none'}\n"
+            f"Commands run: {len(ws.commands)}"
+        )
+
+    if action == "discard":
+        if ws is None or not ws.active:
+            return "[No active isolated workspace.]"
+        ws.cleanup()
+        agent._workspace = None
+        agent._note("✓ discarded isolated workspace")
+        return f"[Discarded isolated workspace; {agent.cwd} is untouched.]"
+
+    if action == "apply":
+        if ws is None or not ws.active:
+            return "ERROR: no active isolated workspace. Call workspace(action='enter') first."
+        if agent.approve_write is None:
+            return _agent._gate_outcome(
+                "ERROR: no write approver available to review workspace changes.",
+                decision="rejected",
+            )
+        summary = str(args.get("summary", "") or "")
+        plan = workspace_sandbox.build_apply_plan(ws, summary=summary)
+        if plan.errors:
+            return _agent._gate_outcome(
+                "REFUSED: isolated workspace has unsafe/blocked changes that cannot be applied:\n"
+                + "\n".join(f"- {e}" for e in plan.errors),
+                decision="blocked",
+            )
+        if not plan.changes:
+            ws.cleanup()
+            agent._workspace = None
+            return "[Isolated workspace had no file changes to apply; workspace closed.]"
+        diff_meta = {"diff": plan.diff, "added": plan.added, "removed": plan.removed}
+        decision = agent.approve_write(plan)
+        if isinstance(decision, _agent.Denied):
+            agent._run_meta = {
+                "decision": "denied", "ok": False, "output": "",
+                "comment": decision.comment, **diff_meta,
+            }
+            agent._arm_stop_gate(decision.comment)
+            return _agent._gate_outcome(
+                _agent._with_feedback(_agent.WRITE_DENIED, decision.comment, card_said=None),
+                decision="denied",
+                comment=decision.comment,
+            )
+        if isinstance(decision, _agent.Approved):
+            agent._run_meta = {
+                "decision": "held", "ok": False, "output": "",
+                "comment": decision.comment, **diff_meta,
+            }
+            return _agent._gate_outcome(
+                _agent.WRITE_HELD_FOR_ADJUSTMENT.format(comment=decision.comment),
+                decision="held",
+                comment=decision.comment,
+            )
+        if not decision:
+            agent._run_meta = {"decision": "denied", "ok": False, "output": "", **diff_meta}
+            return _agent._gate_outcome(_agent.WRITE_DENIED, decision="denied")
+        result = workspace_sandbox.commit_apply(plan)
+        agent._workspace = None
+        agent.echo(result)
+        agent._run_meta = {"decision": "approved", **diff_meta}
+        return result
+
+    return f"ERROR: unknown workspace action: {action!r} (expected enter, status, apply, discard)"

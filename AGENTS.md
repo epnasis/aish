@@ -71,7 +71,7 @@ This binds your own diagnoses too: a hypothesis is for designing the experiment 
 | Touching… | Read first |
 |---|---|
 | `agent.py`, `agent_workspace.py`, `context_assembler.py`, `agent_gates.py`, `agent_media.py`, `agent_actions.py`, `claude_max.py`, `approval.py`, `authorization.py`, `tools.py`, `files.py`, `web.py`, `backends.py`, `provenance.py`, `vouches.py`, `recipients.py`, `vault_writes.py`, `repetition.py` | `docs/agent-core.md` |
-| `sandbox.py`, `processes.py`, `tools.run_command`'s `confinement`, `approval.AutoApproved`, **anything that decides how or whether a shell command runs without a card** | `docs/sandbox.md` |
+| `sandbox.py`, `workspace_sandbox.py`, `processes.py`, `tools.run_command`'s `confinement`, `approval.AutoApproved`, **anything that decides how or whether a shell command runs without a card** | `docs/sandbox.md` |
 | `browser.py`, `browser_view.py`, `browser_signin.py`, `browse.py`, `browse_dates.py`, `browse_scripts.py`, `signin.py`, `_browser_read`, `_login_gate`, `_browse_gate`, anything that renders or drives a page in Chrome | `docs/browser.md` |
 | `cli.py`, `prompt.py`, `aliases.py`, `dir_ignore.py`, `notify.py`, `automation_admin.py` | `docs/cli.md` |
 | `media.py`, `show_image`, anything that renders an image | `docs/media-and-images.md` |
@@ -122,7 +122,7 @@ Model execution is **stateless**: every `run_command` runs in the project direct
 - **`authorization.py`** — the tools one session may USE, computed from its facts before anything is SHOWN: every menu, catalog and index is built from it, and one gate in `_dispatch` refuses outside it. A session-wide limit is a row in its table, never a check in a handler. → `docs/agent-core.md`
 - **`approval.py`** — conservative parser classifying commands as read-only for auto-approval, scoped to session roots. When touching this file, err toward prompting. → `docs/agent-core.md`
 - **`tools.py`** — `run_command` (approval-gated shell), `read_docs`, the denylist, and the `ToolOutcome` result envelope. → `docs/agent-core.md`
-- **`sandbox.py`** — the kernel boundary for every shell command that runs with NO card (epic #462): a Seatbelt profile (exact-path exec list, project read-only, writes to scratch only, no network), proven per profile by a canary judged on disk, and the kernel's refusals read back by a per-run nonce as a SAMPLE. No sandbox ⇒ no cardless shell. `run_command` has no default `confinement`; only `tools.Unsandboxed` runs with the owner's rights. → `docs/sandbox.md`
+- **`sandbox.py` + `workspace_sandbox.py`** — unified `SandboxPolicy`/`SandboxBackend` kernel boundary across `read_only`, `skill`, `subagent`, `plugin`, and `workspace` (APFS CoW isolated clone for cardless edits/tests behind one apply diff card). → `docs/sandbox.md`
 - **`processes.py`** — aish's own "is X running" (`ps` is setuid and cannot run sandboxed): fixed-argv `ps`, pid/name/running time only, never arguments or environment. → `docs/sandbox.md`
 - **`files.py`** — pure `plan_*` functions compute (old, new, diff) without touching disk; `commit()` writes. The gap between plan and commit is where the diff is shown and approval obtained — nothing is written unseen. → `docs/agent-core.md`
 - **`provenance.py`** — where a piece of content came from and what that permits: the mail-link rules behind `_mail_link_gate`. A structural half that needs no classifier, and a judged half that may only ever RESTRICT. → `docs/agent-core.md`

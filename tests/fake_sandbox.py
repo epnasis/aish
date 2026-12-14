@@ -95,6 +95,19 @@ class FakePluginConfinement(FakeConfinement):
         return "plugin test stand-in"
 
 
+class FakeWorkspaceConfinement(FakeConfinement):
+    """A workspace-tier stand-in: runs unconfined inside the isolated clone."""
+
+    tier = "workspace"
+
+    def __init__(self, owner: PassThroughSandbox, report: sandbox.RefusalReport, prepared: dict):
+        super().__init__(owner, report)
+        self.prepared = prepared
+
+    def describe(self) -> str:
+        return "workspace test stand-in"
+
+
 class PassThroughSandbox:
     """Available; runs the command unconfined; records what went through it."""
 
@@ -106,6 +119,7 @@ class PassThroughSandbox:
         self.skill_prepared: list[dict] = []
         self.subagent_prepared: list[dict] = []
         self.plugin_prepared: list[dict] = []
+        self.workspace_prepared: list[dict] = []
         self.report = report if report is not None else sandbox.RefusalReport()
 
     def prepare(self, roots, scratch, protected=(), path_env=None, sealed=()):
@@ -159,6 +173,17 @@ class PassThroughSandbox:
         self.plugin_prepared.append(prepared)
         return FakePluginConfinement(self, self.report, prepared)
 
+    def prepare_workspace(self, work, scratch, root, protected=(), sealed=(), path_env=None):
+        prepared = {
+            "work": work,
+            "scratch": scratch,
+            "root": root,
+            "protected": list(protected),
+            "sealed": list(sealed),
+        }
+        self.workspace_prepared.append(prepared)
+        return FakeWorkspaceConfinement(self, self.report, prepared)
+
 
 class RefusingSandbox(PassThroughSandbox):
     """Available, and its log names one refusal for every run."""
@@ -190,5 +215,9 @@ class UnavailableSandbox:
         return sandbox.Unavailable(self.observed)
 
     def prepare_plugin(self, *_args, **_kwargs):
+        self.prepared += 1
+        return sandbox.Unavailable(self.observed)
+
+    def prepare_workspace(self, *_args, **_kwargs):
         self.prepared += 1
         return sandbox.Unavailable(self.observed)

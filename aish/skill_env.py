@@ -258,14 +258,18 @@ def install_note(record: dict) -> str:
 
 def locate(name: str) -> Environment | str | None:
     """The skill's environment as the sandbox needs it, None when it has
-    none, or a sentence saying why the one on disk cannot be used.
+    none, or a sentence saying why the one on disk cannot be used."""
+    return locate_venv(env_dir(name))
+
+
+def locate_venv(target: Path) -> Environment | str | None:
+    """Resolve an existing virtualenv's interpreter and installation prefix
 
     Read from `pyvenv.cfg`'s `home`, never by running the interpreter: with
     site enabled a `.pth` file in the environment would run a stranger's code
     with the owner's rights. The interpreter must live inside the
     installation that file names, and that installation must not hold the
     owner's home — the profile opens it for reading and mapping code."""
-    target = env_dir(name)
     config = target / "pyvenv.cfg"
     if not config.is_file():
         return None

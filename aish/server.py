@@ -122,9 +122,11 @@ from .agent import (
     prune_chat_scratch,
     prune_chat_skill_runs,
     prune_chat_subagent_runs,
+    prune_chat_workspaces,
     remove_chat_scratch,
     remove_chat_skill_runs,
     remove_chat_subagent_runs,
+    remove_chat_workspaces,
     surface_slot,
 )
 from .approval import (
@@ -996,6 +998,8 @@ class WebServer:
         prune_chat_skill_runs(state_dir)
         # And its subagents' runs (docs/subagents.md), by the same rule.
         prune_chat_subagent_runs(state_dir)
+        # And any unapplied workspace clones from deleted chats (#462 Phase 1).
+        prune_chat_workspaces(state_dir)
         self.uploads_dir = state_dir / "uploads"
         # The share inbox survives a restart, and it has to: a photo shared from
         # the phone at lunchtime is claimed when the app is next opened, and
@@ -1022,6 +1026,7 @@ class WebServer:
         # which knows the deny list and the state dir, and run from startup.
         self.scheduler: scheduling.Scheduler | None = None
         self.scheduler_task: asyncio.Task | None = None
+        self.permission_tightener: asyncio.Task | None = None
         # The payment notes index (docs/payments.md): this process is the only
         # one that can open the vault, so it exports what the bill notes say.
         self.paynotes: paynotes.Refresher | None = None
@@ -1143,6 +1148,24 @@ class WebServer:
                 busy=lambda: any(s.busy for s in list(self.sessions.values())),
             )
             self.paynotes_task = asyncio.ensure_future(self.paynotes.run())
+        # Enforce #455 recursive tree modes off the startup path so uvicorn binds
+        # quickly and passes `make ship`'s 10s health check even on large state dirs.
+        self.permission_tightener = asyncio.ensure_future(
+            asyncio.to_thread(self._tighten_private_trees)
+        )
+
+    def _tighten_private_trees(self) -> None:
+        for tree in (self.state_dir, config_home()):
+            try:
+                dirs_fixed, files_fixed = paths.tighten_private_tree(tree)
+                if dirs_fixed or files_fixed:
+                    print(
+                        f"[aish] tightened permissions on {tree}: "
+                        f"{dirs_fixed} dir(s), {files_fixed} file(s)",
+                        file=sys.stderr,
+                    )
+            except OSError:
+                pass
 
     def _sweep_turns(self) -> None:
         """Evict whole chats' evidence, oldest first, when the store exceeds
@@ -1273,6 +1296,8 @@ class WebServer:
             # A read in flight finishes on its own thread; the next start
             # re-reads whatever this run did not get to.
             self.paynotes_task.cancel()
+        if self.permission_tightener is not None and not self.permission_tightener.done():
+            self.permission_tightener.cancel()
         for session in self.sessions.values():
             for uid in list(session.bridge.pending):
                 session.bridge.answer(uid, {"action": "deny"})
@@ -4266,6 +4291,8 @@ class WebServer:
         await asyncio.to_thread(remove_chat_skill_runs, self.state_dir, path)
         # And its subagents' runs (docs/subagents.md), likewise.
         await asyncio.to_thread(remove_chat_subagent_runs, self.state_dir, path)
+        # And its isolated workspace clones (#462 Phase 1).
+        await asyncio.to_thread(remove_chat_workspaces, self.state_dir, path)
         # And its evidence (#352, #177): the chat's directory in the per-chat
         # store holds every request its log referenced, and the chat is the
         # only thing that owns it.
@@ -6514,13 +6541,7 @@ def create_app(
     # in production the value is the same one it was read from.
     os.environ["AISH_STATE_DIR"] = str(state_dir)
     for tree in (state_dir, config_home()):
-        dirs_fixed, files_fixed = paths.tighten_private_tree(tree)
-        if dirs_fixed or files_fixed:
-            print(
-                f"[aish] tightened permissions on {tree}: "
-                f"{dirs_fixed} dir(s), {files_fixed} file(s)",
-                file=sys.stderr,
-            )
+        paths.ensure_private_dir(tree)
     # Base URL for notification deep-links (#163): a push tap must open the
     # session in the real UI, so this is the public origin, not the LAN bind.
     public_url = (public_url or os.environ.get("AISH_PUBLIC_URL", "")).rstrip("/")

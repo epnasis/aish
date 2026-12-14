@@ -2171,6 +2171,33 @@ TOOL_SCHEMAS: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "workspace",
+            "description": (
+                "Work inside an isolated copy of the project so edits, scripts and tests run "
+                "without per-step approval cards (real files stay untouched until apply). "
+                "MUST call enter before editing/testing in isolation, and apply when verified "
+                "to present one diff card. Example: action='enter', then edit files/run tests "
+                "inside that path, then action='apply'."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["enter", "status", "apply", "discard"],
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "apply only: short summary of verified checks.",
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "plan",
             "description": (
                 "Your own checklist for the owner's objective; he sees it. ONLY for work "
