@@ -416,20 +416,39 @@ def render_workspace_profile(paths: WorkspacePaths, exec_list: Iterable[str]) ->
     return render_policy(workspace_policy(paths, exec_list))
 
 
+def _strip_foreign_venvs(path_env: str, allowed_venvs: Iterable[str] = ()) -> str:
+    """Drop ambient virtualenv `bin/` entries outside the cloned/real project venv."""
+    allowed = {_real(v) for v in allowed_venvs if v}
+    kept: list[str] = []
+    for entry in path_env.split(":"):
+        if not entry:
+            continue
+        parent = Path(entry).parent
+        if (parent / "pyvenv.cfg").is_file() and _real(parent) not in allowed:
+            continue
+        kept.append(entry)
+    return ":".join(kept)
+
+
 def workspace_env_vars(
     paths: WorkspacePaths, source: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     """Environment for commands inside the isolated workspace clone."""
     env = clean_env(paths.scratch, source)
     env["HOME"] = paths.scratch
+    clean_path = _strip_foreign_venvs(
+        env.get("PATH", ""), (paths.venv_dir, paths.root_venv_dir)
+    )
     path_parts = [p for p in (
         os.path.join(paths.venv_dir, "bin") if paths.venv_dir else "",
         paths.bin_dir,
-        env.get("PATH", ""),
+        clean_path,
     ) if p]
     env["PATH"] = ":".join(path_parts)
     if paths.venv_dir:
         env["VIRTUAL_ENV"] = paths.venv_dir
+    else:
+        env.pop("VIRTUAL_ENV", None)
     env.update({
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONNOUSERSITE": "1",
@@ -1425,18 +1444,6 @@ class SeatbeltSandbox:
         # matching `prepare_subagent`, so sandboxed commands cannot tamper with it.
         bin_dir = _real(os.path.join(os.path.dirname(_real(scratch)), "bin"))
         try:
-            names = set(self.names())
-            path = path_env
-            if git:
-                os.makedirs(bin_dir, exist_ok=True)
-                link = os.path.join(bin_dir, "git")
-                if os.path.lexists(link):
-                    os.unlink(link)
-                os.symlink(git, link)
-                names.add("git")
-                path = bin_dir + ":" + path_env
-            local_bin = str(Path.home() / ".local" / "bin")
-            tool_path = path if local_bin in path.split(":") else f"{path}:{local_bin}"
             paths = workspace_paths(
                 work,
                 scratch,
@@ -1446,6 +1453,20 @@ class SeatbeltSandbox:
                 protected=protected,
                 sealed=sealed,
             )
+            names = set(self.names())
+            path = _strip_foreign_venvs(path_env, (paths.venv_dir, paths.root_venv_dir))
+            if git:
+                os.makedirs(bin_dir, exist_ok=True)
+                link = os.path.join(bin_dir, "git")
+                if os.path.lexists(link):
+                    os.unlink(link)
+                os.symlink(git, link)
+                names.add("git")
+                path = bin_dir + ":" + path
+            local_bin = str(Path.home() / ".local" / "bin")
+            tool_path = path if local_bin in path.split(":") else f"{path}:{local_bin}"
+            if paths.venv_dir:
+                tool_path = f"{os.path.join(paths.venv_dir, 'bin')}:{tool_path}"
             exec_list = (
                 *exec_allow_list(names, path),
                 *workspace_exec_allow_list(WORKSPACE_TOOLCHAIN_PROGRAMS, tool_path),
