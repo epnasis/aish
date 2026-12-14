@@ -44,11 +44,8 @@ The context is kept warm between reads (a launch costs ~2s) but closed after
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
-import itertools
 import json
-import math
 import os
 import re
 import subprocess
@@ -56,15 +53,296 @@ import threading
 import time
 import urllib.parse
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import atomic_write, media, notify, paths, vocab
+from . import atomic_write, media, paths, vocab
 from . import browse as browse_mod
+from . import browser_signin as browser_signin
+from . import browser_view as browser_view
+from . import notify as notify
 from . import signin as signin_mod
+from .browser_signin import (
+    _SCAN_MAX_CHARS as _SCAN_MAX_CHARS,
+)
+from .browser_signin import (
+    _SPOKEN_REQUESTS as _SPOKEN_REQUESTS,
+)
+from .browser_signin import (
+    CAPTCHA_MARKS_JS as CAPTCHA_MARKS_JS,
+)
+from .browser_signin import (
+    CONTRADICTED as CONTRADICTED,
+)
+from .browser_signin import (
+    COULD_NOT_CONFIRM as COULD_NOT_CONFIRM,
+)
+from .browser_signin import (
+    COVERED_SUBMIT as COVERED_SUBMIT,
+)
+from .browser_signin import (
+    DECLARED_WIDGET as DECLARED_WIDGET,
+)
+from .browser_signin import (
+    GESTURE_CLICKED as GESTURE_CLICKED,
+)
+from .browser_signin import (
+    GESTURE_ENTER as GESTURE_ENTER,
+)
+from .browser_signin import (
+    MOVED_ON_NO_SESSION as MOVED_ON_NO_SESSION,
+)
+from .browser_signin import (
+    NEVER_SUBMITTED as NEVER_SUBMITTED,
+)
+from .browser_signin import (
+    PAGE_TEXT_JS as PAGE_TEXT_JS,
+)
+from .browser_signin import (
+    SECOND_FACTOR_JS as SECOND_FACTOR_JS,
+)
+from .browser_signin import (
+    SIGNIN_FORM_JS as SIGNIN_FORM_JS,
+)
+from .browser_signin import (
+    SIGNIN_MASK_JS as SIGNIN_MASK_JS,
+)
+from .browser_signin import (
+    SIGNIN_REJECTION_JS as SIGNIN_REJECTION_JS,
+)
+from .browser_signin import (
+    SIGNIN_STILL_OURS_JS as SIGNIN_STILL_OURS_JS,
+)
+from .browser_signin import (
+    SIGNIN_VIS_JS as SIGNIN_VIS_JS,
+)
+from .browser_signin import (
+    SUBMITTED_UNRECOGNISED as SUBMITTED_UNRECOGNISED,
+)
+from .browser_signin import (
+    UNWATCHED as UNWATCHED,
+)
+from .browser_signin import (
+    VISIBLE_PASSWORDS_JS as VISIBLE_PASSWORDS_JS,
+)
+from .browser_signin import (
+    SignInObserved as SignInObserved,
+)
+from .browser_signin import (
+    SignInResult as SignInResult,
+)
+from .browser_signin import (
+    _announce as _announce,
+)
+from .browser_signin import (
+    _captcha_vendor as _captcha_vendor,
+)
+from .browser_signin import (
+    _carries_the_credential as _carries_the_credential,
+)
+from .browser_signin import (
+    _CredentialWatch as _CredentialWatch,
+)
+from .browser_signin import (
+    _fence_the_origin as _fence_the_origin,
+)
+from .browser_signin import (
+    _hold_credential as _hold_credential,
+)
+from .browser_signin import (
+    _hold_identifier as _hold_identifier,
+)
+from .browser_signin import (
+    _last_attempt_line as _last_attempt_line,
+)
+from .browser_signin import (
+    _press_the_button_again as _press_the_button_again,
+)
+from .browser_signin import (
+    _record_the_outcome as _record_the_outcome,
+)
+from .browser_signin import (
+    _rejection_marks as _rejection_marks,
+)
+from .browser_signin import (
+    _request_carriers as _request_carriers,
+)
+from .browser_signin import (
+    _said_no as _said_no,
+)
+from .browser_signin import (
+    _save_held_credential as _save_held_credential,
+)
+from .browser_signin import (
+    _sign_in_on as _sign_in_on,
+)
+from .browser_signin import (
+    _signin_frame as _signin_frame,
+)
+from .browser_signin import (
+    _signin_lines as _signin_lines,
+)
+from .browser_signin import (
+    _submit_window as _submit_window,
+)
+from .browser_signin import (
+    _the_session_is_up as _the_session_is_up,
+)
+from .browser_signin import (
+    _watch_where_the_credential_goes as _watch_where_the_credential_goes,
+)
+from .browser_signin import (
+    sign_in as sign_in,
+)
+from .browser_view import (
+    _NO_NATIVE_CREDENTIAL_UI as _NO_NATIVE_CREDENTIAL_UI,
+)
+from .browser_view import (
+    TYPED_PASSWORD as TYPED_PASSWORD,
+)
+from .browser_view import (
+    VIEW_CONSOLE_KEPT as VIEW_CONSOLE_KEPT,
+)
+from .browser_view import (
+    VIEW_DESKTOP_WIDTH as VIEW_DESKTOP_WIDTH,
+)
+from .browser_view import (
+    VIEW_DETAIL_MAX_PIXELS as VIEW_DETAIL_MAX_PIXELS,
+)
+from .browser_view import (
+    VIEW_DETAIL_MAX_SCALE as VIEW_DETAIL_MAX_SCALE,
+)
+from .browser_view import (
+    VIEW_DETAIL_QUALITY as VIEW_DETAIL_QUALITY,
+)
+from .browser_view import (
+    VIEW_DRAG_MAX_POINTS as VIEW_DRAG_MAX_POINTS,
+)
+from .browser_view import (
+    VIEW_DRAG_MAX_SECONDS as VIEW_DRAG_MAX_SECONDS,
+)
+from .browser_view import (
+    VIEW_FAILURE_EXCERPT as VIEW_FAILURE_EXCERPT,
+)
+from .browser_view import (
+    VIEW_FAILURE_WAIT_S as VIEW_FAILURE_WAIT_S,
+)
+from .browser_view import (
+    VIEW_FAILURES_KEPT as VIEW_FAILURES_KEPT,
+)
+from .browser_view import (
+    VIEW_HEIGHT as VIEW_HEIGHT,
+)
+from .browser_view import (
+    VIEW_JPEG_QUALITY as VIEW_JPEG_QUALITY,
+)
+from .browser_view import (
+    VIEW_MAX_H as VIEW_MAX_H,
+)
+from .browser_view import (
+    VIEW_MAX_W as VIEW_MAX_W,
+)
+from .browser_view import (
+    VIEW_MIN_H as VIEW_MIN_H,
+)
+from .browser_view import (
+    VIEW_MIN_W as VIEW_MIN_W,
+)
+from .browser_view import (
+    VIEW_SCALE as VIEW_SCALE,
+)
+from .browser_view import (
+    VIEW_SHAPE_MAX as VIEW_SHAPE_MAX,
+)
+from .browser_view import (
+    VIEW_SUPPRESS_PASSKEYS as VIEW_SUPPRESS_PASSKEYS,
+)
+from .browser_view import (
+    VIEW_WIDTH as VIEW_WIDTH,
+)
+from .browser_view import (
+    WITHHELD_CONSOLE as WITHHELD_CONSOLE,
+)
+from .browser_view import (
+    WITHHELD_REPLY as WITHHELD_REPLY,
+)
+from .browser_view import (
+    Detail as Detail,
+)
+from .browser_view import (
+    Frame as Frame,
+)
+from .browser_view import (
+    ViewConsole as ViewConsole,
+)
+from .browser_view import (
+    _count_navigation as _count_navigation,
+)
+from .browser_view import (
+    _count_requests as _count_requests,
+)
+from .browser_view import (
+    _frame as _frame,
+)
+from .browser_view import (
+    _no_native_passkey_ui as _no_native_passkey_ui,
+)
+from .browser_view import (
+    _note_dialog as _note_dialog,
+)
+from .browser_view import (
+    _note_visit as _note_visit,
+)
+from .browser_view import (
+    _open_view as _open_view,
+)
+from .browser_view import (
+    _refuse_upload as _refuse_upload,
+)
+from .browser_view import (
+    _site as _site,
+)
+from .browser_view import (
+    _watch_failures as _watch_failures,
+)
+from .browser_view import (
+    detail_request as detail_request,
+)
+from .browser_view import (
+    drag_steps as drag_steps,
+)
+from .browser_view import (
+    failure_report as failure_report,
+)
+from .browser_view import (
+    header_shape as header_shape,
+)
+from .browser_view import (
+    keep_failures as keep_failures,
+)
+from .browser_view import (
+    request_shape as request_shape,
+)
+from .browser_view import (
+    view_act as view_act,
+)
+from .browser_view import (
+    view_activity as view_activity,
+)
+from .browser_view import (
+    view_detail as view_detail,
+)
+from .browser_view import (
+    view_open as view_open,
+)
+from .browser_view import (
+    view_settled_frame as view_settled_frame,
+)
+from .browser_view import (
+    view_size as view_size,
+)
 from .paths import state_home
 
 # A launch is ~2s, so the context is kept warm; an idle Chrome is ~400 MB, so
@@ -2305,7 +2583,6 @@ class _Owner:
         return mine
 
     def run(self) -> None:
-        import asyncio
 
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
@@ -2318,7 +2595,6 @@ class _Owner:
         """Close an idle browser. Same rules as the queue version: never reap a
         live view (a 2FA pause outlasts any sane idle timer), never let an
         abandoned one hold Chrome forever, and never reap mid-read."""
-        import asyncio
 
         while True:
             await asyncio.sleep(IDLE_SECONDS)
@@ -2507,7 +2783,6 @@ def _no_browser_yet() -> bool:
 def _submit(job: Callable[[_Owner], Any], timeout: float) -> Any:
     """Run `job` (an async callable taking the owner) on the browser loop and
     wait for it. Callers block; the WORK overlaps."""
-    import asyncio
 
     global _OWNER
     with _OWNER_LOCK:
@@ -2560,280 +2835,6 @@ def _submit(job: Callable[[_Owner], Any], timeout: float) -> Any:
 # driven snapshot takes, so "this page shows exactly one password box" means
 # the same thing when an act decides to spend a sign-in as when the replay
 # decides whether it may type.
-SIGNIN_VIS_JS = """
-  const vis = (el) => {
-    if (!el || el.disabled) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 1 && r.height > 1 && el.checkVisibility?.({
-      checkOpacity: true, checkVisibilityCSS: true,
-    }) !== false;
-  };
-"""
-
-VISIBLE_PASSWORDS_JS = (
-    "() => {" + browse_mod.DEEP_JS + SIGNIN_VIS_JS
-    + "  return deepAll('input[type=password]').filter(vis).length;\n}"
-)
-
-SIGNIN_FORM_JS = "(expected) => {" + browse_mod.DEEP_JS + """
-  // The origin is checked HERE, against the origin the credential was saved
-  // for, and in the SAME step that tags the fields. Doing it in Python before
-  // this call left a gap: the page could navigate in between, and the tags
-  // would land on whatever arrived.
-  if (location.origin !== expected) {
-    return {ok: false, why: 'the page moved to ' + location.origin};
-  }
-""" + SIGNIN_VIS_JS + """
-  // Through shadow roots, like `_has_password_field` already is: a login form
-  // inside a web component used to read as "no password field on the page",
-  // which fails closed — aish refuses to fill a credential it could have
-  // filled — but is still a page the owner cannot sign into (#273).
-  const pw = deepAll('input[type=password]').filter(vis);
-  if (pw.length === 0) return {ok: false, why: 'no password field on the page'};
-  if (pw.length > 1) return {ok: false, why: 'more than one password field'};
-  const secret = pw[0];
-  // A <form> is OPTIONAL, and requiring one is what broke this on the first
-  // real site it met: linkedin.com renders its login as a React app with no
-  // form element at all, which is the ordinary shape of a modern login page
-  // rather than an edge case. Where a form DOES exist its declared
-  // destination is still checked — it is a cheap early out — but the fence
-  // that actually holds is at the network layer, because a form can be
-  // submitted by JavaScript to anywhere regardless of its action.
-  const form = secret.form;
-  let target = '';
-  if (form) {
-    if ((form.getAttribute('method') || 'get').toLowerCase() !== 'post') {
-      return {ok: false, why: 'the form is a GET, which would put the password in the URL'};
-    }
-    try { target = new URL(form.action, document.baseURI).origin; }
-    catch (e) { return {ok: false, why: 'the form has no readable destination'}; }
-    if (target !== expected) return {ok: false, why: 'the form sends to ' + target};
-  }
-  // Scope for the identifier: the form when there is one, otherwise the
-  // nearest ancestor that holds the password field and a button. Never the
-  // whole document — a page-wide search finds the newsletter box.
-  let scope = form;
-  if (!scope) {
-    scope = secret.parentElement;
-    while (scope && scope !== document.body &&
-           !scope.querySelector('button, input[type=submit]')) {
-      scope = scope.parentElement;
-    }
-    // The field's OWN root, never the document body. Inside a shadow root the
-    // walk above runs out at the root — a ShadowRoot is not an Element, so
-    // `parentElement` is null well before `document.body` — and falling back
-    // to the body is precisely the page-wide search the comment above
-    // forbids: it would tag the newsletter box as the identifier and type the
-    // owner's username into it.
-    scope = scope || secret.getRootNode();
-  }
-  const TEXTY = ['text', 'email', 'tel', 'number', ''];
-  const ident = [...scope.querySelectorAll('input')].filter(
-    (el) => TEXTY.includes((el.getAttribute('type') || '').toLowerCase()) && vis(el)
-  )[0];
-  secret.setAttribute('data-aish-signin', 'password');
-  // The identifier is OPTIONAL. A "welcome back, <name>, enter your password"
-  // page has no e-mail field at all — which is exactly the page linkedin.com
-  // served — and refusing it would refuse the easiest sign-in there is.
-  if (ident) ident.setAttribute('data-aish-signin', 'identifier');
-  // Only a form's own submit button is ever pressed. With no form the submit
-  // is the ENTER key, deliberately: choosing a button by its words on a login
-  // page is how the model ended up pressing "Continue with Google".
-  //
-  // A genuine submit control is always preferred. Where the form has NONE,
-  // the fallback is COUNTING and never reading: a form whose only visible
-  // button is `type="button"` has exactly one thing that can be pressed, and
-  // pressing it is the only gesture that submits anything. eon.pl is that
-  // shape — `<button type="button" onclick="submitForm()">` is the whole of
-  // its `#login-form`'s buttons — and excluding it left the replay with no
-  // target at all, falling through to an Enter that is a NO-OP there: a POST
-  // form with no default button and two text-entry fields performs no
-  // implicit submission (WHATWG). Nothing was ever sent, on any attempt.
-  //
-  // The "Continue with Google" protection is preserved BY CONSTRUCTION and
-  // not by vocabulary: a form carrying an SSO button beside its login button
-  // has TWO buttons, so the count fails and the submit stays Enter, exactly
-  // as before. No word list, no button text, no test id — those are the
-  // things that made the model guess in the first place.
-  //
-  // And the count runs only where ENTER IS DEMONSTRABLY A NO-OP. WHATWG's
-  // implicit submission performs no submission at all when a form has no
-  // default button and MORE THAN ONE field that blocks implicit submission —
-  // which is the eon.pl shape exactly, and the reason its Enter sent nothing.
-  // Where the form has ONE such field, Enter submits it, so there is nothing
-  // for a press to fix and the button is left alone: this can only ever
-  // SUBTRACT presses, never add one, which is the only direction a heuristic
-  // that picks a control without reading it may move in.
-  //
-  // The blocking set is the spec's own list, and a missing `type` is Text
-  // (hence the '' entry) — the same reason TEXTY carries one. Counted through
-  // the form's descendants rather than `form.elements`, so a field associated
-  // by the `form=` attribute from outside is not counted: that undercounts,
-  // which falls back to Enter, which is the safe side of this gate.
-  const BLOCKS_IMPLICIT_SUBMISSION = [
-    'text', 'search', 'url', 'tel', 'email', 'password', 'date', 'month',
-    'week', 'time', 'datetime-local', 'number', '',
-  ];
-  let submit = null;
-  if (form) {
-    const pressable = [...form.querySelectorAll('button, input[type=submit]')].filter(
-      (el) => vis(el) && (el.getAttribute('type') || '').toLowerCase() !== 'reset'
-    );
-    submit = pressable.filter(
-      (el) => (el.getAttribute('type') || '').toLowerCase() !== 'button'
-    )[0] || null;
-    if (!submit && pressable.length === 1) {
-      const blocking = [...form.querySelectorAll('input')].filter(
-        (el) => BLOCKS_IMPLICIT_SUBMISSION.includes(
-          (el.getAttribute('type') || '').toLowerCase()
-        )
-      );
-      if (blocking.length > 1) submit = pressable[0];
-    }
-  }
-  if (submit) submit.setAttribute('data-aish-signin', 'submit');
-  return {
-    ok: true, posts_to: target, page_origin: location.origin,
-    identifier: !!ident, submit: !!submit, form: !!form,
-  };
-}
-"""
-
-# Read again immediately before the press. The tag survives a SAME-DOCUMENT
-# change, so a page that rewrites `form.action` after it was checked would be
-# submitted to the new destination with the credential already typed into it.
-# This is the same fence `browse_act` keeps for an approved control: the thing
-# that was checked has to be the thing that happens.
-SIGNIN_STILL_OURS_JS = "(expected) => {" + browse_mod.DEEP_JS + """
-  if (location.origin !== expected) return 'the page moved to ' + location.origin;
-  // The SAME reach as the pass that wrote this tag. A writer that can see
-  // into a shadow root and a reader that cannot is how the calendar came to
-  // lose the field it had itself tagged (#273) — here it would have been
-  // worse than useless: aish would tag the password field and then refuse to
-  // type into it, reporting that the field was gone.
-  const secret = deepOne('[data-aish-signin="password"]');
-  if (!secret) return 'the password field is gone';
-  const form = secret.form;
-  if (form) {
-    if ((form.getAttribute('method') || 'get').toLowerCase() !== 'post') {
-      return 'the form stopped being a POST';
-    }
-    let target;
-    try { target = new URL(form.action, document.baseURI).origin; }
-    catch (e) { return 'the form has no readable destination'; }
-    if (target !== expected) return 'the form now sends to ' + target;
-  }
-  return '';
-}
-"""
-
-# A second factor is not a failure, and telling them apart is the difference
-# between "sign in again" and "burn the one attempt on a good password".
-SECOND_FACTOR_JS = "() => {" + browse_mod.DEEP_JS + """
-  return deepAll('input').some((el) => {
-  const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
-  const mode = (el.getAttribute('inputmode') || '').toLowerCase();
-  const len = parseInt(el.getAttribute('maxlength') || '0', 10);
-  return auto === 'one-time-code' || (mode === 'numeric' && len > 0 && len <= 8);
-  });
-}"""
-
-
-# What a login page LOADS is what says it is protected by an anti-automation
-# widget, and it says it the same way in every language (#320). This collects
-# and judges nothing: addresses, class names and ids go to
-# `signin.captcha_vendor`, which owns the vocabulary. Shadow roots are walked
-# for the reason `SIGNIN_STILL_OURS_JS` walks them — a widget rendered into one
-# is invisible to `querySelectorAll`.
-CAPTCHA_MARKS_JS = "() => {" + browse_mod.DEEP_JS + """
-  const marks = [];
-  for (const el of deepAll('script[src], iframe[src]')) {
-    const src = el.getAttribute('src') || '';
-    if (src) marks.push(src.slice(0, 300));
-  }
-  for (const el of deepAll('[class*="captcha" i], [id*="captcha" i], [class*="turnstile" i]')) {
-    // getAttribute, not .className: on an SVG element that property is an
-    // SVGAnimatedString and stringifies to nothing useful.
-    marks.push((el.getAttribute('class') || '') + ' ' + (el.getAttribute('id') || ''));
-  }
-  return marks.slice(0, 200);
-}"""
-
-# The brand name in the page's own words. `innerText`, not `textContent`, for
-# the reason the link merge uses it: it is what the reader SEES, so a hidden
-# template does not count as a declaration.
-PAGE_TEXT_JS = "() => document.body ? document.body.innerText : ''"
-
-# The page's own MACHINE-READABLE statement that it judged what was typed
-# (#320). Both signals are ARIA, so both are the same in every language: a
-# password box the page has marked `aria-invalid`, and the live regions a form
-# announces an error through. Read BEFORE the submit as well as after, because
-# a login page carrying an empty (or already-populated) alert region is the
-# ordinary case — only what APPEARED can be an answer to what was sent.
-SIGNIN_REJECTION_JS = "() => {" + browse_mod.DEEP_JS + """
-  const said = [];
-  for (const el of deepAll('[role="alert"], [role="alertdialog"], [aria-live="assertive"]')) {
-    const text = (el.innerText || '').trim();
-    if (text) said.push(text.slice(0, 200));
-  }
-  return {
-    invalid: deepAll('input[type="password"][aria-invalid="true"]').length > 0,
-    said: said,
-  };
-}"""
-
-
-# Forced back to a PASSWORD box before the shutter, so the picture of the
-# sign-in attempt renders the field as dots (#295, after #320).
-#
-# The danger is real and is visible in the owner's own eon.pl screenshot: a
-# great many login pages carry a show-password toggle, and a toggled field is
-# `type="text"` — plaintext in the picture. The site's own script may flip it
-# whenever it likes. The tag aish wrote survives the flip, so the field is
-# found whatever it has become.
-#
-# **It used to be EMPTIED, and that cost the owner the one thing the picture
-# was for.** A blanked field is indistinguishable from a field that was never
-# filled, so the picture could not answer *did the password get typed in at
-# all* — which is the question he asks of it. Masking keeps the value and
-# shows it as dots, so a filled field and an empty one look different again.
-# The dot count leaks the length; his passwords are long and generated, so
-# that is nothing, and it is a trade he made explicitly.
-#
-# What this enforces is exactly *the password is not rendered as TEXT in the
-# field aish typed it into* — no wider. A page that mirrors the value into its
-# own markup (a hand-rolled show-password writing into a <span>) is not a
-# field, is not reachable this way, and was not reachable by the blanking
-# either. The IDENTIFIER is deliberately left alone; #296 settled that the
-# credential fenced here is the password and not the username.
-#
-# It reports what it did, because the caller REFUSES the shutter unless this
-# came back clean. A field that cannot be CONFIRMED masked is an unknown about
-# a document aish has typed his password into, which is a different thing from
-# the browse path's unknown (there, aish has typed nothing and there is nothing
-# to protect — see `_evidence_frame`).
-#
-# ORDERING, because a reader will wonder whether this can disturb the sign-in:
-# it runs at the END of the attempt, after the form has been submitted or not
-# and after the outcome has already been judged, on a page that is closed
-# immediately afterwards. Setting `type` dispatches no input event and changes
-# no value.
-SIGNIN_MASK_JS = "() => {" + browse_mod.DEEP_JS + """
-  const fields = deepAll('[data-aish-signin="password"]');
-  let forced = 0;
-  for (const el of fields) {
-    if ((el.getAttribute('type') || '').toLowerCase() !== 'password') {
-      try { el.type = 'password'; } catch (e) { return {ok: false}; }
-      forced++;
-    }
-    // Read back from the LIVE property, never the attribute just written: an
-    // element that is not an <input> at all, or one whose type the page put
-    // straight back, answers here with what it really is. Fail closed.
-    if ((el.type || '').toLowerCase() !== 'password') return {ok: false};
-  }
-  return {ok: true, fields: fields.length, forced: forced};
-}"""
-
 
 # Methods that can carry a body at all. A GET has none — but its ADDRESS can
 # still carry a credential, so a GET is read, never waved through.
@@ -2841,1476 +2842,8 @@ _BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 # One request's worth of text to search. A file upload is megabytes and a
 # credential is not hiding at the far end of one.
-_SCAN_MAX_CHARS = 64_000
 
 
-def _request_carriers(request: Any) -> list[str]:
-    """The parts of a request that could carry a credential: its address, its
-    body, its headers.
-
-    Shared by the fence and by the capture-time watcher deliberately. A writer
-    and a reader of the same fact must look in the same places — the lesson
-    `SIGNIN_STILL_OURS_JS` records about shadow roots, one layer out: if
-    capture cannot see a destination the fence can, the fence aborts the very
-    request the owner's own sign-in makes."""
-    parts: list[str] = []
-    for read in (
-        lambda: request.url or "",
-        lambda: (request.post_data or "") if request.method.upper() in _BODY_METHODS else "",
-        lambda: "\n".join(str(v) for v in (request.headers or {}).values()),
-    ):
-        with contextlib.suppress(Exception):  # a dead request answers nothing
-            if piece := read():
-                parts.append(piece[:_SCAN_MAX_CHARS])
-    return parts
-
-
-def _carries_the_credential(request: Any, needles: Sequence[str]) -> bool:
-    if not needles:
-        return False
-    return any(signin_mod.carries_secret(part, needles) for part in _request_carriers(request))
-
-
-@dataclass
-class _CredentialWatch:
-    """What the fence SAW of the credential itself during one sign-in (#320).
-
-    The fence already recognises a credential-bearing request, so it is the one
-    thing in this subsystem that can answer BOTH halves of *was the password
-    refused?* — **did it ever leave**, and **what did the site say back**. They
-    are different questions and this is deliberately one object, because the
-    alternative is two observers with two definitions of "carries the
-    credential", which is a second opinion about which request a status belongs
-    to.
-
-    `armed` is not decoration. `sent_to` being empty means two different things
-    — nothing carrying the credential was let through, or nobody was looking —
-    and only the first supports a claim about the password. Nothing may read
-    `sent_to` without reading `armed`.
-    """
-
-    # Set once `page.route` has returned, so the handler below is installed.
-    armed: bool = False
-    # Origins of credential-bearing requests aish LET GO. Not "the site
-    # received it": aish cannot see that, and this is the strongest true
-    # statement available — the password left aish's hands towards this origin.
-    sent_to: list[str] = field(default_factory=list)
-    # Origins of credential-bearing requests aish ABORTED. A wrong-destination
-    # replay: a fact about the credential, whatever the sign-in's own outcome.
-    blocked: list[str] = field(default_factory=list)
-    # Statuses the site ANSWERED credential-bearing requests with. A refusal
-    # here is the one unambiguous "the site judged the value" there is —
-    # `signin.refused_the_credential` owns which statuses count.
-    answered: list[int] = field(default_factory=list)
-
-    # Open only across the SUBMIT WINDOW — `_sign_in_on` opens it immediately
-    # before the press and closes it once the page has settled. Outside it
-    # nothing is kept, so this is never a log of a browsing session.
-    watching_traffic: bool = False
-    # Method, origin and path of requests the fence did NOT recognise as
-    # carrying the credential, in that window. **Diagnostic evidence about a
-    # failure, and never a verdict** — see `signin.unrecognised_submission`.
-    # It reaches the sentence the owner reads, and the one gesture-level brake
-    # in `_press_the_button_again`, which it can only ever apply. It is not an
-    # argument to `judge_a_failed_sign_in` and it sets neither `stale` nor
-    # `tried`. It reaches the STORE only if some later edit makes an ending
-    # that composes it also set `stale`, which is what
-    # `test_no_summary_can_reach_DURABLE_storage` walks the failure table for.
-    traffic: list[str] = field(default_factory=list)
-
-    def note_sent(self, origin: str) -> None:
-        if origin and origin not in self.sent_to:
-            self.sent_to.append(origin)
-
-    def note_blocked(self, origin: str) -> None:
-        if origin and origin not in self.blocked:
-            self.blocked.append(origin)
-
-    def note_traffic(self, summary: str) -> None:
-        """Keep one request summary, if the window is open and there is room."""
-        if not self.watching_traffic or len(self.traffic) >= signin_mod.REQUEST_MAX:
-            return
-        if summary and summary not in self.traffic:
-            self.traffic.append(summary)
-
-    @property
-    def was_tried(self) -> bool:
-        """Did the password actually go out? Only an ARMED watch may say yes."""
-        return self.armed and bool(self.sent_to)
-
-    @property
-    def was_refused(self) -> bool:
-        """Did the site answer a credential-bearing request with a refusal?"""
-        return signin_mod.refused_the_credential(self.answered)
-
-
-async def _fence_the_origin(
-    page: Any, record: Any, secret: str, watch: _CredentialWatch
-) -> None:
-    """Refuse, at the network, to let THE CREDENTIAL leave where it belongs.
-
-    **This is the fence, and the DOM checks are only an early out.** A form's
-    `action` is a declaration, and a login page can submit by JavaScript to
-    whatever address it likes regardless of it — so checking the attribute
-    answers a question the page is not obliged to answer honestly. Most modern
-    login pages have no form at all (linkedin.com is a React app), which made
-    the static check simultaneously too weak and, when it was mandatory, strong
-    enough to refuse the ordinary case.
-
-    What it fences is the credential and not the connection (#296). The first
-    version aborted every request with a body going to another origin, which on
-    a real commercial login page means the tracking pixel and the consent call
-    — so it fired on virtually every site, and a page that legitimately posts
-    credentials to an API subdomain had its sign-in prevented rather than
-    merely misreported. aish holds the value here, so it can ask the only
-    question that matters: is THIS request carrying it, and is it going
-    somewhere the owner's own sign-in sent it? Everything else on the wire is
-    none of the fence's business and passes unexamined and unreported.
-
-    Only the ORIGIN of a recorded request is kept, aborted or allowed. The
-    address itself may carry the credential in its query string, and these
-    lists are pushed to his phone and written to the store.
-
-    **It also reports what it let THROUGH and what came back** (#320). Both
-    live here, in one `watch`, because the same look that decides whether to
-    abort is the only observation of whether the password was tried at all —
-    and because "carries the credential" must have exactly one definition and
-    one set of needles. A second observer that matched differently would be a
-    second opinion about which request a status belongs to, and it is the
-    agreement between the two halves that decides whether a credential is
-    retired.
-
-    `watch` is filled in place rather than returned: the handlers outlive this
-    call, and every request routed between here and the end of the sign-in is
-    part of the answer."""
-    needles = signin_mod.secret_needles(secret)
-
-    def carries(request: Any) -> bool:
-        """Never raises: a request aish cannot read is a request it has nothing
-        to say about, and a fence that hangs the page is worse than no fence."""
-        try:
-            return _carries_the_credential(request, needles)
-        except Exception:  # noqa: BLE001
-            return False
-
-    def going_astray(request: Any) -> str:
-        """The origin to refuse a credential-bearing request, or ""."""
-        try:
-            if signin_mod.may_receive_credential(record, request.url):
-                return ""
-            return signin_mod.origin_of(request.url) or "an unreadable address"
-        except Exception:  # noqa: BLE001
-            return ""
-
-    def note_other_traffic(request: Any) -> None:
-        """A request the fence did NOT recognise as carrying the credential,
-        summarised to method, origin and path.
-
-        **Only unrecognised requests, and that is a safety property rather than
-        tidiness.** The summary keeps a PATH, and the path is one of the places
-        `carries_secret` looks — so summarising a request that DID match could
-        write the credential itself into a note. Recognised requests are
-        already accounted for by `sent_to` and `blocked`, which keep origins
-        and no path at all.
-
-        The needle check afterwards can therefore only ever be redundant, which
-        is exactly why it is there: this is the one place in the subsystem
-        where being wrong once puts the password in front of the model."""
-        with contextlib.suppress(Exception):  # a dead request describes nothing
-            line = signin_mod.request_summary(request.method, request.url)
-            if line and not signin_mod.carries_secret(line, needles):
-                watch.note_traffic(line)
-
-    async def decide(route: Any) -> None:
-        # The abort and the continue are kept apart deliberately: a failed
-        # abort must never fall through to letting the request go.
-        carrying = carries(route.request)
-        if not carrying:
-            note_other_traffic(route.request)
-        if carrying and (where := going_astray(route.request)):
-            watch.note_blocked(where)
-            with contextlib.suppress(Exception):
-                await route.abort()
-            return
-        # Read while the request is still alive; a dead one answers nothing,
-        # and the record.origin fallback keeps a send from going unrecorded
-        # just because its address could not be read back.
-        heading_for = record.origin
-        if carrying:
-            with contextlib.suppress(Exception):
-                heading_for = signin_mod.origin_of(route.request.url) or record.origin
-        with contextlib.suppress(Exception):
-            await route.continue_()
-            # AFTER the continue returned, never before: a `sent_to` written
-            # ahead of it would claim the password left on a request that was
-            # never released. This is the whole positive signal, and the
-            # ordering is what makes it true rather than probable.
-            if carrying:
-                watch.note_sent(heading_for)
-
-    def note_status(response: Any) -> None:
-        """The status the site gave a request that carried the credential.
-
-        A refusal here is the one unambiguous "the site judged the value" there
-        is, and it is the only reason left to retire a stored password without
-        the page saying so in words."""
-        with contextlib.suppress(Exception):  # a response aish cannot read says nothing
-            if _carries_the_credential(response.request, needles):
-                watch.answered.append(int(response.status))
-
-    with contextlib.suppress(Exception):  # a page that takes no listener is not an error
-        page.on("response", note_status)
-
-    await page.route("**/*", decide)
-    # LAST, after both observers are attached: `armed` is what licenses every
-    # claim made from this watch afterwards, and a watch that is armed while
-    # one of its halves is not up would license a claim nothing was watching.
-    watch.armed = True
-
-
-@dataclass(frozen=True)
-class SignInObserved:
-    """What was SEEN of one failed attempt — the inputs the failure table was a
-    function of, kept as they were passed to it (#325).
-
-    These four reached `signin.judge_a_failed_sign_in`, produced a token, and
-    were then discarded: only the owner-facing SENTENCE survived, into the tool
-    result and into `signins.json` as `suspect`. Prose both times. So nobody
-    could check afterwards what aish had actually seen, which is the exact
-    shape of the failure #320/#321 are about — a cause asserted in aish's own
-    voice with no recorded observation able to contradict it.
-
-    Every field is a thing aish OBSERVED and none of them names a cause.
-    `declared_widget` in particular is a page DECLARATION: it never selected
-    the outcome (`FAILED_CAPTCHA` was removed for doing exactly that) and
-    recording it must not let it start.
-
-    NO CREDENTIAL, by construction, like the result it rides on: four of the
-    five are booleans, and the fifth is aish's own canonical brand name from
-    `signin._CAPTCHA_TOKENS` — never a span of the page.
-    """
-
-    # The FENCE watched the value leave (`_CredentialWatch.was_tried`, which is
-    # armed AND sent). An absence here is an absence from a matcher with
-    # declared blind spots, never proof that nothing was sent.
-    credential_seen_leaving: bool = False
-    # The site answered a request the fence recognised as carrying the value
-    # with a refusal status. 401 only — 403 is a bot wall.
-    refusal_status: bool = False
-    # The page's own machine-readable error APPEARED in answer to the submit
-    # (`_said_no`): `aria-invalid`, or a live region that was not saying it
-    # before. What it is a statement ABOUT is not settled by this field.
-    page_said_no: bool = False
-    # The anti-automation widget the login page declares about itself, or "".
-    # An observation about the PAGE. It disqualifies `page_said_no` as a
-    # judgement of the value and does nothing else — see `captcha_vendor`.
-    #
-    # Same fact as `SignInResult.captcha`, WIDER on purpose: that field carries
-    # the declaration to the two sentences that speak it, and is empty on the
-    # other two endings; this one is written for every judged ending, because a
-    # record that described only the failures whose wording happened to want it
-    # would be a selective account of what aish saw.
-    declared_widget: str = ""
-    # The page sent a BODY to one of the site's own origins in the submit
-    # window (`signin.unrecognised_submission`, asked unconditionally here).
-    # Recorded as the observation it is rather than as the derived fact the
-    # wording uses: "aish could not recognise what it submitted" is this AND
-    # NOT `credential_seen_leaving`, which a reader can compute and which two
-    # separate fields cannot drift apart on.
-    body_to_own_origin: bool = False
-
-
-@dataclass
-class SignInResult:
-    """How an automatic sign-in went. Carries NO credential, by construction."""
-
-    # THE SESSION CAME UP, and nothing weaker. It used to mean "the login page
-    # stopped showing a password box", which a *forgot password* button and a
-    # show-password toggle both produce with nothing signed in — so a wrong
-    # press ended here, counted a use, and pushed "aish signed in". It is now
-    # set only where the URL that walled was read afresh and stopped asking.
-    ok: bool = False
-    # A reason the owner can act on, or "" — never the model's to interpret
-    # loosely: it is rendered verbatim above the untrusted-content banner.
-    why: str = ""
-    # The site asked for a code. Not a failure, and must never be recorded as
-    # one: the password was almost certainly right.
-    second_factor: bool = False
-    # Should the stored credential stop being spent? Only when BOTH halves are
-    # true (#320): aish WATCHED the password leave, and the site POSITIVELY
-    # said it judged the value. Either alone was a verdict about something
-    # nobody observed — see `_sign_in_on`.
-    stale: bool = False
-    # The anti-automation widget the login page DECLARES — what it loads and
-    # says about itself — when the session did not come up. An observation
-    # about the page and nothing more: it is spoken as a declaration, and it
-    # never selects the outcome or names the cause. It did both once, and the
-    # sentence it produced — "reCAPTCHA refused the sign-in" — was said to the
-    # owner for weeks about a widget that had never been given anything to
-    # refuse (#321).
-    #
-    # **It is the same fact as `observed.declared_widget`, under a narrower
-    # condition, and the two are not interchangeable.** This one is set on the
-    # two endings whose SENTENCE mentions the declaration; that one is set on
-    # every judged ending, because a record of what was observed may not be
-    # selective about which failures it describes. Nothing in production reads
-    # this field any more — the note routing that used to branch on it was
-    # removed with the captcha outcome (`web.py`, both comments there) — so it
-    # survives as the wording input it always was, plus the tests that pin it.
-    # Retiring it is a real change and a deliberate one; do not do it by
-    # noticing it here.
-    captcha: str = ""
-    # The form was FILLED and the submit gesture made. What separates "aish
-    # got as far as pressing" from "aish stopped before typing" — the two need
-    # different sentences, because "aish did not use it" is true of the second
-    # and unknowable for the first once the watch may be blind.
-    filled: bool = False
-    # Was the credential SPENT? A refusal by the harness before the submit and
-    # a refusal by the site after it call for opposite things to be said, and
-    # "aish did not use it" is a false statement about the second.
-    #
-    # Set from what was OBSERVED, not from having reached the press: the fence
-    # watched the value leave, or the SESSION CAME UP — which is proof it
-    # arrived, whatever the fence saw. That second half is why it rests on the
-    # confirmed ending and not on the login page moving on: a page that moved
-    # on with no session behind it proves nothing about where the value went,
-    # so the unconfirmed ending carries only what the fence watched.
-    tried: bool = False
-    url: str = ""
-    # A picture of the page at the END of the attempt, success or failure
-    # (#320), in the evidence-frame store — a REFERENCE, never the bytes. The
-    # store is outside every workspace root (#318), which matters most here:
-    # these are pictures of LOGIN PAGES. Before this
-    # the replay took no snapshot at any point, so a sign-in that did not work
-    # left the owner nothing to look at. `frame_skipped` says WHICH absence,
-    # in the same closed vocabulary `Snapshot` uses.
-    frame: str = ""
-    frame_skipped: str = ""
-    # What the LOGIN PAGE wrote to its own console during the attempt, bounded
-    # and in the page's own words. A submit that never fired is a handler that
-    # threw, and this is the only channel that carries the sentence saying so.
-    #
-    # It goes to the OWNER and never to the model, and that is a fence rather
-    # than an oversight. The renewal note is aish's own voice ABOVE the
-    # untrusted banner, where page-authored text may never be spoken; and
-    # putting it below the banner instead would be a NEW INPUT SURFACE — the
-    # model already reads the driven page, so that page's console is the same
-    # document, but this is a different one it never asked for and cannot see.
-    # A record may not become a channel. Same reasoning that keeps the picture
-    # below off the browse `frame` key.
-    console: list[str] = field(default_factory=list)
-    # What the page was seen doing in the submit window, on a FAILED attempt:
-    # method, origin and path, bounded, and only for the endings that CLAIM
-    # nothing was seen leaving. Evidence about that claim, never a verdict —
-    # it is composed into `why` and reaches nothing else.
-    requests: list[str] = field(default_factory=list)
-    # What was found sitting on top of the SIGN-IN BUTTON, when the press could
-    # not land (#321). The sign-in path never asked this question at all, which
-    # is why a banner over eon.pl's login button read as a credential replay
-    # that mysteriously did nothing — and why four wrong diagnoses were argued
-    # from page text over a day. aish's own observation, not the page's account
-    # of itself, so it is spoken in aish's voice with the element's own name
-    # quoted; and it rides out to the trace beside the picture.
-    covered: str = ""
-    # The TOKEN `signin.judge_a_failed_sign_in` returned, and the observations
-    # it composed (#325). Both or neither: a token with no inputs beside it is
-    # a rendering of the verdict, which is the one thing trace contract §4
-    # forbids an evidence record to be.
-    #
-    # Set ONLY where the table actually ran — the form came back after the
-    # submit. A success, a second factor, a press something covered and every
-    # ending before the submit leave both empty, because no failure was judged
-    # there and a token invented for them would be a verdict about an attempt
-    # nothing evaluated.
-    verdict: str = ""
-    observed: SignInObserved | None = None
-
-
-# What aish says when the form came back and nothing carrying the password was
-# ever SEEN leaving the page. It is not a diagnosis of the site; it is the
-# narrowest true statement aish can make about its own hands, and it is worded
-# to what the fence can observe rather than to what happened — "the site never
-# saw it" would be wider than the fence enforces, since a service worker or a
-# value transformed in the page is invisible to it. The sentence it replaced
-# ("the stored one looks stale") was a false statement about the owner's
-# password, written to durable storage (#320).
-#
-# {gesture} names WHICH gesture was made, because the fact-the-gesture-the-
-# absence is the whole report and the gesture is where the eon.pl lead was:
-# "aish found no submit button" on a page whose login button the owner can
-# SEE points straight at the code's own filter, where a cause-shaped sentence
-# pointed away from it.
-NEVER_SUBMITTED = (
-    "aish filled the form, {gesture}, and never saw the password leave the "
-    "page — so it could not confirm the form was submitted at all, and "
-    "nothing has been learned about the saved sign-in"
-)
-
-# The two gestures a replay can make, said as what aish DID. The Enter one
-# also says what aish did NOT find, because on a page whose button is
-# `<button type="button">` that absence is aish's own doing and the sentence
-# is where the owner can catch it.
-GESTURE_CLICKED = "pressed the form's submit button"
-GESTURE_ENTER = (
-    "found no submit button on the form so it pressed Enter in the password "
-    "field"
-)
-
-# The two observers disagree: the site answered a request that carried the
-# password, and the route handler never recorded letting one go. One of them is
-# wrong and there is no way to tell which, so this states the disagreement and
-# acts on neither half. Saying it out loud matters — the shape it most likely
-# has is a send aish cannot see (a service worker), which is exactly the blind
-# spot the never-submitted verdict would otherwise hide behind.
-CONTRADICTED = (
-    "the site answered as though it had judged the saved password, but aish "
-    "never saw the password leave the page — those cannot both be true, so "
-    "nothing has been recorded about the saved sign-in"
-)
-
-# Appended to the observation when the failed page declares an
-# anti-automation widget. The declaration is a real observation — the page
-# loads the vendor's script and says so — and the owner needs it: it is a lead
-# he can verify. What it may never be again is the stated cause. "The login
-# page is protected by reCAPTCHA, which refused the sign-in" was said on every
-# eon.pl attempt about a widget that was never given anything to refuse,
-# because the submit never fired (#321) — a hypothesis in aish's voice,
-# standing exactly where the evidence against it should have been. So the
-# clause states the declaration, says in the same breath that the declaration
-# is all that was observed, and stops.
-DECLARED_WIDGET = (
-    "; the page declares it is protected by {vendor} — a declaration aish "
-    "observed on the page, not something aish saw act on this attempt"
-)
-
-# The blind-matcher case (#295): the page plainly sent a body to the site's own
-# origin in the submit window, and nothing in it was recognised as carrying the
-# password. Worded to what aish OBSERVED, because the honest sentence here is
-# narrow: aish does not know the password was sent, and it no
-# longer knows that it was not. A service worker, a WebSocket and a value
-# hashed in the page are all invisible to the matcher — the blind spots
-# `secret_needles` already declares — and this is the first outcome able to
-# notice that one of them may have just happened.
-SUBMITTED_UNRECOGNISED = (
-    "aish filled the form, {gesture}, and the page then sent something "
-    "to the site itself that aish did not recognise as carrying the password — "
-    "so it cannot tell whether the password was submitted or not, and nothing "
-    "has been learned about the saved sign-in"
-)
-
-
-# How many of the kept requests are SPOKEN. The full list rides on
-# `SignInResult.requests` and the whole of it is what `unrecognised_submission`
-# reads — a lower storage cap would let a busy SPA crowd the login POST out of
-# the detection. This is a separate, smaller number because this sentence ends
-# up in a Pushover body on his phone, where a dozen addresses is a wall he will
-# not read; the count is named so the prose never claims to be the whole list.
-_SPOKEN_REQUESTS = 5
-
-
-def _submit_window(traffic: Sequence[str]) -> str:
-    """The bounded account of the submit window, for the owner to read.
-
-    Composed ONLY for the endings that claim an absence — where the password
-    was observed leaving, the absence is not being asserted and this would be
-    noise. Every clause names aish as the observer, because the fence sees what
-    `page.route` routes and nothing else: "the page made no request" would be
-    a statement about the site, and this can only ever be a statement about
-    what aish saw."""
-    if not traffic:
-        return " (aish saw the page make no other request at all in the submit window)"
-    spoken = list(traffic[:_SPOKEN_REQUESTS])
-    rest = len(traffic) - len(spoken)
-    more = f", and {rest} more" if rest > 0 else ""
-    return (
-        " (in the submit window aish saw the page make: "
-        + "; ".join(spoken) + more + ")"
-    )
-
-
-# The fence is also the only witness, so a sign-in aish cannot watch is a
-# sign-in aish will not make: with no witness there is no honest verdict
-# afterwards, and the credential would be spent for nothing.
-UNWATCHED = (
-    "aish could not watch what the page sends, so it did not type the saved "
-    "sign-in at all — the saved sign-in is untouched"
-)
-
-# A REASON CLAUSE for the ending #321 adds: the press never reached the button
-# because something was on top of it, so the form was never submitted and the
-# site was never asked anything. It is dropped into the HELD notes, which
-# already say the saved sign-in is untouched and already name `/browser
-# <host>`, so it states the reason and stops — the discipline `why` follows
-# everywhere else here.
-#
-# The element is named because a refusal that names nothing teaches nothing:
-# "aish could not press the button" is what the old ladder effectively said,
-# and it is what a full day of wrong diagnosis was argued on top of. It is the
-# page's own word for the element, so it is quoted and attributed.
-COVERED_SUBMIT = (
-    "something the page calls {by!r} was sitting on top of the sign-in button, "
-    "so the press landed on that instead and the form was never submitted — a "
-    "cookie or consent banner is the usual cause. The saved password never "
-    "left the page, so nothing has been learned about it"
-)
-
-
-# The attempt ended on a page with no password box on it, and that is NOT a
-# session. Two ordinary shapes reach here with nothing signed in:
-#
-#   THE PRESS NAVIGATED AWAY — *forgot password*, *create account*. The new
-#     page has no password field, so the old test ended the attempt `ok=True`,
-#     counted a use, and pushed "aish signed in" for a form that was never
-#     submitted.
-#   THE PRESS WAS A SHOW-PASSWORD TOGGLE — the field flips to `type="text"`,
-#     so `input[type=password]` finds nothing on the very page that is still
-#     sitting there asking for the password.
-#
-# So `ok` is earned by the SESSION, not by the login page moving on: the URL
-# whose wall triggered this renewal is read again, afresh, and has to stop
-# asking. Where no session exists the fresh read walls, and this is what the
-# owner is told. Deliberately NOT gated on the fence having seen the credential
-# leave — that would report a working sign-in as unconfirmed on every site
-# inside the fence's declared blind spots (a service worker, a WebSocket, a
-# value hashed in the page), which is the #296 failure by another name.
-MOVED_ON_NO_SESSION = (
-    "the page moved on, but the session did not come up — the page that was "
-    "asking for a password is still asking for one when it is read again, so "
-    "nothing has been learned about the saved sign-in"
-)
-
-# The same ending where the fresh read could not answer at all: the navigation
-# failed, or the page would not say whether it holds a password box. aish saw
-# no session and it also saw no wall, so it claims neither. "I do not know why"
-# is an ordinary outcome here and gets ordinary words; inventing a cause is
-# what this whole area is being repaired from.
-COULD_NOT_CONFIRM = (
-    "aish could not tell whether the session came up — the page that was "
-    "asking for a password did not answer when it was read again, so nothing "
-    "has been learned about the saved sign-in"
-)
-
-
-async def _signin_frame(owner: _Owner, page: Any) -> tuple[str, str]:
-    """(stored path, reason there is none) for a picture of a sign-in attempt.
-
-    The owner's oldest complaint about this feature is that it is invisible:
-    the replay took **no snapshot at any point**, so when it failed there was
-    nothing to look at, and two wrong diagnoses were argued from the page text
-    alone. Same store, same reference discipline and same absence vocabulary as
-    the browse frame — the bytes never enter a log, only a path does.
-
-    **The masking is the whole difference from `_evidence_frame`.** This is the
-    one page in aish that has had the owner's password typed into it, and while
-    a password box renders as dots, a *field* is not obliged to still be a
-    password box: a show-password toggle flips `type` to `text`. So the field
-    aish tagged is forced back to `type="password"` first, and the shutter is
-    refused if that could not be confirmed. That refusal is the mirror image of
-    the one #320 removed from the browse path, and the difference is the point:
-    there, aish had typed nothing and the unknown protected nothing; here, the
-    unknown is about a document holding his credential.
-
-    The field is masked rather than EMPTIED so the picture can still answer
-    *was the password ever filled in* — dots for a filled field, nothing for an
-    empty one. That question is why the owner asked for the picture.
-    """
-    try:
-        masked = await page.evaluate(SIGNIN_MASK_JS)
-    except Exception:  # noqa: BLE001 — a page that will not answer is an unknown
-        masked = None
-    if not (masked or {}).get("ok"):
-        return "", browse_mod.NO_FRAME_FAILED
-    return await _evidence_frame(owner, page, label="sign-in")
-
-
-async def _press_the_button_again(
-    page: Any, record: Any, watch: _CredentialWatch, *, was: str
-) -> None:
-    """A submit that did not fire gets ONE fallback gesture (#320).
-
-    **This is not a second attempt at the credential — it is a second attempt
-    at the BUTTON, and the difference is the whole justification.** The next
-    reader will otherwise take it for a breach of *one attempt, never a retry*.
-    That rule exists because a wrong password tried twice ticks the site's
-    lockout counter; it is about the VALUE reaching the site. Here the fence
-    has routed every request this page made and saw NONE of them carrying the
-    password, so as far as anything can be observed the site has not seen the
-    credential once and this is the first attempt at delivering it rather than
-    the second. The value is already typed; only the gesture is repeated. (The
-    fence's blind spots are the ones `secret_needles` already declares — a
-    service worker, a WebSocket, a value transformed in the page — and on such
-    a site this can be a genuine second delivery. It is bounded to one.)
-
-    The lead this exists for is in the owner's own session logs, on this exact
-    site: *"the click would not land, so aish pressed it with the keyboard, and
-    nothing about that control or the address changed afterwards, so it may not
-    have been registered."* Clicks not landing is documented eon.pl behaviour,
-    and `element.click()` had no fallback and no verification that anything was
-    sent.
-
-    Five conditions, and every one of them is a way of being sure a first
-    submission is not in flight — a double submission is the one thing this may
-    not risk:
-
-    1. **The submit was a CLICK.** With no form the submit already WAS Enter,
-       and pressing it again is a repeat with no new information. Enforced by
-       the caller, which only calls this when it pressed a button.
-
-       **And where it IS a click, this gesture is worth less than it looks
-       (#321).** Enter in the field submits the form the field belongs to — so
-       it is a second, different route only where a form submission is what the
-       button would have caused. A `<button type="button" onclick="…">` has no
-       form submission behind it at ALL, and eon.pl's login button is exactly
-       that: there, Enter in the field is not a weaker second attempt, it is a
-       no-op. It costs nothing and is kept for the ordinary case; what actually
-       stops that page is the covered report below, not this.
-    2. **Nothing carrying the password has been let through, and nothing has
-       come BACK.** The route handler records a send before `continue_`
-       returns, so a request already on the wire is already in `sent_to` and an
-       empty list is not a race. `answered` is the same guard from the other
-       end and is not redundant with it: a page that got an answer to a
-       credential-bearing request has plainly submitted, however that request
-       left, so it closes the one gap `sent_to` has (#320).
-    3. **Nothing UNRECOGNISED went to the site either** (#295). The submit
-       window is open by the time the first press lands, so a body sent where
-       the owner's own sign-in sends the password is visible here — and a page
-       that posted to its own login endpoint has submitted, whether or not the
-       matcher could read it. It covers condition 2's blind spot from the only
-       other angle available. It can only ever suppress a press, never cause
-       one, so it cannot make this riskier; and the eon.pl case this whole
-       fallback exists for is untouched, because there the click does not land
-       and the window is empty.
-    4. **The page has not navigated.** A page that moved has acted on
-       something, whatever the fence did or did not see.
-    5. **It is still the page that was checked**, by the same fence the press
-       itself asked — the tagged field present, the origin and the form's
-       destination unchanged. A page that changed under us gets nothing.
-
-    Once, by construction: straight-line code with no loop and one caller.
-    """
-    if watch.was_tried or watch.answered or not watch.armed:
-        return
-    if signin_mod.unrecognised_submission(
-        watch.traffic, [record.origin, *record.destinations]
-    ):
-        return
-    try:
-        if str(page.url or "") != was:
-            return
-        if await page.evaluate(SIGNIN_STILL_OURS_JS, record.origin):
-            return
-        field = await page.query_selector("[data-aish-signin='password']")
-        if field is None:
-            return
-        # Focus the FIELD, not the button: the button already has focus from
-        # the click that did not land, so Enter there would repeat the same
-        # gesture. Enter in the field is the other way A FORM is submitted —
-        # which is the whole reach of this fallback, and narrower than the
-        # sentence that used to stand here (#321). Where the button is a
-        # `<button type="button" onclick="…">` there is no form submission
-        # behind it, so this is a no-op rather than a second attempt: it is
-        # right for an ordinary login form and it can never rescue that one.
-        # The failure it CANNOT reach is the one the covered report names.
-        await field.focus()
-        await page.keyboard.press("Enter")
-        try:
-            await page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT_MS)
-        except Exception:  # noqa: BLE001 — an SPA sign-in never navigates
-            pass
-        await page.wait_for_timeout(SETTLE_MS)
-    except Exception:  # noqa: BLE001 — a fallback that failed leaves the ending alone
-        return
-
-
-async def _sign_in_on(
-    page: Any,
-    record: Any,
-    identifier: str,
-    password: str,
-    watch: _CredentialWatch,
-    *,
-    session_is_up: Callable[[], Awaitable[bool | None]],
-) -> SignInResult:
-    """Fill and submit the recorded login form on an already-open page.
-
-    `session_is_up` is the only thing that may end this `ok`: it reads the URL
-    that walled, afresh, and answers True (no password asked for), False (still
-    walled) or None (it could not tell). It is handed in rather than done here
-    because it needs a page of its OWN — this function has one page, the login
-    page, and a login page that moved on says nothing about a session.
-
-    `watch` is the fence's live account of the credential on the wire, and it
-    is what makes the ending honest (#320). A password box on the screen
-    afterwards is equally true of a rejected password, a submit that never
-    fired, a bot wall, a page that has not navigated yet and a second-factor
-    step that keeps the field on screen — so it decides nothing on its own.
-
-    It carries both halves of the verdict: whether the value ever LEFT
-    (`was_tried`) and what the site ANSWERED the requests that carried it
-    with (`answered`). Neither alone retires a credential."""
-    refused = (
-        f"aish only ever types a credential at {record.origin}, the exact origin "
-        "it was saved for"
-    )
-    if not watch.armed:
-        # Before anything is typed. An unwatched sign-in cannot be judged
-        # afterwards — the form coming back would be unattributable — and a
-        # credential spent for an unattributable outcome is spent for nothing.
-        return SignInResult(why=UNWATCHED, url=page.url or "")
-    live = signin_mod.origin_of(page.url or "")
-    if live != record.origin:
-        # A cheap early out. It is NOT the fence — the fence is inside the
-        # evaluate below, which checks and tags in one step.
-        return SignInResult(
-            why=f"the sign-in page went to {live or 'somewhere else'} — {refused}",
-            url=page.url or "",
-        )
-    try:
-        found = await page.evaluate(SIGNIN_FORM_JS, record.origin)
-    except Exception as exc:  # noqa: BLE001 — a page that will not answer
-        return SignInResult(why=f"could not read the sign-in form ({exc})", url=page.url)
-    if not found.get("ok"):
-        return SignInResult(
-            why=f"{found.get('why', 'no usable sign-in form')} — {refused}",
-            url=page.url,
-        )
-    # REAL keystrokes, for the reason `view_act` uses them: a site that listens
-    # for key events (and a great many login forms do) sees nothing from fill().
-    # The identifier is skipped when the page has no field for it — a "welcome
-    # back, enter your password" page is a sign-in, not a broken one.
-    steps = []
-    if found.get("identifier") and identifier:
-        steps.append(("[data-aish-signin='identifier']", identifier))
-    steps.append(("[data-aish-signin='password']", password))
-    for selector, value in steps:
-        element = await page.query_selector(selector)
-        if element is None:
-            return SignInResult(
-                why=f"the sign-in page changed while it was being filled — {refused}",
-                url=page.url,
-            )
-        await element.click(timeout=ACT_TIMEOUT_MS)
-        await page.keyboard.press("ControlOrMeta+a")
-        await page.keyboard.type(value, delay=12)
-
-    # Nothing has been SENT yet — typing commits nothing. So the last thing
-    # before the press is to ask the live page whether it is still the page
-    # that was checked. A refusal here costs an unsent form; not asking costs
-    # the credential.
-    try:
-        changed = await page.evaluate(SIGNIN_STILL_OURS_JS, record.origin)
-    except Exception as exc:  # noqa: BLE001
-        changed = f"the page stopped answering ({exc})"
-    if changed:
-        return SignInResult(
-            why=f"{changed} while the form was being filled — {refused}, and "
-            "nothing was sent",
-            url=page.url,
-        )
-
-    # Read BEFORE the press, so the comparison after it is about the submit and
-    # nothing else: a login page that always carries an alert region — a cookie
-    # notice, a maintenance banner — would otherwise read as a rejection the
-    # first time it was looked at.
-    before = await _rejection_marks(page)
-
-    # Only a control `SIGNIN_FORM_JS` tagged is ever pressed, and it tags one
-    # only inside a form: a genuine submit control, or — where the form has
-    # none — its single visible button, counted and never read. With no form,
-    # or with more than one button to choose between, the submit is Enter,
-    # which is the gesture that cannot land on "Continue with Google".
-    submit = await page.query_selector("[data-aish-signin='submit']")
-    was = page.url
-    # The SUBMIT WINDOW opens here and closes once the page has settled, so
-    # what is kept is the account of one gesture and not of a browsing session
-    # (#295). It is opened before the press rather than after, because the
-    # request the whole thing exists to notice is the one the press makes.
-    watch.watching_traffic = True
-    if submit is not None:
-        try:
-            await submit.click(timeout=ACT_TIMEOUT_MS)
-        except Exception:  # noqa: BLE001 — a press that would not land
-            # **The press did not reach the button, and asking WHY is the whole
-            # of #321.** This path never asked: `_uncover` existed one screen
-            # over on the browse ladder and the credential replay did not call
-            # it, so a consent banner over eon.pl's login button surfaced as a
-            # sign-in that filled the form and then did nothing, with nothing
-            # anywhere naming the cause. Four confident diagnoses were argued
-            # on top of that silence and all four were wrong.
-            #
-            # A covered control is a REPORTED FAILURE and never a licence to
-            # press something else: the only thing tried again is the same
-            # button, and only after the consent list has actually cleared it.
-            cover = await _uncover(page, submit)
-            if cover.by and not cover.dismissed:
-                watch.watching_traffic = False
-                return SignInResult(
-                    why=COVERED_SUBMIT.format(by=cover.by),
-                    covered=cover.by,
-                    filled=True,
-                    url=page.url,
-                )
-            # Either nothing was covering it — in which case this failed for a
-            # reason aish cannot name and the endings below say exactly that —
-            # or the cover came down and the same button gets its one retry.
-            with contextlib.suppress(Exception):
-                await submit.click(timeout=ACT_TIMEOUT_MS)
-    else:
-        await page.keyboard.press("Enter")
-    try:
-        await page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT_MS)
-    except Exception:  # noqa: BLE001 — an SPA sign-in never navigates
-        pass
-    await page.wait_for_timeout(SETTLE_MS)
-
-    if submit is not None:
-        await _press_the_button_again(page, record, watch, was=was)
-    watch.watching_traffic = False
-
-    if await _has_password_field(page):
-        # The form came back. That means THE SESSION DID NOT COME UP, and
-        # nothing more (#320) — it is equally the shape of a CAPTCHA refusing
-        # the automation, a submit that never fired, a bot wall and an SPA that
-        # had not navigated yet. Reading it as "the site refused the value" is
-        # what wrote a false statement about the owner's password onto durable
-        # storage and destroyed a working credential, twice.
-        #
-        # Two independent observations decide what happened, and the
-        # composition of them lives in `signin.judge_a_failed_sign_in` so that
-        # nobody can quietly collapse it back to one test:
-        #
-        #   DID IT LEAVE   — the fence watched every request this page made and
-        #                    knows which of them carried the value.
-        #   DID THE SITE JUDGE IT — a refusal status on one of those requests,
-        #                    or the page's own machine-readable error.
-        #
-        # A credential is retired only when BOTH are true.
-        after = await _rejection_marks(page)
-        vendor = await _captcha_vendor(page)
-        # Three observations of THE CREDENTIAL plus the page's widget
-        # declaration, which can only disqualify one of them — and the
-        # submit-window traffic is deliberately not among any of it (#295).
-        # Letting unrelated traffic decide whether a sign-in worked is the
-        # #296 bug. Its only reach into this function is the WORDING chosen
-        # below, on the endings that claim an absence; the verdict itself is
-        # decided without it.
-        said = _said_no(before, after)
-        verdict = signin_mod.judge_a_failed_sign_in(
-            sent=watch.was_tried,
-            refused_status=watch.was_refused,
-            said_no=said,
-            captcha=vendor,
-        )
-        # The page sent a body where the owner's own sign-in sends the
-        # password. Asked unconditionally so that what is RECORDED is the
-        # observation; the SENTENCE below still speaks only the derived fact,
-        # which is this and nothing the fence recognised — a statement about
-        # that silence, and one that sets no field on the result (not `stale`,
-        # not `tried`).
-        body_to_own_origin = signin_mod.unrecognised_submission(
-            watch.traffic, [record.origin, *record.destinations]
-        )
-        unrecognised = not watch.was_tried and body_to_own_origin
-        observed = SignInObserved(
-            credential_seen_leaving=watch.was_tried,
-            refusal_status=watch.was_refused,
-            page_said_no=said,
-            declared_widget=vendor,
-            body_to_own_origin=body_to_own_origin,
-        )
-
-        def judged(result: SignInResult) -> SignInResult:
-            """Stamp the token and its inputs onto whichever ending happened.
-
-            One stamp rather than a keyword pair per return, for the reason
-            the shutter fires once in `job` and not at each of a dozen
-            endings: a per-return copy is the one somebody forgets on the next
-            ending added, and a failure recorded without its observations is
-            precisely the state this record exists to end.
-            """
-            result.verdict = verdict
-            result.observed = observed
-            return result
-
-        if verdict == signin_mod.FAILED_REFUSED:
-            # Both halves. The value went out and something said no to it —
-            # one attempt, never a retry, because retrying is how an account
-            # locks.
-            return judged(SignInResult(
-                why="the site refused the saved password, so aish will not try it again",
-                stale=True,
-                tried=True,
-                filled=True,
-                url=page.url,
-            ))
-        if verdict == signin_mod.FAILED_CONTRADICTION:
-            # The two observers disagree, and a disagreement is not a verdict.
-            # `tried` is True because the answering half is the one that saw
-            # something arrive: a request that got an answer was sent, however
-            # it left. Nothing is written to the record either way.
-            return judged(
-                SignInResult(why=CONTRADICTED, tried=True, filled=True, url=page.url)
-            )
-        # The widget the page declares is APPENDED to the observation on the
-        # two endings that end without a verdict, never made into one. There
-        # used to be a FAILED_CAPTCHA verdict standing right here, selected by
-        # a script tag, and its sentence — "the login page is protected by
-        # reCAPTCHA, which refused the sign-in" — was a hypothesis in aish's
-        # own voice: on eon.pl the widget was never given anything to refuse,
-        # because the submit never fired (#321). Worse, the confident cause
-        # replaced the observations (nothing left the page; the site said
-        # nothing) that would have pointed at the true one. The declaration is
-        # still worth saying — it is a real page fact and a lead the owner can
-        # verify — so it rides along as exactly that, in `DECLARED_WIDGET`'s
-        # words, which state its own evidentiary status.
-        declared = DECLARED_WIDGET.format(vendor=vendor) if vendor else ""
-        if verdict == signin_mod.FAILED_NEVER_SENT:
-            # The verdict is the same either way — nothing carrying the
-            # password was recognised leaving, so the credential is untouched.
-            # What changes is the sentence: a page that sent NOTHING and a page
-            # that sent something aish could not read demand opposite next
-            # steps, and until now both read as "never sent".
-            gesture = GESTURE_CLICKED if submit is not None else GESTURE_ENTER
-            return judged(SignInResult(
-                why=(SUBMITTED_UNRECOGNISED if unrecognised else NEVER_SUBMITTED)
-                .format(gesture=gesture)
-                + _submit_window(watch.traffic)
-                + declared,
-                captcha=vendor,
-                filled=True,
-                requests=list(watch.traffic),
-                url=page.url,
-            ))
-        # FAILED_UNEXPLAINED: it left, and nothing aish trusts judged it.
-        # Saying "no reason given" plainly — rather than reaching for the most
-        # plausible cause in view — is what keeps the blind spot visible: if
-        # this ending is common somewhere, the instrumentation needs to say
-        # more, not the sentence. Two wordings, because the observations
-        # differ: `said` can be true here only on a widget-declaring page
-        # (anywhere else it is a refusal), and there a fresh error message is
-        # a real observation that "gave no reason" would erase — but not one
-        # aish can read as being about the password, and the sentence says
-        # both halves rather than picking one.
-        if said:
-            why = (
-                "the sign-in did not go through — the page showed a new "
-                "message after the submit, but aish cannot tell whether it "
-                "was about the password, so the saved password was not judged "
-                "and is untouched"
-            )
-        else:
-            why = (
-                "the sign-in did not go through and the site gave no reason for "
-                "it — the saved password was never judged and is untouched"
-            )
-        return judged(SignInResult(
-            why=why + declared,
-            captcha=vendor,
-            tried=True,
-            filled=True,
-            url=page.url,
-        ))
-    try:
-        wants_code = bool(await page.evaluate(SECOND_FACTOR_JS))
-    except Exception:  # noqa: BLE001
-        wants_code = False
-    if wants_code:
-        return SignInResult(second_factor=True, tried=True, filled=True, url=page.url)
-
-    # The page moved past the password. That is NOT the session coming up, and
-    # treating it as such is what a wrong press turns into a false success:
-    # *forgot password* navigates to a page with no password box, and a
-    # show-password toggle leaves the same page with none either. So the claim
-    # is checked where it is actually about — the URL whose wall triggered this
-    # renewal, read AFRESH. No session, no unwalled read.
-    #
-    # `tried` follows the same evidence rule it always did, and only the
-    # CONFIRMED ending may set it unconditionally: "the site advanced past the
-    # password" is proof the credential arrived only once something is known to
-    # be signed in. Unconfirmed, all that is known is what the fence watched.
-    confirmed = await session_is_up()
-    if confirmed is True:
-        return SignInResult(ok=True, tried=True, filled=True, url=page.url)
-    return SignInResult(
-        why=MOVED_ON_NO_SESSION if confirmed is False else COULD_NOT_CONFIRM,
-        tried=watch.was_tried,
-        filled=True,
-        url=page.url,
-    )
-
-
-async def _the_session_is_up(owner: _Owner, url: str) -> bool | None:
-    """Read `url` on a FRESH page: True = it no longer asks for a password.
-
-    The one question a sign-in's `ok` is allowed to rest on, asked where it is
-    actually about. `url` is the address whose wall triggered the renewal — the
-    model chose which URL triggers one, and it still chooses nothing about
-    where the credential goes, so this adds no reach: it is the very read the
-    caller is about to make anyway, made one moment earlier and thrown away.
-
-    A page of its own, deliberately. The login page is where the wrong press
-    landed, so anything read off it is a statement about that press; a new page
-    at the walled URL carries the profile's cookies and nothing else, and if no
-    session was established it walls exactly as it did before the attempt. It
-    is also the only reader here with no blind spot to declare: a page that
-    stopped answering after a press cannot make this one answer wrongly,
-    because this one is a different document.
-
-    Three values, and the third is not folded into the second: `None` is *aish
-    could not tell*, which supports no claim in either direction and gets its
-    own sentence at the ending. Resolving it to False would put the words "the
-    session did not come up" in front of the owner on the evidence of a
-    navigation timeout.
-
-    The fence is NOT on this page and does not need to be: nothing is typed
-    here, so there is no credential to fence.
-    """
-    try:
-        context = await owner.context()
-        page = await context.new_page()
-    except Exception:  # noqa: BLE001 — a browser that died is not a wall either
-        # And never a raise: this runs after the attempt, so throwing here
-        # would cost the outcome, the picture and the console that go with it.
-        return None
-    # A page a read OWNS, like the login page beside it: a browse session must
-    # not be able to adopt this tab, and its downloads are nobody's chat's.
-    owner.read_pages.add(page)
-    try:
-        try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
-            await page.wait_for_timeout(SETTLE_MS)
-        except Exception:  # noqa: BLE001 — a read that did not happen is not a verdict
-            return None
-        asks = await _password_field_state(page)
-        return None if asks is None else not asks
-    finally:
-        owner.read_pages.discard(page)
-        with contextlib.suppress(Exception):
-            await page.close()
-
-
-async def _captcha_vendor(page: Any) -> str:
-    """The anti-automation widget this live page declares, or "".
-
-    Structural on purpose: what the page LOADS and the class names it carries,
-    plus the brand name in its own text. eon.pl declares reCAPTCHA in Polish,
-    and the owner's pages are frequently not in English, so nothing here reads
-    prose — `signin.captcha_vendor` owns the vocabulary and matches only tokens
-    that survive translation."""
-    marks: list[str] = []
-    text = ""
-    with contextlib.suppress(Exception):  # a page that will not answer declares nothing
-        marks = [str(mark) for mark in (await page.evaluate(CAPTCHA_MARKS_JS)) or []]
-    with contextlib.suppress(Exception):
-        text = str((await page.evaluate(PAGE_TEXT_JS)) or "")
-    return signin_mod.captcha_vendor(marks, text)
-
-
-async def _rejection_marks(page: Any) -> Any:
-    """The page's machine-readable error state, or None when it will not say."""
-    try:
-        return await page.evaluate(SIGNIN_REJECTION_JS)
-    except Exception:  # noqa: BLE001 — silence is not a rejection
-        return None
-
-
-def _said_no(before: Any, after: Any) -> bool:
-    """Did the page declare, in answer to the submit, that it refused the value?
-
-    Only what CHANGED counts. An alert region that was already showing was not
-    provoked by the credential, and a page that will not answer either read
-    says nothing at all — the safe direction, because the cost of a wrong yes
-    is a working credential the owner has to re-record."""
-    if not isinstance(after, dict):
-        return False
-    was = before if isinstance(before, dict) else {}
-    if after.get("invalid") and not was.get("invalid"):
-        return True
-    already = {str(said) for said in was.get("said") or []}
-    return any(str(said) not in already for said in after.get("said") or [])
-
-
-def _signin_lines() -> list[str]:
-    """The sign-ins aish can re-establish, for `/browser`.
-
-    What it reports is what the store actually OWNS. It deliberately does not
-    claim whether he is signed in right NOW: cookie presence is not session
-    validity — eon.pl expires server-side in about fifteen minutes — and
-    actually proving it would cost a Chrome launch and a navigation per row on
-    a box that evicts the browser for memory. A row that lies is the failure
-    #236 was about; a row that says less is not.
-
-    `used Nx` therefore says what it counts and no more: sign-ins whose
-    SESSION was seen to come up, since that is what `note_used` is now called
-    on. It used to include attempts where a wrong button merely moved the
-    login page along.
-
-    Since #320 it also names the PICTURE of the last attempt, which is this
-    subsystem's only door onto a sign-in that did not work: the replay runs
-    unattended, on a Mac the owner is never sitting at, and until now it left
-    nothing to look at."""
-    records = signin_mod.records()
-    if not records:
-        return []
-    lines = ["", "aish can sign in to:"]
-    for record in records:
-        host = host_of(record.origin)
-        used = (
-            f"used {record.used}x, last {record.last_used}"
-            if record.used
-            else "never used"
-        )
-        note = f" — NOT WORKING: {record.suspect}" if record.suspect else ""
-        lines.append(f"  {host}  saved {record.saved} - {used}{note}")
-        if picture := _last_attempt_line(record):
-            lines.append(f"    {picture}")
-    return lines
-
-
-def _last_attempt_line(record: Any) -> str:
-    """What to say about the picture of the last attempt, or "".
-
-    The frame store is a bounded LRU, so a path that no longer resolves is the
-    ORDINARY end of a frame's life and says **purged** — never "there was never
-    a picture". Same three states `aish explain` reports for a browse frame,
-    and for the same reason: absence has to say which absence."""
-    if record.last_frame:
-        try:
-            there = Path(record.last_frame).exists()
-        except OSError:  # an unreadable path is not a claim either way
-            there = False
-        return (
-            f"picture of the last attempt: {record.last_frame}"
-            if there
-            else "picture of the last attempt: purged from the frame store"
-        )
-    if record.last_frame_skipped:
-        return f"no picture of the last attempt — {record.last_frame_skipped}"
-    return ""
-
-
-def _hold_credential(owner: Any, url: str, password: str, remember: object) -> None:
-    """Hold what he just typed into a password field, if he asked us to.
-
-    **Consent is STICKY for the origin, for the life of this view**, and that
-    is not laziness — it is the retry. A first attempt with the box ticked
-    fails, the editor reopens with the box back at its default OFF, he types
-    the correct password, and it would be dropped: the one attempt that
-    actually worked is the one aish forgot to keep. Sticky consent makes the
-    checkbox a statement about this sign-in rather than about one keystroke.
-
-    Nothing is written here. `_save_held_credential` is the only writer, and it
-    runs only once the sign-in has been seen to work."""
-    origin = signin_mod.origin_of(url)
-    if not origin:
-        owner.pending_credential = {}
-        return
-    held = owner.pending_credential
-    if held.get("origin") != origin:
-        held = {"origin": origin, "identifier": "", "remember": False}
-    held["url"] = url
-    held["password"] = password
-    if remember:
-        held["remember"] = True
-    owner.pending_credential = held
-    if held.get("remember"):
-        _watch_where_the_credential_goes(owner)
-
-
-def _watch_where_the_credential_goes(owner: Any) -> None:
-    """Record the origins his OWN sign-in sends the password to (#296).
-
-    The replay fence needs to know where the credential legitimately goes, and
-    the only authority on that is the sign-in that worked — a login page may
-    post to an API subdomain or a central identity host, and nothing the page
-    declares about itself is obliged to say so. So it is watched, here, at the
-    one moment aish can see it happen.
-
-    Armed only once he has ticked the box, and it reads `pending_credential`
-    on every request rather than closing over the value, so clearing that
-    dict — which `_save_held_credential` does — disarms it. Nothing is written
-    or logged: the origins ride along with the value already being held, and
-    only the origins are ever persisted."""
-    page = owner.view
-    if page is None or owner.credential_watch is page:
-        return
-
-    def note(request: Any) -> None:
-        held = owner.pending_credential
-        secret = held.get("password") or ""
-        if not held.get("remember") or not secret:
-            return
-        if not _carries_the_credential(request, signin_mod.secret_needles(secret)):
-            return
-        origin = signin_mod.origin_of(request.url)
-        seen = held.setdefault("destinations", [])
-        if origin and origin not in seen:
-            seen.append(origin)
-
-    with contextlib.suppress(Exception):  # a watcher that will not attach is not an error
-        page.on("request", note)
-        owner.credential_watch = page
-
-
-def _hold_identifier(owner: Any, url: str, value: str) -> None:
-    """Remember the last ordinary field he filled at this origin.
-
-    A password alone re-establishes nothing — the form wants an identifier, and
-    in a two-step flow it was typed on a page that no longer exists by the time
-    the password is. Reading it back is allowed where reading a password is
-    not: the frame already ships everything visible, so an ordinary field's
-    value is not new exposure."""
-    origin = signin_mod.origin_of(url)
-    if not origin or not value.strip():
-        return
-    held = owner.pending_credential
-    if held.get("origin") != origin:
-        held = {"origin": origin, "remember": False}
-    held["identifier"] = value
-    owner.pending_credential = held
-
-
-def _save_held_credential(owner: Any) -> str:
-    """Write the held sign-in, now that it has been seen to work. Returns the
-    origin saved, or "" — never raises into a frame."""
-    held, owner.pending_credential = owner.pending_credential, {}
-    if not held.get("remember") or not held.get("password"):
-        return ""
-    try:
-        record = signin_mod.save(
-            held.get("url", ""),
-            held.get("identifier", ""),
-            held["password"],
-            today=time.strftime("%Y-%m-%d"),
-            destinations=held.get("destinations", []),
-        )
-    except Exception:  # noqa: BLE001 — a failed save must not cost him the frame
-        return ""
-    return record.origin
-
-
-def sign_in(
-    url: str, *, at: str = "", timeout: float = 120.0
-) -> SignInResult | None:
-    """Re-establish the owner's session at this URL's origin, or None when
-    there is nothing stored for it.
-
-    Never called by the model, and it takes no model-supplied argument beyond
-    the URL that was already being read. The page it drives is the one the
-    OWNER recorded, not the one that was asked for.
-
-    **`at`** is the one exception, and it is bounded by the recording: an act
-    that LANDED on his login page hands in the address it landed at, query and
-    all, so the site's return address survives the sign-in. It is loaded on a
-    fresh page by aish's own navigation exactly as `record.url` would be, and
-    it is refused unless it is the same login page (`signin.same_login_page`)
-    both before the load and after it settled — a same-origin redirect after
-    load would otherwise put the typing on a page nobody compared.
-
-    **`url` is also what the outcome is judged against.** A sign-in's outcome
-    is whether the session came up (#296), so the ending that claims one reads
-    this URL again on a fresh page and requires that it has stopped asking for
-    a password — see `_the_session_is_up`. Every consumer of `ok` therefore
-    inherits one honest claim rather than repeating the test: `note_used`, the
-    push, both renewal notes in `web.py` and the `/browser` listing's counter.
-    """
-    record = signin_mod.find(url)
-    if record is None:
-        return None
-    if at and not signin_mod.same_login_page(at, record.url):
-        return SignInResult(
-            why="the page is not the login page the sign-in was saved at"
-        )
-    login_page = at or record.url
-    pair = signin_mod.credential(record.origin)
-    if pair is None:
-        # The record says WHY it was marked, so that is what is said — "was
-        # not accepted last time" was this line's own words for every suspect
-        # record, including ones marked for reasons that were not the site
-        # refusing anything (a blocked destination, for one). And a record
-        # that is not suspect at all reaches here only when the Keychain
-        # answered nothing, which is its own fact and not a refusal by anyone.
-        marked = record.suspect or (
-            "aish could not read the saved password back from the Keychain"
-        )
-        return SignInResult(
-            why=(
-                f"the saved sign-in for {record.origin} is not being tried again — "
-                f"{marked}. Sign in at /browser {host_of(url)} and it "
-                "will be saved afresh"
-            )
-        )
-    identifier, password = pair
-    # Held out here so the outcome can be recorded after the job returns. What
-    # it BLOCKED is deliberately NOT consulted for whether the sign-in worked
-    # (see `_record_the_outcome`); what it let THROUGH and what the site
-    # ANSWERED are the two halves of whether the password may be called stale
-    # at all (#320).
-    watch = _CredentialWatch()
-    # Cleared at the TOP, not only written at the bottom — the same reason
-    # `_Seen.start_call` clears the browse frame (#320). An attempt that never
-    # returns (a navigation timeout, a browser that died) never reaches
-    # `_record_the_outcome`, and a record still holding the last picture it
-    # managed to take would present an older page as this attempt's.
-    signin_mod.note_frame(record.origin, path="", skipped="")
-
-    async def job(owner: _Owner) -> SignInResult:
-        if owner.view is not None:
-            # No page is ever opened here, so the absence is named for the
-            # reason it would have been named at the shutter.
-            return SignInResult(
-                why=DRIVEN_BY_HAND, frame_skipped=browse_mod.NO_FRAME_HANDS
-            )
-        context = await owner.context()
-        page = await context.new_page()
-        # Armed BEFORE the navigation, so a script that throws while the login
-        # page is still loading is caught too — on this flow that is the most
-        # likely place for it, since the widget the form depends on is what
-        # fails to arrive.
-        console = browse_mod.ConsoleLog()
-        _watch_console(page, console)
-        owner.read_pages.add(page)
-        try:
-            await page.goto(login_page, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
-            await page.wait_for_timeout(SETTLE_MS)
-            await _dismiss_consent(page)
-            # Asked of the SETTLED page. Nothing has been typed yet, so a page
-            # that moved is refused at no cost to the credential. What remains
-            # is an in-document path change between here and the tagging; the
-            # origin check inside `SIGNIN_FORM_JS` and the network fence still
-            # hold across that gap, and the path is not re-asked there.
-            if at and not signin_mod.same_login_page(str(page.url or ""), record.url):
-                outcome = SignInResult(
-                    why="the login page moved to another address before anything "
-                    "was typed"
-                )
-                outcome.frame, outcome.frame_skipped = await _signin_frame(owner, page)
-                outcome.console = console.drain()
-                return outcome
-            # Armed BEFORE anything is typed and left up through the submit and
-            # the settle, so a delayed exfiltration is caught too.
-            await _fence_the_origin(page, record, password, watch)
-            # The confirmation is a page of its own at the URL that walled, so
-            # it is handed in as a capability rather than done inside: opening
-            # it costs one navigation and is spent ONLY on the ending that
-            # would otherwise claim a session, never on a failure.
-            outcome = await _sign_in_on(
-                page, record, identifier, password, watch,
-                session_is_up=partial(_the_session_is_up, owner, url),
-            )
-            # Photographed HERE and not inside `_sign_in_on` (#320): that
-            # function returns from a dozen places, and a capture per return
-            # is a capture somebody forgets on the thirteenth. One shutter,
-            # after every ending, on the page as it actually finished — and
-            # before the `finally` below closes it.
-            outcome.frame, outcome.frame_skipped = await _signin_frame(owner, page)
-            # Drained beside the shutter and for the same reason: one place,
-            # after whichever of a dozen endings happened, rather than a
-            # capture per return that somebody forgets on the thirteenth.
-            outcome.console = console.drain()
-            return outcome
-        finally:
-            owner.read_pages.discard(page)
-            with contextlib.suppress(Exception):
-                await page.close()
-
-    result = _submit(job, timeout)
-    incident = _record_the_outcome(
-        record, result, watch, when=time.strftime("%Y-%m-%dT%H:%M")
-    )
-    _announce(record, result, incident=incident)
-    return result
-
-
-def _record_the_outcome(
-    record: Any, result: SignInResult, watch: _CredentialWatch, *, when: str
-) -> str:
-    """Write what happened to the store, and return the incident text, if any.
-
-    **The sign-in's outcome is whether the session came up, and nothing else**
-    (#296). What the fence saw on the wire used to decide it, so a blocked
-    tracking beacon reported a working sign-in as a failure and sent the owner
-    off to do by hand a thing that was already done. That link is severed: the
-    result travels back untouched.
-
-    An incident is a fact about the CREDENTIAL, so it lands where facts about
-    the credential land — the record is marked suspect, which is what stops the
-    value being spent again, and he is pushed the address it was headed for.
-    That happens whether or not the session came up, and it takes precedence
-    over `note_used`, which would clear the very mark being set.
-
-    **A password box is not a verdict** (#320). `result.stale` arrives set only
-    when the fence WATCHED the password go out AND the site positively said it
-    judged the value, so that is what gets written here. A submit that never
-    fired, a press something was COVERING (#321), and one that simply did not
-    get in all
-    leave the record completely alone: nothing was learned about the password,
-    and marking it destroys a credential whose only repair — re-recording it —
-    fixes nothing that was observed to be wrong. This function does not
-    re-derive the verdict; it writes what it is handed.
-
-    The picture of the attempt is pointed at FIRST and unconditionally, so an
-    ending that returns early below still replaces whatever the previous
-    attempt left behind."""
-    signin_mod.note_frame(
-        record.origin, path=result.frame, skipped=result.frame_skipped
-    )
-    if watch.blocked:
-        text = (
-            f"the page tried to send the saved password to {', '.join(watch.blocked)}, "
-            "which is not where it goes when he signs in himself"
-        )
-        signin_mod.note_failed(record.origin, why=text)
-        return text
-    if result.ok:
-        signin_mod.note_used(record.origin, when=when)
-    elif result.stale:
-        signin_mod.note_failed(record.origin, why=result.why)
-    return ""
-
-
-def _announce(record: Any, result: SignInResult, *, incident: str = "") -> None:
-    """Tell him aish used his credential — on the channel that needs no answer.
-
-    A NOTICE, not a card. He has said he will not read a card per action, and
-    he is right that a card tapped blind is worse than none; a push demands no
-    decision and cannot be tapped through by accident. It is also rare by
-    construction — once per lapse, not once per act. Never raises: a renewal
-    must not fail because a phone is unreachable."""
-    host = host_of(record.origin)
-    if incident:
-        # The loudest thing that can happen here, and it outranks whether the
-        # session came up: the credential is retired either way, so the message
-        # he needs is the one that tells him to replace it.
-        title = f"aish held your {host} password back"
-        body = (
-            f"{incident}. aish stopped that request"
-            + (" — the session did come up" if result.ok else "")
-            + f". Sign in at /browser {host} to save it afresh"
-        )
-    elif result.ok:
-        title, body = f"aish signed in to {host}", "the session had lapsed"
-    elif result.second_factor:
-        title, body = f"{host} wants a code", "aish got as far as the second factor"
-    else:
-        # Every failure is pushed as the OBSERVATION `why` carries, plus the
-        # one step that is his either way. A dedicated CAPTCHA push used to
-        # sit here titled "{host} refuses an automatic sign-in" — a claim
-        # about the site that nothing checked, sent to his phone on every
-        # eon.pl attempt while the actual failure was a submit that never
-        # fired (#321). A cause aish verified (the 401 ending) arrives here
-        # too, inside `why`, because there the code checked it.
-        title = f"aish could not sign in to {host}"
-        body = f"{result.why} — open /browser {host} to sign in yourself"
-    if result.frame and not result.ok:
-        # Appended AFTER the branches, not inside one: the picture exists for
-        # every ending, and the endings that most need looking at are exactly
-        # the ones somebody would forget to add it to — the CAPTCHA push was
-        # written without it. It names the DOOR rather than the path, because a
-        # filesystem path on a phone is nothing he can act on (#320).
-        body += " — there is a picture of the attempt; run /browser to find it"
-    with contextlib.suppress(Exception):
-        notify.pushover(title, body)
 
 
 # -------------------------------------------------------------- the reads
@@ -4708,1025 +3241,9 @@ def command(arg: str) -> str:
 # than a screencast.
 
 # The default when a client says nothing; every real one sends its own size.
-VIEW_WIDTH = 1024
-VIEW_HEIGHT = 1400
-# BYTES ARE THE WRONG TARGET HERE, and #227 was investigated in those terms
-# before anyone checked. This JPEG never reaches the model — `read_url` hands it
-# extracted TEXT, and `is_challenge` judges text — so a frame costs no context,
-# no tokens and no model time. Its only cost is Mac -> phone, on a trip that
-# already runs 1-3 seconds. Measured on an allegro.pl listing, one 1280x1950
-# frame at q50:
-#
-#   density   jpeg      capture   transfer @20Mbps
-#   1.5x      331 KB     71 ms     136 ms
-#   2x        497 KB     94 ms     204 ms
-#   3x        909 KB    128 ms     373 ms
-#   4x       1295 KB    228 ms     531 ms
-#
-# Density 1.5 was shipped to save bytes and cost about 90 ms of the trip to undo
-# — three percent — in exchange for sharpness the owner noticed immediately.
-# So the frame is dense again. Quality stays at 50: +12% for visibly fewer
-# artifacts is the same bargain read the right way round (#225).
-#
-# The WIDTH is a different question and the answer there has not changed: 1280
-# carries ~2.7x the page of a phone-width viewport per round trip, which is the
-# resource that is actually scarce. See `view_size`.
-VIEW_JPEG_QUALITY = 50
-VIEW_SCALE = 2
-
-# Density has a ceiling that no setting reaches, though, and that is what the
-# owner hit: a frame is sharp only up to `zoom == density`, and zoom goes to 4x.
-# Even 2x is already magnifying at the 2.5x double-tap. Serving 4x from the
-# frame would mean a 1.3 MB, 228 ms capture on EVERY frame — glance, scroll,
-# tap — to serve the one moment he stops and reads.
-#
-# So a frame is an OVERVIEW, and detail is fetched for the rectangle he is
-# actually looking at. `Page.captureScreenshot` takes a clip with its own
-# `scale`, independent of the context's device_scale_factor, so this needs no
-# second context and no reload. The economics are the whole argument:
-#
-#   detail patch at 2.5x zoom    178 KB    38 ms
-#   detail patch at 4x zoom       90 KB    18 ms
-#
-# It gets CHEAPER as he zooms further in, because the region shrinks as fast as
-# the scale grows — the patch is always about one screenful. Detail is O(screen)
-# where density is O(page), which is why this scales and raising VIEW_SCALE
-# never will.
-#
-# The client asks for the scale ITS screen can show — stage CSS width x its own
-# devicePixelRatio, over the page width it can see — so a lesser phone asks for
-# less and nothing here has to know about anybody's hardware. Past parity the
-# extra pixels are invisible, so the cap is real and not a guess.
-VIEW_DETAIL_MAX_SCALE = 4.0
-# Higher than a frame's: this is the one capture whose entire job is being read,
-# it is a fraction of a frame's area, and it arrives when he has stopped moving.
-VIEW_DETAIL_QUALITY = 60
-# A backstop on the request, not a tuning knob: clip x scale is under the
-# client's control, and a bad pair should not ask Chrome for a 100-megapixel
-# JPEG on a box that also runs a VM.
-VIEW_DETAIL_MAX_PIXELS = 12_000_000
-# A NATIVE dialog is a dead end in the remote view, by construction: it is
-# browser chrome, not page content, so `page.screenshot` cannot see it and the
-# owner has nothing to tap. Passkeys are the case that bit — Google's sign-in
-# uses WebAuthn conditional UI, which fires the moment an email field is
-# focused: the page dims behind a prompt the owner cannot see, the password
-# step never arrives, and Back does not recover it. Measured in this browser:
-# WebAuthn available = True, conditional mediation available = True.
-#
-# So the capability is REMOVED rather than attempted, and sites fall back to a
-# password — which is the flow the owner can actually complete. This is not a
-# preference about passkeys; it is that offering one here can only ever produce
-# a dead end. If native dialogs are ever surfaced, this goes.
-_NO_NATIVE_CREDENTIAL_UI = """
-try {
-  delete window.PublicKeyCredential;
-  Object.defineProperty(navigator, 'credentials', { get: () => undefined });
-} catch (e) { /* a site that froze navigator keeps its passkeys; nothing to do */ }
-"""
-
-# ON. Turned off for one experiment (2026-10-12): with the switch, the view's
-# tab tells pages this Mac has no passkey support while the window's other
-# tabs say it has (measured), so it was a candidate for why booksy.com refused
-# every sign-in from aish's Chrome. With it off the sign-in was refused all
-# the same, and off is the Google passkey dead end — so it is back.
-VIEW_SUPPRESS_PASSKEYS = True
-
-
-async def _no_native_passkey_ui(owner: _Owner, page: Any) -> None:
-    """Turn off the native passkey dialogs IN THE BROWSER, not in the page.
-
-    The page script above did the job by deleting `PublicKeyCredential` and
-    blanking `navigator.credentials` in every frame — a page that no real
-    Chrome ever presents, and it ran inside hCaptcha's iframe on booksy.com,
-    where every sign-in through the view was challenged while the owner's own
-    tab in the SAME Chrome was not. Chrome's WebAuthn domain with
-    `enableUI: false` keeps both APIs exactly as they are and takes the
-    dialogs away. Measured on a local page: the page sees a function and an
-    object, conditional mediation — the Google sign-in dead end — reports
-    unavailable, and a modal request ends on its own timeout with nothing
-    pressed. The session is kept on the owner: detaching it would hand the
-    dialogs back.
-
-    Falls back to the page script if the domain is refused, because a dead
-    end is worse than a modified page — `owner.view_passkeys` says which."""
-    try:
-        session = await page.context.new_cdp_session(page)
-        await session.send("WebAuthn.enable", {"enableUI": False})
-        owner.view_webauthn = session
-        owner.view_passkeys = "browser"
-    except Exception:  # noqa: BLE001 — see the docstring: degrade, do not dead-end
-        await page.add_init_script(_NO_NATIVE_CREDENTIAL_UI)
-        owner.view_passkeys = "page-script"
-
-
-# The view is DESKTOP, and briefly it was not. Serving the phone's web to a
-# phone-shaped viewport looked obviously right and was wrong for this UI: sites
-# spend the whole first mobile screen on app-install banners and navigation, so
-# a frame arrives carrying nothing and every scroll to reach content costs
-# another round trip. A desktop page carries ~2.7x the content per frame
-# (measured on allegro.pl: 16 400 characters and 114 prices against 7 000 and
-# 61), and the owner zooms into it locally for free.
-#
-# Dropping it also ends an identity split that was never comfortable: allegro.pl
-# answers ANY mobile identity with 403 and zero text, so reads had to stay
-# desktop while the view went mobile, and a session created as a phone but read
-# as a desktop is the mismatch bot-scoring exists to catch. One identity again.
-VIEW_DESKTOP_WIDTH = 1280
-
 # Hosts that needed the browser to be READ (owned here; see web.BROWSER_HOSTS).
 BROWSER_HOSTS: set[str] = set()
-
-VIEW_MIN_W, VIEW_MAX_W = 320, 1920
-VIEW_MIN_H, VIEW_MAX_H = 400, 2400
-
-
-def view_size(width: object, height: object) -> tuple[int, int]:
-    """A DESKTOP-width page, in the SHAPE of the client's stage.
-
-    The client sends the stage it will display in; this scales that shape up to
-    `VIEW_DESKTOP_WIDTH`. Two things follow, and both are the point.
-
-    **Round trips are the scarce resource; zoom is free.** A frame costs 1-3
-    seconds, while zooming and panning happen on the phone and cost nothing. So
-    the job is to maximise information per FRAME, not legibility per pixel —
-    the owner zooms into whatever he wants once it has arrived. Measured on
-    allegro.pl: a 430-wide viewport yields 7 000 characters and 61 prices, a
-    1280-wide one yields 16 400 and 114. Nearly triple the page for one round
-    trip.
-
-    **And a phone-shaped viewport gets the phone's WEB, which is worse here.**
-    Sites spend the first mobile screen on app-install banners and navigation:
-    the owner's screenshot of allegro.pl's mobile home page is a coupon banner,
-    a logo, a promo strip and a bottom nav bar, with no content at all. Reaching
-    anything then costs scroll after scroll, one round trip each.
-
-    Keeping the stage's ASPECT means `object-fit: contain` has nothing to
-    letterbox, so the whole frame is page."""
-    try:
-        # str() first: this arrives straight off a WebSocket, so it may be any
-        # JSON type at all, including a dict.
-        stage_w = int(float(str(width or 0))) or VIEW_WIDTH
-        stage_h = int(float(str(height or 0))) or VIEW_HEIGHT
-    except (TypeError, ValueError):
-        stage_w, stage_h = VIEW_WIDTH, VIEW_HEIGHT
-    stage_w = max(1, stage_w)
-    w = VIEW_DESKTOP_WIDTH
-    h = round(w * (stage_h / stage_w))
-    return (
-        max(VIEW_MIN_W, min(VIEW_MAX_W, w)),
-        max(VIEW_MIN_H, min(VIEW_MAX_H, h)),
-    )
-
-
-# A drag is replayed after the finger lifts, inside one request, so it is
-# bounded: the points a phone samples in a few seconds, and a few seconds.
-VIEW_DRAG_MAX_POINTS = 400
-VIEW_DRAG_MAX_SECONDS = 6.0
-
-
-def drag_steps(path: object) -> list[tuple[float, float, float]]:
-    """The owner's drag as (x, y, wait-before-this-point in seconds).
-
-    The path is his own finger's, in page pixels, with the milliseconds at
-    which each point was sampled — so the replay moves at HIS pace, not at a
-    pace aish invented. Some widgets (a slider puzzle, a drag-to-sort list)
-    watch the movement and not just the endpoints; a teleport from start to
-    finish is not the gesture he made.
-
-    Arrives straight off a WebSocket, so anything malformed is refused rather
-    than guessed at: fewer than two points is not a drag. A path longer than
-    the bounds is thinned or time-compressed, never truncated — the END is
-    where he let go, and it must survive."""
-    if not isinstance(path, list) or len(path) < 2:
-        raise ValueError("a drag needs at least two points")
-    points: list[tuple[float, float, float]] = []
-    for item in path:
-        if (
-            not isinstance(item, (list, tuple))
-            or len(item) != 3
-            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in item)
-            or not all(math.isfinite(v) for v in item)
-        ):
-            raise ValueError("a drag point is [x, y, ms]")
-        x, y, ms = (float(v) for v in item)
-        # Time only runs forward. Allowing it back is what would let one wait
-        # escape the bound below, which is computed from the span.
-        if points and ms < points[-1][2]:
-            raise ValueError("a drag's times must not go backwards")
-        points.append((x, y, ms))
-    if len(points) > VIEW_DRAG_MAX_POINTS:
-        stride = len(points) / (VIEW_DRAG_MAX_POINTS - 1)
-        released = points[-1]
-        points = [points[int(i * stride)] for i in range(VIEW_DRAG_MAX_POINTS - 1)]
-        points.append(released)
-    total = max(0.0, (points[-1][2] - points[0][2]) / 1000)
-    squeeze = VIEW_DRAG_MAX_SECONDS / total if total > VIEW_DRAG_MAX_SECONDS else 1.0
-    steps = [(points[0][0], points[0][1], 0.0)]
-    for (_, _, before), (x, y, ms) in itertools.pairwise(points):
-        steps.append((x, y, max(0.0, (ms - before) / 1000) * squeeze))
-    return steps
-
-
-@dataclass
-class Frame:
-    """One rendered look at the page the owner is driving.
-
-    `width`/`height` are CSS pixels — the coordinate space a tap maps into.
-    The JPEG itself is VIEW_SCALE times that in each axis; the client scales
-    it to fit, and the extra pixels are what survive a zoom."""
-
-    jpeg: bytes
-    url: str
-    title: str
-    width: int = VIEW_WIDTH
-    height: int = VIEW_HEIGHT
-    error: str = ""  # a navigation that failed, so a blank page is never silent
-    focus: dict | None = None  # the field the page has focused, if any
-    nav: int = 0     # documents loaded so far; a change means "reset the zoom"
-    signin: str = ""  # a host a password was just submitted to
-    saved: str = ""   # an origin whose sign-in was just stored (#280)
-    asks_password: bool = False  # is this page putting a password box in front of him?
-    # The page's activity generation AT CAPTURE, so the watcher can ask "has
-    # anything happened since this picture?" rather than "since I last looked".
-    # Paired with `nav` because a navigation resets the counter to zero, which
-    # is a change that would otherwise read as no change at all.
-    gen: int = -1
-    # Was the page ALREADY FINISHED at the moment of capture (#223)? See
-    # `already_finished` for exactly what that claims — it is an observation
-    # made at the shutter, never a promise about the future.
-    settled: bool = False
-    # Requests the site answered with an error since the last frame — see
-    # `failure_report`. Shown to the owner and nowhere else.
-    failures: list[dict] = field(default_factory=list)
-    # The view page's latest console warnings and errors (`ViewConsole`), for
-    # the same eyes only.
-    console: list[str] = field(default_factory=list)
-
-
-async def _frame(
-    owner: _Owner,
-    click: tuple[float, float] | None = None,
-    *,
-    settle: bool = True,
-) -> Frame:
-    """One captured look at the page.
-
-    `settle=False` is the FAST first frame. Waiting for a page to go quiet
-    before showing anything made every interaction feel dead — and it still
-    missed late repaints, because a page that changes AFTER the capture never
-    got another one. So the caller sends a quick frame and then ONE corrected
-    frame if the page moved, which is the shape the owner asked for: "it's fine
-    to show two screenshots… needs to be just once"."""
-    page = owner.view
-    if settle:
-        await _settle(page, probe=lambda: _view_eval(owner, page, _WATCH_JS))
-    else:
-        await page.wait_for_timeout(FIRST_FRAME_MS)
-    # A refusal whose reply is still being read belongs in THIS frame: a page
-    # that already looks finished gets no follow-up frame to carry it later.
-    waited = 0.0
-    while owner.view_failures_pending > 0 and waited < VIEW_FAILURE_WAIT_S:
-        await asyncio.sleep(0.05)
-        waited += 0.05
-    size = page.viewport_size or {"width": VIEW_WIDTH, "height": VIEW_HEIGHT}
-    # BEFORE the screenshot, deliberately. A mutation landing between the two is
-    # then counted as "not in the picture", which costs a redundant capture that
-    # the byte-compare throws away; reading it after would count that mutation as
-    # already shown and lose the frame. Err toward the wasted compare.
-    gen = await _view_eval(owner, page, _WATCH_JS)
-    gen = gen if isinstance(gen, dict) else None
-    # Asked once per frame and reused: `view_act` needs it to tell a successful
-    # sign-in from a failed one, and `view_close` needs it to know which sites
-    # are even candidates for the question.
-    asks_for_a_password = await _has_password_field(page)
-    if asks_for_a_password and (host := host_of(page.url or "")):
-        owner.password_hosts.add(host)
-    frame = Frame(
-        jpeg=await page.screenshot(type="jpeg", quality=VIEW_JPEG_QUALITY),
-        url=page.url or "",
-        title=(await page.title()) or "",
-        width=size["width"],
-        height=size["height"],
-        focus=await _focus_info(
-            page, click, lambda js: _view_eval(owner, page, js, quiet=False)
-        ),
-        nav=owner.navigations,
-        gen=-1 if gen is None else int(gen.get("gen", -1)),
-        asks_password=asks_for_a_password,
-        # Read at the SHUTTER, from the same probe the generation comes from,
-        # so the answer describes the picture that is about to be sent and not
-        # the page a moment later.
-        # A page with child frames is never "already finished": the probe
-        # cannot see inside them, so the watcher must be left to look.
-        settled=_frame_count(page) <= 1 and already_finished(
-            activity=gen, requests_in_flight=owner.view_requests
-        ),
-        failures=list(owner.view_failures),
-        console=owner.view_console.shown(tuple(owner.view_secret_needles)),
-    )
-    # Recorded per NAVIGATION, not per frame: a frame is sent for every tap,
-    # scroll and keystroke, and rewriting the file on each of those would spend
-    # a disk write on a screenshot that went nowhere.
-    if owner.navigations != owner.recorded_nav:
-        owner.recorded_nav = owner.navigations
-        remember_page(frame.url, frame.title, cold=owner.view_cold)
-    return frame
-
-
-def _note_visit(owner: _Owner, url: str) -> None:
-    """Remember a host the owner VISITED. Visiting is not signing in.
-
-    This used to write straight to logins.txt, on the reasoning that gating a
-    merely-visited site errs safe. It does not: browsing to allegro.pl and
-    closing the sheet marked it signed-in, so every later read of the site the
-    whole feature exists for asked for approval — friction on the main path,
-    and a claim about the owner's account that was simply untrue.
-
-    A login is a thing only the owner can confirm, so `view_close` hands back
-    the ones that plausibly WERE one and the UI asks. Nothing here writes the
-    record.
-
-    What it hands back used to be this set — everything visited — and that was
-    the same over-recording mistake in a third costume. Closing a session in
-    which he had read eight sites asked him about eight sites in one batch with
-    a single yes, and the yes wrote all of them: measured, it put netflix.com,
-    airbnb.com, imdb.com and a typo'd imbd.com into `logins.txt`, each of which
-    then costs a Chrome launch and an approval card on every later read of it.
-    Friction on the main path, bought with a false claim about his accounts.
-
-    So this set stays what it is — where the view HAS BEEN, which the recents
-    list wants — and the question is asked from `password_hosts` instead."""
-    host = host_of(url)
-    if host:
-        owner.view_hosts.add(host)
-
-
-def view_open(
-    url: str,
-    *,
-    width: object = None,
-    height: object = None,
-    cold: bool = False,
-    timeout: float = 120.0,
-) -> Frame:
-    """Start a remote view at `url`, sized to the client, and return a frame.
-
-    `cold` drives the SEARCH profile instead of the owner's, which is the only
-    way to sign that profile in: rule 3 of this design is that a session must be
-    created in the browser that will later use it, so copying cookies across
-    from the owner's profile is not an alternative — it is the thing the rule
-    forbids."""
-    reason = unavailable_reason()
-    if reason:
-        raise BrowserUnavailable(reason)
-    # Address OR search, the same as the location box (`as_address`). Before
-    # this the web app sent the typed line straight here and Chrome refused
-    # anything schemeless, so `/browser eon.pl` from the PWA NEVER opened — it
-    # came back `about:blank` with "could not open eon.pl (Error)" while
-    # `/browser https://eon.pl` worked, and only because `command()` normalised
-    # first. The one surface the owner actually uses was the broken one.
-    url = as_address(url)
-    w, h = view_size(width, height)
-
-    async def job(owner: _Owner) -> Frame:
-        return await _open_view(owner, url, w, h, cold=cold)
-
-    return _submit(job, timeout)
-
-
-def _count_navigation(owner: _Owner, page: Any, frame: Any) -> None:
-    """A MAIN-frame navigation replaced the document."""
-    try:
-        if frame == page.main_frame:
-            owner.navigations += 1
-    except Exception:  # noqa: BLE001 — a torn-down page counts nothing
-        pass
-
-
-def _count_requests(owner: _Owner, page: Any) -> None:
-    """Keep a running count of what the view page has on the wire (#223).
-
-    Registered once per view, on the PAGE, which covers its child frames too.
-    Nothing is injected into the document: the count comes from Chrome by way
-    of Playwright, so a page cannot see that it is being counted and a
-    fingerprinting check cannot notice a wrapped `fetch`.
-
-    Deliberately un-bounded and un-timed. The only thing that reads it decides
-    whether to SKIP a watcher, so a count stuck above zero — a long poll, an
-    event stream, a request neither finished nor failed — costs the watcher
-    that would have run anyway, which is exactly today's behaviour."""
-    owner.view_requests = 0
-
-    def started(_request: Any) -> None:
-        owner.view_requests += 1
-
-    def ended(_request: Any) -> None:
-        owner.view_requests = max(0, owner.view_requests - 1)
-
-    page.on("request", started)
-    page.on("requestfinished", ended)
-    page.on("requestfailed", ended)
-
-
-# A refusal a site renders as a sentence on the page often says less than the
-# response it came from: booksy.com shows "Request malformed - Hcaptcha" and
-# nothing else, and the frame cannot show what the server actually answered.
 VIEW_FAILURE_KINDS = frozenset({"document", "xhr", "fetch"})
-VIEW_FAILURE_EXCERPT = 300
-VIEW_FAILURES_KEPT = 5
-VIEW_FAILURE_WAIT_S = 1.5
-WITHHELD_REPLY = "[withheld: the reply contained what you typed]"
-
-
-VIEW_SHAPE_MAX = 400
-TYPED_PASSWORD = "[typed password]"
-VIEW_CONSOLE_KEPT = 8
-WITHHELD_CONSOLE = "[withheld: the message contained what you typed]"
-
-
-class ViewConsole(browse_mod.ConsoleLog):
-    """The view page's console, ROLLING: the latest `VIEW_CONSOLE_KEPT`.
-
-    `ConsoleLog` keeps the first messages of one model action and drops the
-    rest. The view lives for a whole sign-in, and the line that explains a
-    refusal — booksy.com's request layer swallows a failed hCaptcha
-    `execute` into `console.warn("Failed to fetch hCaptcha token due to: …")`
-    and sends the login anyway — arrives late, so here the oldest go."""
-
-    __slots__ = ()
-
-    def note(self, level: str, text: str) -> None:
-        super().note(level, text)
-        del self.lines[:-VIEW_CONSOLE_KEPT]
-
-    def shown(self, needles: tuple[str, ...]) -> list[str]:
-        """Not drained — sent with every frame, as the failures are."""
-        return [
-            WITHHELD_CONSOLE if needles and signin_mod.carries_secret(line, needles)
-            else line
-            for line in self.lines
-        ]
-
-
-def header_shape(headers: dict, needles: tuple[str, ...]) -> str:
-    """A request's headers as names and value lengths — never a value.
-
-    booksy.com sends its hCaptcha token as `x-hcaptcha-token`, and attaches it
-    only when hCaptcha produced one, so whether that NAME is present is the
-    observation. The page's own `x-` headers come first, since a cap that
-    cut them for `accept-language` would cut the one that matters."""
-    if not headers:
-        return "none"
-
-    def secret(text: str) -> bool:
-        return bool(needles) and signin_mod.carries_secret(text, needles)
-
-    names = sorted(headers, key=lambda n: (not str(n).lower().startswith("x-"), str(n)))
-    shape = "{" + ", ".join(
-        f"{'[withheld]' if secret(str(n)) else n}: "
-        f"{TYPED_PASSWORD if secret(str(headers[n])) else f'text({len(str(headers[n]))})'}"
-        for n in names
-    ) + "}"
-    if len(shape) > VIEW_SHAPE_MAX:
-        shape = shape[: VIEW_SHAPE_MAX - 1] + "…"
-    return shape
-
-
-def request_shape(body: str | None, content_type: str, needles: tuple[str, ...]) -> str:
-    """What a request CARRIED, as field names with the kind and length of
-    each value — never a value. Built that way rather than filtered, so there
-    is no value in the output for a redaction to miss: the needles only decide
-    that a field holding a typed password does not even show its length.
-
-    Answers the one question a site's "request malformed" cannot: was the
-    field there, empty, or full?"""
-    if not body:
-        return "no body"
-
-    def secret(text: str) -> bool:
-        return bool(needles) and signin_mod.carries_secret(text, needles)
-
-    def kind(value: Any, depth: int) -> str:
-        if isinstance(value, str):
-            return TYPED_PASSWORD if secret(value) else f"text({len(value)})"
-        if isinstance(value, bool):
-            return "bool"
-        if isinstance(value, (int, float)):
-            return "number"
-        if value is None:
-            return "null"
-        if isinstance(value, list):
-            return f"list({len(value)})"
-        if isinstance(value, dict):
-            if depth >= 3:
-                return f"object({len(value)})"
-            return "{" + ", ".join(
-                f"{'[withheld]' if secret(str(k)) else k}: {kind(v, depth + 1)}"
-                for k, v in value.items()
-            ) + "}"
-        return type(value).__name__
-
-    shape = ""
-    if "json" in content_type or body.lstrip().startswith(("{", "[")):
-        try:
-            shape = kind(json.loads(body), 0)
-        except ValueError:
-            shape = ""
-    if not shape and "x-www-form-urlencoded" in content_type:
-        fields = urllib.parse.parse_qsl(body, keep_blank_values=True)
-        shape = "{" + ", ".join(
-            f"{'[withheld]' if secret(k) else k}: {kind(v, 1)}" for k, v in fields
-        ) + "}"
-    if not shape:
-        shape = f"{len(body)} bytes of {content_type or 'unknown type'}"
-    if len(shape) > VIEW_SHAPE_MAX:
-        shape = shape[: VIEW_SHAPE_MAX - 1] + "…"
-    return shape
-
-
-def failure_report(
-    method: str, url: str, status: int, body: str, needles: tuple[str, ...],
-    sent: str = "", headers: str = "",
-) -> dict:
-    """One refused request, as he may see it: method, where, status, and the
-    opening of what the site said back.
-
-    **The query is dropped**, because it is where tokens and identifiers ride.
-    **A reply that carries the password he typed is withheld whole**, in any
-    spelling `signin.carries_secret` knows: a site that echoes the form back in
-    its error would otherwise put the password on the phone's screen."""
-    parsed = urllib.parse.urlsplit(url)
-    where = f"{parsed.scheme}://{parsed.netloc}{parsed.path}" if parsed.netloc else ""
-    said = " ".join(body.split())[:VIEW_FAILURE_EXCERPT]
-    if needles and (
-        signin_mod.carries_secret(said, needles) or signin_mod.carries_secret(body, needles)
-    ):
-        said = WITHHELD_REPLY
-    return {
-        "method": method, "where": where, "status": int(status), "said": said,
-        "sent": sent, "headers": headers,
-    }
-
-
-def _site(host: str) -> str:
-    """The last two labels — enough to tell booksy.com's own API from a
-    tracker, which is all the keep policy asks."""
-    return ".".join(host.split(".")[-2:])
-
-
-def keep_failures(failures: list[dict], page_url: str) -> list[dict]:
-    """At most `VIEW_FAILURES_KEPT`, evicting ANOTHER site's refusals first.
-
-    A tracker that 4xxs is noise beside the page's own login call, and keeping
-    simply the newest let five analytics failures push the one that mattered
-    out before he ever saw it."""
-    kept = list(failures)
-    own = _site(host_of(page_url) or "")
-    while len(kept) > VIEW_FAILURES_KEPT:
-        foreign = [
-            i for i, f in enumerate(kept)
-            if _site(host_of(f["where"]) or "") != own
-        ]
-        del kept[foreign[0] if foreign else 0]
-    return kept
-
-
-def _watch_failures(owner: _Owner, page: Any) -> None:
-    """Collect what the site refused on the view page, for the next frame.
-
-    Observed from outside the page, as `_count_requests` is: nothing is
-    injected, so the page cannot tell. Documents, fetch and XHR from any
-    origin — an image or a font that 404s says nothing he can act on — with
-    the page's own site kept in preference to others (`keep_failures`)."""
-
-    async def note(response: Any) -> None:
-        try:
-            request = response.request
-            try:
-                body = await response.text()
-            except Exception:  # noqa: BLE001 — the status alone is still evidence
-                body = ""
-            needles = tuple(owner.view_secret_needles)
-            try:
-                sent = request_shape(
-                    request.post_data,
-                    str((request.headers or {}).get("content-type", "")),
-                    needles,
-                )
-            except Exception:  # noqa: BLE001 — an unreadable body is said plainly
-                sent = "body could not be read"
-            try:
-                # ALL headers: the plain `headers` property leaves out what
-                # Chrome adds below the page, and a missing name must mean the
-                # page did not send it, not that aish did not look.
-                headers = header_shape(await request.all_headers(), needles)
-            except Exception:  # noqa: BLE001
-                headers = "headers could not be read"
-            report = failure_report(
-                request.method, response.url, response.status, body, needles,
-                sent=sent if request.method != "GET" else "", headers=headers,
-            )
-            owner.view_failures = keep_failures(
-                [*owner.view_failures, report], page.url or ""
-            )
-        except Exception:  # noqa: BLE001 — a reply aish cannot read says nothing
-            pass
-        finally:
-            owner.view_failures_pending = max(0, owner.view_failures_pending - 1)
-
-    def seen(response: Any) -> None:
-        with contextlib.suppress(Exception):
-            if response.status >= 400 and (
-                response.request.resource_type in VIEW_FAILURE_KINDS
-            ):
-                owner.view_failures_pending += 1
-                asyncio.ensure_future(note(response))
-
-    page.on("response", seen)
-
-
-async def _note_dialog(owner: _Owner, dialog: Any) -> None:
-    owner.notice = f"the page said: {dialog.message[:200]}"
-    try:
-        await dialog.dismiss()
-    except Exception:  # noqa: BLE001 — already gone
-        pass
-
-
-async def _refuse_upload(owner: _Owner, chooser: Any) -> None:
-    owner.notice = (
-        "this page asked to upload a file — the picker is a native dialog on "
-        "the Mac and cannot be shown here, so it was cancelled"
-    )
-    try:
-        await chooser.set_files([])
-    except Exception:  # noqa: BLE001 — cancelling a dead chooser is fine
-        pass
-
-
-async def _open_view(
-    owner: _Owner, url: str, w: int, h: int, *, cold: bool = False
-) -> Frame:
-    # A KNOWN viewport, so a tap at (x, y) in the PWA means that point
-    # here. The read context uses the real window size and cannot give
-    # that, so the view gets its own — and Chrome locks the profile, so
-    # the read context has to let go first.
-    await owner.close_now()
-    args = [f"--window-size={w},{h}", "--window-position=-4000,-4000"]
-    viewport = {"width": w, "height": h}
-    open_context = owner.cold_context if cold else owner.context
-    context = await open_context(
-        args=args, viewport=viewport, device_scale_factor=VIEW_SCALE
-    )
-    owner.view_cold = cold
-    page = await context.new_page()
-    owner.navigations = 0
-    page.on("framenavigated", lambda f: _count_navigation(owner, page, f))
-    if VIEW_SUPPRESS_PASSKEYS:
-        await _no_native_passkey_ui(owner, page)
-    # Native dialogs the owner cannot see either. Playwright DISMISSES these by
-    # default, silently — so a login that asks "leave site?" or alerts an error
-    # would vanish without trace. Accepting and reporting at least leaves the
-    # words on screen.
-    page.on("dialog", lambda d: asyncio.ensure_future(_note_dialog(owner, d)))
-    # A file chooser opens a native picker on a Mac nobody is sitting at, which
-    # would simply hang. Refuse it and say so.
-    page.on("filechooser", lambda c: asyncio.ensure_future(_refuse_upload(owner, c)))
-    _count_requests(owner, page)
-    owner.view_failures = []
-    owner.view_failures_pending = 0
-    owner.view_secret_needles = []
-    owner.view_console = ViewConsole()
-    _watch_failures(owner, page)
-    _watch_console(page, owner.view_console)
-    owner.view = page
-    owner.view_hosts = set()
-    owner.view_touched = time.monotonic()
-    failed = ""
-    try:
-        await page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
-    except Exception as exc:  # noqa: BLE001 — reported, never silently blank
-        # A goto that throws navigates NOWHERE, so the page is still
-        # about:blank — and screenshotting that presented a white rectangle
-        # and an empty address bar as though the view had opened. The owner
-        # reasonably read it as the feature being broken.
-        failed = f"could not open {url} ({type(exc).__name__})"
-    owner.view_touched = time.monotonic()
-    _note_visit(owner, page.url)
-    frame = await _frame(owner)
-    frame.error = failed
-    return frame
-
-
-def view_activity(timeout: float = 10.0) -> dict | None:
-    """How active the open view is RIGHT NOW — cheap enough to poll.
-
-    A few milliseconds and not one byte over the wire, which is the whole point:
-    it lets the server ask often and capture rarely. Carries `nav` so the caller
-    can tell a reset counter (a navigation) from a still one.
-
-    None when there is no view or the page will not answer."""
-
-    if _no_browser_yet():
-        return None
-
-    async def job(owner: _Owner) -> dict | None:
-        page = owner.view
-        if page is None:
-            return None
-        state = await _view_eval(owner, page, _WATCH_JS)
-        if not isinstance(state, dict):
-            return None
-        state["nav"] = owner.navigations
-        state["frames"] = _frame_count(page)
-        owner.view_touched = time.monotonic()
-        return state
-
-    try:
-        return _submit(job, timeout)
-    except Exception:  # noqa: BLE001 — a probe that fails is a probe that cannot tell
-        return None
-
-
-def view_settled_frame(timeout: float = 30.0) -> Frame | None:
-    """Capture again once the page has gone quiet, or None if there is no view.
-
-    The WATCHER's capture. Its job is to be right rather than prompt; the caller
-    only forwards it if it actually differs from what was shown. It still
-    settles even though the watcher asks for it only once the probe has said the
-    page is quiet, because the probe cannot answer DURING a navigation — and
-    that is exactly when an unsettled capture would return a white rectangle and
-    present it as the page."""
-
-    if _no_browser_yet():
-        return None
-
-    async def job(owner: _Owner) -> Frame | None:
-        if owner.view is None:
-            return None
-        return await _frame(owner)
-
-    try:
-        return _submit(job, timeout)
-    except Exception:  # noqa: BLE001 — a follow-up that fails just does not arrive
-        return None
-
-
-@dataclass
-class Detail:
-    """A sharp re-capture of ONE rectangle of the page already on screen.
-
-    Carries the rect it covers, in the same CSS pixels a tap maps into, because
-    the client positions it by page coordinates rather than by screen ones —
-    which is what keeps it aligned while he goes on panning."""
-
-    jpeg: bytes
-    x: int
-    y: int
-    width: int
-    height: int
-    # The scale actually CAPTURED, after clamping — not the one asked for. The
-    # client decides from this whether a later, deeper zoom still needs a trip,
-    # and it must not decide that from its own request.
-    scale: float = 1.0
-    nav: int = 0
-
-
-def detail_request(
-    x: object, y: object, width: object, height: object, scale: object,
-    view_w: int, view_h: int,
-) -> tuple[int, int, int, int, float]:
-    """Clamp a detail request to the page and to what is worth capturing.
-
-    Pure, so the clamping is testable without a browser. The rect is pulled
-    inside the viewport rather than rejected: a rounding error at the edge of a
-    zoomed page should cost a few pixels of coverage, not the whole capture."""
-    def num(v: object, fallback: float = 0.0) -> float:
-        try:
-            return float(str(v))
-        except (TypeError, ValueError):
-            return fallback
-
-    s = max(1.0, min(VIEW_DETAIL_MAX_SCALE, num(scale, 1.0)))
-    w = max(16.0, min(float(view_w), num(width, view_w)))
-    h = max(16.0, min(float(view_h), num(height, view_h)))
-    rx = max(0.0, min(float(view_w) - w, num(x)))
-    ry = max(0.0, min(float(view_h) - h, num(y)))
-    # Shrink the SCALE, never the rect: a smaller rect would silently cover
-    # less of what he is looking at, while a smaller scale only means the patch
-    # is less sharp than his screen could show — degradation he can see past.
-    if w * h * s * s > VIEW_DETAIL_MAX_PIXELS:
-        s = max(1.0, (VIEW_DETAIL_MAX_PIXELS / (w * h)) ** 0.5)
-    return int(rx), int(ry), int(w), int(h), s
-
-
-def view_detail(
-    x: object, y: object, width: object, height: object, scale: object,
-    timeout: float = 30.0,
-) -> Detail | None:
-    """Re-capture one rectangle at the resolution the client's screen can show.
-
-    None when there is no view — a missing detail patch is a blurry patch, not
-    an error: the frame underneath it is still the page. Deliberately does NOT
-    settle. The page has not been touched; this is the same paint at more
-    pixels, and waiting would turn a sharpening into an interaction."""
-
-    async def job(owner: _Owner) -> Detail | None:
-        page = owner.view
-        if page is None:
-            return None
-        size = page.viewport_size or {"width": VIEW_WIDTH, "height": VIEW_HEIGHT}
-        rx, ry, w, h, s = detail_request(
-            x, y, width, height, scale, size["width"], size["height"]
-        )
-        owner.view_touched = time.monotonic()
-        # Straight to CDP: Playwright's screenshot() has no per-clip scale, and
-        # the scale is the entire point — the context's own density is what was
-        # not enough. Detached rather than cached, so a view that is torn down
-        # underneath leaves nothing attached to a dead target.
-        session = await page.context.new_cdp_session(page)
-        try:
-            shot = await session.send(
-                "Page.captureScreenshot",
-                {
-                    "format": "jpeg",
-                    "quality": VIEW_DETAIL_QUALITY,
-                    "clip": {"x": rx, "y": ry, "width": w, "height": h, "scale": s},
-                },
-            )
-        finally:
-            with contextlib.suppress(Exception):
-                await session.detach()
-        return Detail(
-            jpeg=base64.b64decode(shot["data"]),
-            x=rx, y=ry, width=w, height=h, scale=s,
-            nav=owner.navigations,
-        )
-
-    try:
-        return _submit(job, timeout)
-    except Exception:  # noqa: BLE001 — see the docstring: no patch, no error
-        return None
-
-
-def view_act(action: str, **kwargs: Any) -> Frame:
-    """Apply one interaction to the open view and return the resulting frame.
-
-    Keystrokes are NEVER logged or traced anywhere in this path — the owner
-    types real passwords through it."""
-
-    async def job(owner: _Owner) -> Frame:
-        page = owner.view
-        if page is None:
-            # NOTHING the owner can ask for should answer "no remote view is
-            # open". That is a statement about aish's bookkeeping, not about
-            # what he wanted — and he met it after the 15-minute idle reaper
-            # collected a view he was still looking at, on a page that was
-            # still on his screen. Whatever he asked for, reopen and do it.
-            target = str(kwargs.get("url") or owner.last_url or "")
-            if not target:
-                raise BrowserUnavailable(
-                    "the browser has nothing open — type an address above"
-                )
-            if not target.startswith(("http://", "https://")):
-                target = "https://" + target
-            vw, vh = view_size(kwargs.get("width"), kwargs.get("height"))
-            frame = await _open_view(owner, target, vw, vh)
-            # A tap or a scroll aimed at the OLD page would land somewhere
-            # arbitrary on the freshly loaded one, so reopening is where it
-            # stops: he sees the page again and acts on what he can see.
-            return frame
-        clicked: tuple[float, float] | None = None
-        if action == "click":
-            clicked = (float(kwargs["x"]), float(kwargs["y"]))
-            await page.mouse.click(*clicked)
-        elif action in ("fill", "clear"):
-            # REAL KEYSTROKES, not Playwright fill(). fill() dispatches one
-            # `input` event and no key events at all, which breaks
-            # keystroke-listening widgets — and breaks 2FA code boxes outright,
-            # the six one-character inputs that advance focus on each keyup:
-            # fill() would drop "123456" into box one. Typing over a selection
-            # fires exactly the events typing always fires, in any iframe,
-            # against whatever is focused — no element handle to go stale.
-            await page.keyboard.press("ControlOrMeta+a")
-            if action == "clear":
-                await page.keyboard.press("Delete")
-            else:
-                text = str(kwargs.get("text", ""))
-                if text:
-                    await page.keyboard.type(text, delay=12)
-                else:
-                    await page.keyboard.press("Delete")
-                # Recorded BEFORE the submit keystroke: a fast navigation would
-                # otherwise increment `navigations` first, making the
-                # after-the-password test false and silently losing the
-                # question.
-                if kwargs.get("secret"):
-                    owner.view_secret_needles.extend(signin_mod.secret_needles(text))
-                    # A password went into THIS host — remember which, so the
-                    # sign-in question can name it, here and now.
-                    owner.pending_signin = host_of(page.url)
-                    owner.pending_nav = owner.navigations
-                    _hold_credential(owner, page.url, text, kwargs.get("remember"))
-                else:
-                    # The identifier is typed on a different keystroke, and in
-                    # a two-step form on a different PAGE. Whatever ordinary
-                    # field he filled last at this origin is the candidate.
-                    _hold_identifier(owner, page.url, text)
-                if kwargs.get("submit"):
-                    await page.keyboard.press("Enter")
-        elif action == "type":
-            await page.keyboard.type(str(kwargs.get("text", "")), delay=12)
-        elif action == "key":
-            await page.keyboard.press(str(kwargs.get("key", "Enter")))
-        elif action == "choose":
-            # select_option fires `change`, which is what a site listens for —
-            # typing into a <select> would do nothing at all.
-            await page.select_option(":focus", str(kwargs.get("value", "")))
-        elif action == "resize":
-            # The sheet changed shape — a rotation, or a keyboard opening. The
-            # page is re-laid-out rather than the frame being stretched, so a
-            # responsive site can switch layout with it.
-            rw, rh = view_size(kwargs.get("width"), kwargs.get("height"))
-            await page.set_viewport_size({"width": rw, "height": rh})
-        elif action == "scroll":
-            # AT THE FINGER. A wheel lands on whatever is under the mouse, and
-            # the mouse sat wherever the last tap left it — so a swipe over a
-            # widget's own scrolling panel scrolled something else entirely.
-            at = kwargs.get("at")
-            if (
-                isinstance(at, (list, tuple)) and len(at) == 2
-                and all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                        and math.isfinite(v) for v in at)
-            ):
-                await page.mouse.move(float(at[0]), float(at[1]))
-            await page.mouse.wheel(0, float(kwargs.get("dy", 600)))
-        elif action == "drag":
-            # Press, move, release — the one gesture a tap and a swipe cannot
-            # make, and what a slider or drag-the-piece check asks for. It is
-            # his hand relayed point for point; aish decides nothing about
-            # where it goes.
-            steps = drag_steps(kwargs.get("path"))
-            x, y, _ = steps[0]
-            await page.mouse.move(x, y)
-            await page.mouse.down()
-            try:
-                for x, y, wait in steps[1:]:
-                    if wait:
-                        await asyncio.sleep(wait)
-                    await page.mouse.move(x, y)
-            finally:
-                # Never leave the button held: a page that saw a down and no
-                # up treats every later tap as part of the same drag.
-                await page.mouse.up()
-        elif action == "back":
-            try:
-                await page.go_back(wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
-            except Exception:  # noqa: BLE001 — nothing to go back to is not an error
-                pass
-        elif action == "goto":
-            target = as_address(str(kwargs.get("url", "")))
-            await page.goto(target, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
-        elif action == "refresh":
-            # RELOAD, not merely re-capture. It was a no-op that just took a
-            # fresh screenshot, so the button labelled reload did not reload —
-            # and, since nothing navigated, the zoom never reset either.
-            await page.reload(wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
-        else:
-            raise ValueError(f"unknown view action {action!r}")
-        owner.view_touched = time.monotonic()
-        owner.last_url = page.url or owner.last_url
-        _note_visit(owner, page.url)
-        frame = await _frame(owner, clicked, settle=False)
-        # The page moved after a password went in AND is no longer asking for
-        # one. Both halves matter: navigation alone is nearly always true —
-        # a failed login redirects back to the form with ?error=1, and so does
-        # a reload, a Back, or him giving up and browsing somewhere else twenty
-        # minutes later, since nothing clears the flag until it fires. That was
-        # tolerable while this only ASKED a human a question they could
-        # dismiss; it is not tolerable now that it also decides whether a
-        # password is written to the Keychain, where a wrong one would burn the
-        # one permitted attempt at every lapse.
-        if (
-            owner.pending_signin
-            and owner.navigations > owner.pending_nav
-            and not frame.asks_password
-        ):
-            frame.signin = owner.pending_signin
-            # OBSERVED, not asked. A password went in, the page moved, and it
-            # has stopped asking for one — that is a sign-in, and there is
-            # nothing left for a human to confirm about it.
-            _note_view_sign_in(owner, page.url)
-            owner.signed_in_here.add(owner.pending_signin)
-            owner.password_hosts.discard(owner.pending_signin)
-            owner.pending_signin = ""
-            frame.saved = _save_held_credential(owner)
-        if owner.notice:
-            frame.error = owner.notice
-            owner.notice = ""
-        return frame
-
-    return _submit(job, 120.0)
 
 
 # --------------------------------------------------- the model's own session

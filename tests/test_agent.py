@@ -13685,9 +13685,9 @@ class TestWhatCanBecomeModelVisibleImageContent:
     # and nothing it produces ever reaches a provider request (#352).
     ATTACH_EXEMPT = {("rules.py", "past_turns"), ("explain.py", "_messages")}
     PRODUCE_SITES = {
-        ("agent.py", "_show_image"),  # a picture the model asked to display
-        ("agent.py", "_read_media"),  # frames decoded out of a recording (#215)
-        ("agent.py", "_read_pdf"),  # rasterised pages of a document
+        ("agent_media.py", "show_image"),  # a picture the model asked to display
+        ("agent_media.py", "read_media"),  # frames decoded out of a recording (#215)
+        ("agent_media.py", "read_pdf"),  # rasterised pages of a document
     }
 
     @staticmethod

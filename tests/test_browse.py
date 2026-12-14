@@ -1766,7 +1766,7 @@ class TestSectionAddressedReads:
         assert "rozmowy" not in out
 
     def test_the_act_gate_treats_sections_as_a_read(self):
-        source = open("aish/agent.py", encoding="utf-8").read()
+        source = open("aish/agent_gates.py", encoding="utf-8").read()
         assert '("read", "sections")' in source
 
 
@@ -5409,10 +5409,11 @@ class TestATagsWriterAndItsReadersHaveTheSameReach:
         import pathlib
         import re
 
+        from aish import browse_scripts, browser_signin
         from aish import browser as browser_module
 
         text = extra
-        for module in (browse, browser_module):
+        for module in (browse, browse_scripts, browser_module, browser_signin):
             text += pathlib.Path(module.__file__).read_text()
         return set(re.findall(r"data-aish-[a-z-]+", text))
 

@@ -1,6 +1,12 @@
 # The browser — reading pages a fetch cannot read, and driving one by hand (#221)
 
-`browser.py`, `web._browser_read`, `Agent._login_gate`, `server._browser_view`, `aish/static/app.js` `[BROWSER-VIEW-*]`.
+`browser.py`, `browser_view.py`, `browser_signin.py`, `browse.py`, `browse_dates.py`, `browse_scripts.py`, `web._browser_read`, `Agent._login_gate`, `server._browser_view`, `aish/static/app.js` `[BROWSER-VIEW-*]`.
+
+Extracted helper modules (Phase 0C):
+- `browser_view.py`: `/browser` live view capture, pointer/input forwarding, recents persistence, download staging, and session state helpers.
+- `browser_signin.py`: observed login-page handling, `signin.py` replay integration, passkey/credential suppression, and search-profile login recording.
+- `browse_dates.py`: date-picker detection, month-stem parsing, and calendar stepping helpers.
+- `browse_scripts.py`: injected page JavaScript (`CONTROLS_JS`, `_LINKS_JS`, `_WATCH_JS`, settle probes) and DOM extraction helpers.
 
 **Start here if you are new to this file.** Two capabilities share one Chrome and one profile: `read_url` escalates to it when a fetch cannot read a page, and the owner drives it by hand from his phone (`/browser`). The rules that govern almost every decision below are these four, and most mistakes here have been a failure to apply one of them:
 
