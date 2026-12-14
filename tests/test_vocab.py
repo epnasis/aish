@@ -166,6 +166,12 @@ class TestTheCountingChangedNoMatching:
         # ever fail there. It cards now; the `processes` tool answers it.
         # A command list, not a word list.
         "aish/approval.py:SAFE_COMMANDS": {"added": [], "removed": ["ps"]},
+        # #443: close unsafe write/upload/config/exec flags on curl, wget,
+        # git, sed, yq, qrencode, tar (command/flag list, not prose words).
+        "aish/approval.py:UNSAFE_FLAGS": {
+            "added": ["curl", "wget", "git", "sed", "yq", "qrencode", "tar"],
+            "removed": [],
+        },
     }
 
     #: A file whose before-picture is not the global baseline: it did not
@@ -224,6 +230,17 @@ class TestTheCountingChangedNoMatching:
         "aish/mailcases.py:_STEM_ALTERNATIONS": [("k", "c"), ("g", "dz"), ("ch", "sz"),
                                                  ("r", "rz"), ("t", "ci"), ("d", "dzi"),
                                                  ("ł", "l")],
+        # #443: command-name lists preventing bare 1-token prefix rules and
+        # runner inline-exec escapes in approval.py (not prose word lists).
+        "aish/approval.py:MULTI_SUBCOMMAND_CLIS": [
+            "git", "gh", "uv", "uvx", "docker", "podman", "kubectl", "aws", "az",
+            "gcloud", "npm", "pnpm", "yarn", "brew", "cargo", "pip", "pip3",
+            "pipx", "poetry",
+        ],
+        "aish/approval.py:BARE_PREFIX_FORBIDDEN": [
+            "sed", "curl", "wget", "yq", "qrencode", "tar",
+        ],
+        "aish/approval.py:_RUNNER_PREFIXES": ["uv", "uvx", "pipx", "poetry", "npx"],
     }
 
     @staticmethod

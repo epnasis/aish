@@ -33,7 +33,11 @@ def _poll_state_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setenv("AISH_STATE_DIR", str(tmp_path))
 
 
-def gmail_msg(from_hdr=OWNER, subject="Hello", auth="dmarc=pass"):
+def gmail_msg(
+    from_hdr=OWNER,
+    subject="Hello",
+    auth="mx.google.com; dmarc=pass header.from=wenda.eu",
+):
     return {"payload": {"headers": [
         {"name": "From", "value": from_hdr},
         {"name": "Subject", "value": subject},
@@ -141,11 +145,21 @@ class TestSkips:
         assert gws.processed_ids() == ["m1"]  # …but never re-checked either
 
     def test_dmarc_fail_marks_processed_without_trigger(self):
-        gws = FakeGws({"m1": gmail_msg(auth="spf=pass dmarc=fail")})
+        gws = FakeGws({"m1": gmail_msg(auth="mx.google.com; spf=pass dmarc=fail")})
         post = FakePost()
         assert poll(gws, post) == 0
         assert post.calls == []
         assert gws.processed_ids() == ["m1"]
+
+    def test_forged_authserv_and_spoofed_display_name_rejected(self):
+        spoofed_auth = gmail_msg(auth="evil.example; dmarc=pass header.from=wenda.eu")
+        spoofed_from = gmail_msg(from_hdr="pawel@wenda.eu <attacker@evil.com>")
+        spoofed_suffix = gmail_msg(from_hdr="pawel@wenda.eu@evil.com")
+        gws = FakeGws({"m1": spoofed_auth, "m2": spoofed_from, "m3": spoofed_suffix})
+        post = FakePost()
+        assert poll(gws, post) == 0
+        assert post.calls == []
+        assert sorted(gws.processed_ids()) == ["m1", "m2", "m3"]
 
 
 class TestTrigger:

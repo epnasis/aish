@@ -41,6 +41,7 @@ import would be the one thing that did not.
 """
 
 import os
+import stat
 from pathlib import Path
 
 DEFAULT_CONFIG_HOME = Path.home() / ".config" / "aish"
@@ -53,3 +54,68 @@ def config_home() -> Path:
 
 def state_home() -> Path:
     return Path(os.environ.get("AISH_STATE_DIR") or DEFAULT_STATE_HOME)
+
+
+def ensure_private_dir(path: Path) -> Path:
+    """Create `path` and any missing parent dirs inside `state_home`/`config_home`
+    with owner-only mode `0o700` (#455)."""
+    from . import files
+
+    roots = (state_home(), config_home())
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for candidate in (path, *path.parents):
+        try:
+            in_managed = any(files.contains_fence(root, candidate) for root in roots)
+            mode = stat.S_IMODE(candidate.stat(follow_symlinks=False).st_mode)
+            if candidate == path or in_managed:
+                if mode != 0o700:
+                    os.chmod(candidate, 0o700)
+            resolved = candidate.resolve()
+            if any(resolved == r.resolve() for r in roots):
+                break
+        except OSError:
+            break
+    return path
+
+
+def tighten_private_tree(root: Path) -> tuple[int, int]:
+    """Strip group/other permissions from an existing private tree (#455).
+
+    Skips symlinks (`follow_symlinks=False`) and preserves owner execute bits on
+    regular files so helper binaries/scripts keep running. Best-effort per
+    entry so an unreadable foreign file never blocks startup."""
+    if not root.exists() or root.is_symlink():
+        return (0, 0)
+    dirs_fixed = files_fixed = 0
+    try:
+        root_mode = stat.S_IMODE(root.stat(follow_symlinks=False).st_mode)
+        if root_mode & 0o077:
+            os.chmod(root, 0o700)
+            dirs_fixed += 1
+    except OSError:
+        return (0, 0)
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        for name in dirnames:
+            p = base / name
+            try:
+                if p.is_symlink():
+                    continue
+                mode = stat.S_IMODE(p.stat(follow_symlinks=False).st_mode)
+                if mode & 0o077:
+                    os.chmod(p, 0o700)
+                    dirs_fixed += 1
+            except OSError:
+                continue
+        for name in filenames:
+            p = base / name
+            try:
+                if p.is_symlink():
+                    continue
+                mode = stat.S_IMODE(p.stat(follow_symlinks=False).st_mode)
+                if mode & 0o077:
+                    os.chmod(p, mode & ~0o077)
+                    files_fixed += 1
+            except OSError:
+                continue
+    return (dirs_fixed, files_fixed)

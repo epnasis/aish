@@ -9204,6 +9204,16 @@ class TestScheduledRuns:
         (directory / "eon-invoices.json").write_text(json.dumps(body), encoding="utf-8")
 
     def _client(self, app_env, responses, **kwargs):
+        directory = schedule_module.automations_dir()
+        if directory.is_dir():
+            for p in directory.glob("*.json"):
+                try:
+                    text = p.read_text(encoding="utf-8")
+                    raw = json.loads(text)
+                    if isinstance(raw, dict) and isinstance(raw.get("id"), str):
+                        schedule_module.admit_task(Path(app_env["state_dir"]), raw["id"], text)
+                except (OSError, UnicodeDecodeError, ValueError):
+                    pass
         client, chat = make_client(app_env, responses, token="secret", **kwargs)
         server = client.app.state.server
         sched, server.scheduler = server.scheduler, None  # startup must not run it

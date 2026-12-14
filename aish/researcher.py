@@ -299,6 +299,11 @@ class _Research:
             )
 
     def _search(self, query: str) -> str:
+        if secrets.index_unreadable():
+            return self._refuse(
+                web.PUBLIC_SECRET_INDEX_UNREADABLE, "web_search",
+                "the stored-secret index could not be read; refusing to search.",
+            )
         if secrets.contains(query):
             return self._refuse(
                 web.PUBLIC_CARRIES_SECRET, "web_search",

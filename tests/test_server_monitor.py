@@ -61,19 +61,30 @@ def write_monitor(**extra):
 
 
 class Harness:
-    def __init__(self, app_env, monkeypatch, responses, **kwargs):
+    def __init__(self, app_env, monkeypatch, responses, *, admit=True, **kwargs):
         self.pushes: list[tuple[str, str]] = []
         monkeypatch.setattr(server_module.notify, "configured", lambda: True)
         monkeypatch.setattr(
             server_module.notify, "pushover",
             lambda title, body, **_k: self.pushes.append((title, body)) or True,
         )
+        self.state_dir = Path(app_env["state_dir"])
+        if admit:
+            directory = schedule_module.automations_dir()
+            if directory.is_dir():
+                for p in directory.glob("*.json"):
+                    try:
+                        text = p.read_text(encoding="utf-8")
+                        raw = json.loads(text)
+                        if isinstance(raw, dict) and isinstance(raw.get("id"), str):
+                            schedule_module.admit_task(self.state_dir, raw["id"], text)
+                    except (OSError, UnicodeDecodeError, ValueError):
+                        pass
         self.client, self.chat = make_client(app_env, responses, token="secret", **kwargs)
         self.server = self.client.app.state.server
         self.sched, self.server.scheduler = self.server.scheduler, None
         self.now = DAY1
         self.sched.clock = lambda: self.now
-        self.state_dir = Path(app_env["state_dir"])
 
     def __enter__(self):
         self.client.__enter__()

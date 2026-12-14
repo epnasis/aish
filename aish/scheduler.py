@@ -548,22 +548,29 @@ class Scheduler:
 
     async def _reload_if_changed(self) -> None:
         directory = self.directory()
-        current = await asyncio.to_thread(schedule.signature, directory)
-        if current == self._signature:
+        dir_sig, adm_sig = await asyncio.to_thread(
+            lambda: (schedule.signature(directory), schedule.admitted_signature(self.state_dir))
+        )
+        current_key = (dir_sig, adm_sig)
+        if current_key == self._signature:
             return
         now = self.clock()
         # The deny list is a file read too, so it is read inside the thread.
         loaded = await asyncio.to_thread(
             lambda: schedule.load_tasks(
-                directory, deny_prefixes=list(self.deny_prefixes()), as_of=now
+                directory,
+                deny_prefixes=list(self.deny_prefixes()),
+                as_of=now,
+                state_dir=self.state_dir,
+                require_admission=True,
             )
         )
-        self._signature = current
+        self._signature = current_key
         self.tasks = loaded.tasks
         self.problems = loaded.problems
         assert self._state is not None
         self._state.problems = [{"path": p.path, "error": p.error} for p in loaded.problems]
-        mtimes = {name: mtime for name, mtime, _size in current}
+        mtimes = {name: mtime for name, mtime, _size in dir_sig}
         self._note_cron_schedules(mtimes, now)
         await asyncio.to_thread(self._remove_orphan_snapshots, directory, set(mtimes))
         for problem in loaded.problems:

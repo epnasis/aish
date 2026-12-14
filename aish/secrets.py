@@ -34,10 +34,12 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 import time
 import unicodedata
 from pathlib import Path
 
+from . import atomic_write
 from .paths import state_home
 
 SERVICE = "aish"
@@ -94,6 +96,13 @@ MIN_MATCH = 8
 
 class SecretError(RuntimeError):
     pass
+
+
+class SecretIndexUnreadable(SecretError):
+    """The stored-secret index exists and could not be read."""
+
+
+_warned_unreadable_indexes: set[str] = set()
 
 
 def valid_name(name: str) -> bool:
@@ -211,25 +220,38 @@ def delete_signin(origin: str) -> bool:
     return proc.returncode == 0
 
 
-def names() -> list[str]:
-    """Names of stored secrets (from the state-dir index), sorted.
+def names_strict() -> list[str]:
+    """Names of stored secrets, raising on an existing unreadable index (#356)."""
+    return _read_index(names_index())
 
-    **This one SWALLOWS an unreadable index, unlike `personal_names` (#353).**
-    The stored-secret list feeds `scrub`, which runs over every tool result and
-    every console line, so a raise here turns a file-permission glitch into a
-    failed turn on every call. The trade is genuinely different from the
-    declared-value fence's: `scrub` degrades REDACTION, while `personal_names`
-    decides a PERMISSION, and only the second can be silently granted.
 
-    **What that leaves open, said rather than left to be found:** `contains`
-    reads this list too, and it is a gate input (arm 3 of `_value_finding`, the
-    stored-secret arm of `_driven_finding`, `_command_has_a_secret`). An index
-    that exists and cannot be read therefore disarms those arms silently — the
-    same fault as #353 item 1, one namespace over, with a blast radius that
-    makes the same fix wrong. It is NOT fixed here and is not claimed to be."""
+def index_unreadable() -> str | None:
+    """Error string when `names_index()` exists and cannot be read; None
+    when readable or absent (#356)."""
     try:
-        return _read_index(names_index())
-    except (OSError, ValueError):
+        names_strict()
+        return None
+    except (OSError, ValueError) as exc:
+        return str(exc)
+
+
+def names() -> list[str]:
+    """Best-effort names of stored secrets for display redaction (`scrub`).
+
+    Swallows an unreadable index so redaction never breaks a turn, while
+    surfacing the fault once per path to stderr (#356). Gate callers must use
+    `names_strict()`, `index_unreadable()`, or `contains_strict()` instead."""
+    index = names_index()
+    try:
+        return _read_index(index)
+    except (OSError, ValueError) as exc:
+        key = str(index)
+        if key not in _warned_unreadable_indexes:
+            _warned_unreadable_indexes.add(key)
+            print(
+                f"[aish] warning: could not read secret index {index}: {exc}",
+                file=sys.stderr,
+            )
         return []
 
 
@@ -281,8 +303,9 @@ def _index_remove(name: str, index: Path | None = None) -> None:
 def _write_index(name_set: set[str], index: Path | None = None) -> None:
     index = names_index() if index is None else index
     try:
-        index.parent.mkdir(parents=True, exist_ok=True)
-        index.write_text("\n".join(sorted(name_set)) + "\n", encoding="utf-8")
+        atomic_write.publish(
+            index, "\n".join(sorted(name_set)) + "\n", encoding="utf-8", private=True
+        )
     except OSError:
         pass
 
@@ -304,6 +327,7 @@ _cache: dict = {"names": None, "at": 0.0, "pairs": []}
 
 def _invalidate() -> None:
     _cache.update(names=None, at=0.0, pairs=[])
+    _warned_unreadable_indexes.clear()
 
 
 def _matchable() -> list[tuple[str, str]]:
@@ -363,6 +387,15 @@ def contains(text: str) -> bool:
         return any(value in text for _, value in _matchable())
     except Exception:  # noqa: BLE001 — no keychain is "no match", never a crash
         return False
+
+
+def contains_strict(text: str) -> bool:
+    """Fail-closed variant of `contains` for security gates (#356): raises
+    `SecretIndexUnreadable` when the stored-secret index exists and cannot be
+    read."""
+    if err := index_unreadable():
+        raise SecretIndexUnreadable(err)
+    return contains(text)
 
 
 # How every placeholder `scrub` writes ends. A caller that needs to COUNT what

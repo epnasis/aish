@@ -18,6 +18,7 @@ else is refused at load and at creation, never guessed at.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import re
 from collections.abc import Collection, Iterable
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from . import atomic_write, files, owner_ua, paths, vocab
-from .approval import EXEC_WRAPPERS, check_denied
+from .approval import check_denied, prefix_rejection_reason
 
 AUTOMATIONS_DIRNAME = "automations"
 
@@ -394,15 +395,9 @@ def _validate_prefix(prefix: str, deny_prefixes: Collection[str]) -> str:
     reason = check_denied(prefix, list(deny_prefixes))
     if reason:
         raise InvalidTask(f"allow prefix {prefix!r} is on the denylist ({reason})")
-    words = prefix.split()
-    if len(words) < 2 and words[0].rsplit("/", 1)[-1] in EXEC_WRAPPERS:
-        # The shell gate never lets a bare interpreter prefix approve anything
-        # (approval._prefix_approves), so this grant would show on the card and
-        # do nothing — the card must not offer what the gate will not honour.
-        raise InvalidTask(
-            f"allow prefix {prefix!r} is a bare interpreter; aish never "
-            "auto-approves one — name the subcommand, e.g. 'python3 scripts/x.py'"
-        )
+    why = prefix_rejection_reason(prefix)
+    if why:
+        raise InvalidTask(why)
     return prefix
 
 
@@ -855,24 +850,89 @@ class Loaded:
     problems: list[LoadProblem] = field(default_factory=list)
 
 
+def admitted_ledger_path(state_dir: Path | None = None) -> Path:
+    base = paths.state_home() if state_dir is None else state_dir
+    return base / "automations-admitted.json"
+
+
+def task_digest(raw_text: str) -> str:
+    return hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+
+
+def admitted_ledger(state_dir: Path | None = None) -> JsonStore:
+    return JsonStore(admitted_ledger_path(state_dir))
+
+
+def admit_task(state_dir: Path | None, task_id: str, raw_text: str) -> str:
+    """Record an owner-approved automation digest in `state_dir` (#451)."""
+    digest = task_digest(raw_text)
+    store = admitted_ledger(state_dir)
+    data = store.read()
+    data[task_id] = digest
+    store.write(data)
+    return digest
+
+
+def unadmit_task(state_dir: Path | None, task_id: str) -> None:
+    store = admitted_ledger(state_dir)
+    try:
+        data = store.read()
+    except LedgerUnreadable:
+        return
+    if task_id in data:
+        data.pop(task_id, None)
+        store.write(data)
+
+
+def admitted_signature(state_dir: Path | None = None) -> tuple[int, int]:
+    """(mtime_ns, size) of the admission ledger so Scheduler reloads on `admit`."""
+    p = admitted_ledger_path(state_dir)
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (0, 0)
+
+
 def load_tasks(
     directory: Path,
     *,
     deny_prefixes: Collection[str] = (),
     as_of: datetime | None = None,
+    state_dir: Path | None = None,
+    require_admission: bool = False,
 ) -> Loaded:
     """Every task in `directory`. Fails per FILE, never per directory: one
-    unparseable file is a problem entry, and every other task still loads."""
+    unparseable file is a problem entry, and every other task still loads.
+
+    When `require_admission=True` (#451), every task must match a SHA-256
+    digest recorded in `admitted_ledger(state_dir)`."""
     loaded = Loaded()
     if not directory.is_dir():
         return loaded
+    admitted: dict[str, Any] = {}
+    if require_admission:
+        try:
+            admitted = admitted_ledger(state_dir).read()
+        except LedgerUnreadable as exc:
+            for path in sorted(directory.glob("*.json")):
+                loaded.problems.append(
+                    LoadProblem(str(path), f"admission ledger unreadable: {exc}")
+                )
+            return loaded
     for path in sorted(directory.glob("*.json")):
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+            raw = json.loads(text)
             task = validate_task(raw, deny_prefixes=deny_prefixes, as_of=as_of)
             if task.id != path.stem:
                 raise InvalidTask(
                     f"id {task.id!r} does not match the file name {path.name!r}"
+                )
+            if require_admission and admitted.get(task.id) != task_digest(text):
+                raise InvalidTask(
+                    "automation is not admitted (author through schedule_task or "
+                    f"run 'aish automations admit {task.id}')"
                 )
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             # json.JSONDecodeError and InvalidTask are both ValueErrors.

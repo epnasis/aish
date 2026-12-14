@@ -27,9 +27,23 @@ import os
 import tempfile
 from pathlib import Path
 
+from . import files, paths
+
+
+def _is_private_tree(path: Path) -> bool:
+    return (
+        files.contains_fence(paths.state_home(), path)
+        or files.contains_fence(paths.config_home(), path)
+    )
+
 
 def publish(
-    path: Path, text: str | bytes, *, encoding: str | None = None, keep_existing: bool = False
+    path: Path,
+    text: str | bytes,
+    *,
+    encoding: str | None = None,
+    keep_existing: bool = False,
+    private: bool | None = None,
 ) -> bool:
     """Write `text` (or bytes, written raw) to `path` through a per-call temp
     file; True if it landed.
@@ -47,8 +61,14 @@ def publish(
 
     `encoding` is passed through untouched, so each caller keeps the reader it
     already pairs with (`None` is `open`'s default, as `Path.write_text` has).
+
+    `private` defaults to True inside `state_home()` / `config_home()` (#455),
+    creating parent directories `0o700` (temp files from `mkstemp` are `0o600`).
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if private or (private is None and _is_private_tree(path)):
+        paths.ensure_private_dir(path.parent)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.tmp")
     moved = False
     try:

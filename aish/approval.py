@@ -23,7 +23,7 @@ import shutil
 from collections.abc import Collection
 from pathlib import Path
 
-from . import vocab
+from . import paths, vocab
 from .files import contains, is_sensitive_path, resolved, within_roots
 from .paths import config_home
 
@@ -191,7 +191,40 @@ SAFE_COMMANDS = vocab.declare(
 UNSAFE_FLAGS = {
     "find": ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"),
     "sort": ("-o", "--output"),
+    "curl": (
+        "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode",
+        "--json", "-F", "--form", "-T", "--upload-file",
+        "-o", "--output", "-O", "--remote-name", "-K", "--config", "-X", "--request",
+    ),
+    "wget": ("-O", "--output-document", "--post-data", "--post-file", "-i", "--input-file"),
+    "git": (
+        "-c", "--config-env", "--exec-path", "--git-dir", "--work-tree",
+        "--upload-pack", "--receive-pack", "-o", "--output",
+    ),
+    "sed": ("-i", "--in-place", "-f", "--file"),
+    "yq": ("-i", "--inplace"),
+    "qrencode": ("-o", "--output"),
+    "tar": ("-C", "--directory"),
 }
+
+# Multi-subcommand CLIs that must never auto-approve on a bare 1-token prefix
+# (`git`, `uv`, `gh`, …); only an explicit subcommand prefix (`git status`) is
+# valid (#443).
+MULTI_SUBCOMMAND_CLIS = frozenset(
+    {
+        "git", "gh", "uv", "uvx", "docker", "podman", "kubectl", "aws", "az",
+        "gcloud", "npm", "pnpm", "yarn", "brew", "cargo", "pip", "pip3",
+        "pipx", "poetry",
+    }
+)
+
+# Bare tools whose arbitrary flags can read/write/upload anywhere; never grant
+# a bare 1-token prefix (#443).
+BARE_PREFIX_FORBIDDEN = frozenset({"sed", "curl", "wget", "yq", "qrencode", "tar"})
+
+# Package/task runners whose prefix (`uv run`, `npx`, …) must never silently
+# grant inline shell/code execution (`-c`, `-e`, or launching a bare shell/interp).
+_RUNNER_PREFIXES = frozenset({"uv", "uvx", "pipx", "poetry", "npx"})
 
 # Commands whose arguments are arbitrary code or another command. A bare-binary
 # allowlist prefix on any of these would silently grant arbitrary execution, so
@@ -389,15 +422,82 @@ def _has_unsafe_flag(name: str, tokens: list[str]) -> bool:
     auto-approved an overwrite of any file (epic #462). So for a one-letter
     flag, any single-dash token carrying that letter counts — a few harmless
     spellings card as well, which is the direction L3 errs in."""
+    args = tokens[1:]
     for flag in UNSAFE_FLAGS.get(name, ()):
         one_letter = len(flag) == 2 and flag[0] == "-" and flag[1] != "-"
-        for tok in tokens[1:]:
+        for idx, tok in enumerate(args):
+            # qrencode -o - / --output=- writes to stdout, never disk (#443).
+            if name == "qrencode" and flag in ("-o", "--output"):
+                if tok == "-o" and idx + 1 < len(args) and args[idx + 1] == "-":
+                    continue
+                if tok in ("-o-", "--output=-"):
+                    continue
             if tok == flag or tok.startswith(flag + "="):
                 return True
             if one_letter and tok.startswith("-") and not tok.startswith("--"):
                 if flag[1] in tok[1:]:
                     return True
     return False
+
+
+def _runner_exec_escape(name: str, tokens: list[str], match: str) -> bool:
+    """True when a package-runner prefix (`uv run`, `npx`, …) attempts inline
+    code (`-c`/`-e`) or spawns an interpreter/shell not named in `match` (#443)."""
+    if name not in _RUNNER_PREFIXES:
+        return False
+    match_parts = match.split()
+    after_prefix = tokens[len(match_parts) :]
+    for tok in after_prefix:
+        if tok in ("-c", "-e", "--command") or tok.startswith(("-c", "-e")):
+            if tok in ("-c", "-e", "--command") or (len(tok) >= 2 and tok[:2] in ("-c", "-e")):
+                return True
+    if after_prefix:
+        launched = after_prefix[0].rsplit("/", 1)[-1]
+        if launched in EXEC_WRAPPERS and launched not in match_parts:
+            return True
+    return False
+
+
+def _git_destructive_subcommand(tokens: list[str]) -> bool:
+    """Reject destructive flags on `git branch` / `git tag` / `git push` / `git reset` /
+    `git clean` even when a read/branch rule matched (#443)."""
+    if len(tokens) < 2 or tokens[0] != "git":
+        return False
+    sub = tokens[1]
+    rest = tokens[2:]
+    if sub == "push" and any(t in ("-f", "--force") for t in rest):
+        return True
+    if sub in ("branch", "tag") and any(
+        t in ("-D", "-d", "--delete", "-m", "-M", "--move", "-f", "--force") for t in rest
+    ):
+        return True
+    if sub in ("reset", "clean") and any(
+        t in ("--hard", "-f", "--force", "-x", "-d", "-fd", "-fdx") for t in rest
+    ):
+        return True
+    return False
+
+
+def prefix_rejection_reason(prefix: str) -> str:
+    """Why `prefix` is too broad to store as an allowlist/profile rule, or ''."""
+    words = prefix.strip().split()
+    if not words:
+        return "empty command prefix"
+    head = words[0].rsplit("/", 1)[-1]
+    if head in _LAUNCHERS:
+        return f"allow prefix {prefix!r} names a launcher; name the target command instead"
+    if len(words) < 2:
+        if head in EXEC_WRAPPERS:
+            return (
+                f"allow prefix {prefix!r} is a bare interpreter; aish never "
+                "auto-approves one — name the subcommand, e.g. 'python3 scripts/x.py'"
+            )
+        if head in (MULTI_SUBCOMMAND_CLIS | BARE_PREFIX_FORBIDDEN):
+            return (
+                f"allow prefix {prefix!r} is too broad; name the subcommand, e.g. "
+                f"'{head} status'"
+            )
+    return ""
 
 
 def _in_trusted_bindir(abs_path: str) -> bool:
@@ -523,9 +623,14 @@ def _prefix_approves(segment: str, prefixes: Collection[str]) -> bool:
         return False
     if _has_unsafe_flag(name, tokens) or _has_unsafe_flag(tokens[0], tokens):
         return False
-    # A bare-binary prefix cannot authorize an interpreter/exec wrapper; require
-    # a saved prefix of at least two tokens (an explicitly scoped subcommand).
-    if name in EXEC_WRAPPERS and len(match.split()) < 2:
+    if _git_destructive_subcommand(tokens) or _runner_exec_escape(name, tokens, match):
+        return False
+    # A bare-binary prefix cannot authorize an interpreter, multi-subcommand CLI,
+    # or arbitrary flag-driven tool; require at least two tokens (#443).
+    if (
+        name in (EXEC_WRAPPERS | MULTI_SUBCOMMAND_CLIS | BARE_PREFIX_FORBIDDEN)
+        and len(match.split()) < 2
+    ):
         return False
     return True
 
@@ -1102,7 +1207,12 @@ def prefix_suggestions(command: str, prefixes: Collection[str]) -> list[str]:
     """
     if _CONTROL_BYTES.search(command) or split_chain(command) is None:
         return []
-    return [suggest_prefix(segment) for segment in unvetted_segments(command, prefixes)]
+    suggestions = []
+    for segment in unvetted_segments(command, prefixes):
+        prefix = suggest_prefix(segment)
+        if not prefix_rejection_reason(prefix):
+            suggestions.append(prefix)
+    return suggestions
 
 
 def load_prefixes(path: Path) -> list[str]:
@@ -1117,6 +1227,13 @@ def save_prefix(path: Path, prefix: str) -> None:
     prefix = prefix.strip()
     if not prefix or prefix in load_prefixes(path):
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
+    paths.ensure_private_dir(path.parent)
+    with open(
+        path, "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)
+    ) as fh:
         fh.write(prefix + "\n")
+    try:
+        if path.stat().st_mode & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass

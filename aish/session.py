@@ -4,6 +4,7 @@ audit trail of every command decision, in one file per session."""
 import datetime
 import difflib
 import json
+import os
 import re
 import threading
 import time
@@ -14,7 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple, TextIO
 
-from . import turns
+from . import paths, turns
 
 TITLE_MAX = 60
 SNIPPET_MAX = 90  # preview line under the title in the web sessions drawer
@@ -3856,8 +3857,15 @@ class SessionLog:
             # Created on first record, not in __init__: a chat that never
             # gets a message must leave no file — empty session files crowd
             # every recency-ordered list and pile up across restarts.
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._fh = self.path.open("a", encoding="utf-8")
+            paths.ensure_private_dir(self.path.parent)
+            self._fh = open(
+                self.path, "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)
+            )
+            try:
+                if self.path.stat().st_mode & 0o077:
+                    os.chmod(self.path, 0o600)
+            except OSError:
+                pass
         self._fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         self._fh.flush()
 

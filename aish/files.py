@@ -70,6 +70,24 @@ def resolved(path: os.PathLike | str, cwd: os.PathLike | str | None = None) -> P
         return None
 
 
+_FIRMLINK = re.compile(r"(?i)^/System/Volumes/Data(?=/)")
+
+
+def strip_firmlink(path: str) -> str:
+    """Drop macOS's `/System/Volumes/Data` firmlink prefix (restrict-only)."""
+    return _FIRMLINK.sub("", path)
+
+
+def _casefold_under(root: Path | None, target: Path | None, *, strict: bool = False) -> bool:
+    if root is None or target is None:
+        return False
+    r_parts = [p.casefold() for p in root.parts]
+    t_parts = [p.casefold() for p in target.parts]
+    if len(t_parts) < len(r_parts) or (strict and len(t_parts) == len(r_parts)):
+        return False
+    return t_parts[: len(r_parts)] == r_parts
+
+
 def contains(
     root: os.PathLike | str,
     candidate: os.PathLike | str,
@@ -102,6 +120,40 @@ def contains(
     if strict and target == base:
         return False
     return target.is_relative_to(base)
+
+
+def contains_fence(
+    root: os.PathLike | str,
+    candidate: os.PathLike | str,
+    cwd: os.PathLike | str | None = None,
+    *,
+    strict: bool = False,
+) -> bool:
+    """Restrict-only containment for protected-store fences (#470).
+
+    Checks `contains` AND case-folded containment across both written and
+    resolved paths (with macOS firmlink prefixes stripped). On case-insensitive
+    APFS, `Path.resolve()` preserves caller case, so `contains()` alone misses
+    case-varied spellings (`AUTOMATIONS/x.json`); checking written paths before
+    symlinks also catches symlinks inside a fenced directory pointing out.
+    """
+    clean_root = strip_firmlink(os.fspath(root))
+    clean_cand = strip_firmlink(os.fspath(candidate))
+    if contains(clean_root, clean_cand, cwd, strict=strict):
+        return True
+    base_dir = os.getcwd() if cwd is None else os.fspath(cwd)
+    try:
+        written = Path(os.path.abspath(resolve(clean_cand, base_dir)))
+    except (OSError, ValueError, RuntimeError):
+        return False
+    raw_root = Path(os.path.abspath(os.path.expanduser(clean_root)))
+    res_root = resolved(clean_root)
+    res_cand = resolved(clean_cand, cwd)
+    return any(
+        _casefold_under(r, t, strict=strict)
+        for r in (raw_root, res_root)
+        for t in (written, res_cand)
+    )
 
 
 def within_roots(

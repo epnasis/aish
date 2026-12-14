@@ -31,6 +31,7 @@ spawn a process or touch the network.
 from __future__ import annotations
 
 import contextlib
+import email.utils
 import json
 import os
 import re
@@ -43,6 +44,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from . import mailgate
 from .notify import pushover
 from .paths import state_home
 
@@ -194,23 +196,35 @@ def http_post(url: str, body: bytes, timeout: int = 30) -> PostResult:
         return exc.code, dict(exc.headers or {}), body
 
 
+def headers(msg: dict, name: str) -> list[str]:
+    target = name.lower()
+    return [
+        h.get("value", "")
+        for h in msg.get("payload", {}).get("headers", [])
+        if h.get("name", "").lower() == target
+    ]
+
+
 def header(msg: dict, name: str) -> str:
-    for h in msg.get("payload", {}).get("headers", []):
-        if h.get("name", "").lower() == name.lower():
-            return h.get("value", "")
-    return ""
+    found = headers(msg, name)
+    return found[0] if found else ""
 
 
 def sender_ok(from_hdr: str) -> bool:
-    lowered = from_hdr.lower()
-    return any(addr in lowered for addr in ALLOWED_SENDERS)
+    _, addr = email.utils.parseaddr(from_hdr or "")
+    return addr.strip().lower() in ALLOWED_SENDERS
 
 
-def dmarc_pass(auth_results: str) -> bool:
-    # Gmail evaluates DMARC (alignment of SPF/DKIM with the visible From) on
-    # inbound and reports it here. dmarc=pass is the real anti-spoof signal;
-    # spf=pass alone would not be (it validates the envelope, not From).
-    return "dmarc=pass" in auth_results.lower()
+def dmarc_pass(auth_results: str | list[str] | tuple[str, ...]) -> bool:
+    """Require Gmail's own top-most Authentication-Results (`mx.google.com`)
+    with `dmarc=pass` (#161)."""
+    items = (
+        tuple(auth_results)
+        if isinstance(auth_results, (list, tuple))
+        else ((auth_results,) if auth_results else ())
+    )
+    verdict = mailgate.authenticate(items, "")
+    return verdict.verdict == mailgate.PASS and verdict.authenticated
 
 
 def ensure_processed_label(gws: Gws) -> str | None:
@@ -224,10 +238,14 @@ def ensure_processed_label(gws: Gws) -> str | None:
     return created.get("id") if isinstance(created, dict) else None
 
 
-def mark_processed(gws: Gws, msg_id: str, label_id: str) -> None:
-    gws(["gmail", "users", "messages", "modify",
-         "--params", json.dumps({"userId": "me", "id": msg_id}),
-         "--json", json.dumps({"addLabelIds": [label_id]})])
+def mark_processed(gws: Gws, msg_id: str, label_id: str) -> bool:
+    res = gws(["gmail", "users", "messages", "modify",
+               "--params", json.dumps({"userId": "me", "id": msg_id}),
+               "--json", json.dumps({"addLabelIds": [label_id]})])
+    if res is None:
+        log(f"warning: failed to add {PROCESSED_LABEL} label to {msg_id}")
+        return False
+    return True
 
 
 def trigger(base: str, token: str, prompt: str, meta: dict, title: str,
@@ -342,12 +360,12 @@ def run_poll(
             continue
         from_hdr = header(msg, "From")
         subject = header(msg, "Subject") or "(no subject)"
-        auth = header(msg, "Authentication-Results")
+        auth_headers = headers(msg, "Authentication-Results")
         if not sender_ok(from_hdr):
             log(f"skip {msg_id}: sender {from_hdr!r} not allowed")
             mark_processed(gws, msg_id, label_id)  # don't re-check forever
             continue
-        if not dmarc_pass(auth):
+        if not dmarc_pass(auth_headers):
             log(f"skip {msg_id}: DMARC not pass (possible spoof) — {from_hdr!r}")
             mark_processed(gws, msg_id, label_id)
             continue

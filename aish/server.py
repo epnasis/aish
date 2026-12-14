@@ -78,6 +78,7 @@ from . import (
     notify,
     objective,
     owner_ua,
+    paths,
     paynotes,
     recipients,
     roles,
@@ -6651,14 +6652,16 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
         phone), so a shared file is indistinguishable from a picked one
         everywhere downstream — same directory, same session root, same
         _classify_attachments verdict."""
-        self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        paths.ensure_private_dir(self.uploads_dir)
         target = self.uploads_dir / name
         stem, suffix = target.stem, target.suffix
         counter = 1
         while target.exists():
             target = self.uploads_dir / f"{stem}-{counter}{suffix}"
             counter += 1
-        target.write_bytes(body)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(body)
         return target
 
     @staticmethod
@@ -7702,6 +7705,14 @@ def create_app(
     # environment decided. Writing it back makes the server the single owner of the answer;
     # in production the value is the same one it was read from.
     os.environ["AISH_STATE_DIR"] = str(state_dir)
+    for tree in (state_dir, config_home()):
+        dirs_fixed, files_fixed = paths.tighten_private_tree(tree)
+        if dirs_fixed or files_fixed:
+            print(
+                f"[aish] tightened permissions on {tree}: "
+                f"{dirs_fixed} dir(s), {files_fixed} file(s)",
+                file=sys.stderr,
+            )
     # Base URL for notification deep-links (#163): a push tap must open the
     # session in the real UI, so this is the public origin, not the LAN bind.
     public_url = (public_url or os.environ.get("AISH_PUBLIC_URL", "")).rstrip("/")
@@ -7709,7 +7720,7 @@ def create_app(
     deny_path = Path(deny_path or os.environ.get("AISH_DENYLIST") or default_denylist())
     lessons_path = Path(lessons_path or os.environ.get("AISH_LESSONS") or default_lessons())
     uploads_dir = state_dir / "uploads"
-    uploads_dir.mkdir(parents=True, exist_ok=True)
+    paths.ensure_private_dir(uploads_dir)
 
     if client_chat is not None:
         chat, provider, model_name = client_chat, "ollama", model

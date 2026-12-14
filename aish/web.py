@@ -2668,6 +2668,7 @@ def _present(
 # researcher's run record counts them by reason.
 PUBLIC_NOT_HTTP = "not_http"
 PUBLIC_CARRIES_SECRET = "carries_secret"
+PUBLIC_SECRET_INDEX_UNREADABLE = "secret_index_unreadable"
 PUBLIC_NOT_PUBLIC = "not_public"
 PUBLIC_UNRESOLVABLE = "unresolvable"
 PUBLIC_HTTP_ERROR = "http_error"
@@ -2718,6 +2719,11 @@ def read_url_public(url: str, topic: str | None = None) -> PublicRead:
             f"ERROR: only http(s) addresses can be read (got {url[:200]!r}). Nothing "
             "was fetched.",
             refused=PUBLIC_NOT_HTTP,
+        )
+    if secrets.index_unreadable():
+        return PublicRead(
+            "ERROR: stored-secret index could not be read; refusing to fetch.",
+            refused=PUBLIC_SECRET_INDEX_UNREADABLE,
         )
     if secrets.contains(url):
         return PublicRead(

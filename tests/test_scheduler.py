@@ -51,12 +51,15 @@ class Seam:
         return self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
 
 
-def write_task(directory, task_id="eon-invoices", at=AT, **extra):
+def write_task(directory, task_id="eon-invoices", at=AT, admit=True, **extra):
     directory.mkdir(parents=True, exist_ok=True)
     body = {"id": task_id, "prompt": "Download the October E.ON invoices.",
             "schedule": {"at": at.isoformat()}, **extra}
     path = directory / f"{task_id}.json"
-    path.write_text(json.dumps(body), encoding="utf-8")
+    text = json.dumps(body)
+    path.write_text(text, encoding="utf-8")
+    if admit:
+        schedule.admit_task(directory.parent / "state", task_id, text)
     return path
 
 
@@ -387,3 +390,20 @@ class TestSchedulerRestarts:
         assert sorted(p.name for p in (tmp_path / "automations").iterdir()) == [
             "eon-invoices.json"
         ]
+
+    def test_unadmitted_or_tampered_task_never_fires(self, tmp_path):
+        path = write_task(tmp_path / "automations", task_id="rogue", admit=False)
+        sched, seam, pushes = build(tmp_path, Clock(AT))
+        tick(sched)
+        assert seam.requests == []
+        assert [p.path for p in sched.problems] == [str(path)]
+        assert "not admitted" in sched.problems[0].error
+        assert len(pushes) == 1
+        # Tampering after admission also refuses to fire.
+        good = write_task(tmp_path / "automations", task_id="legit")
+        good.write_text(good.read_text().replace("October", "Tampered"), encoding="utf-8")
+        st = good.stat()
+        os.utime(good, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        tick(sched)
+        assert seam.requests == []
+        assert any("legit.json" in p.path and "not admitted" in p.error for p in sched.problems)

@@ -62,8 +62,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from . import atomic_write, media, notify, paths, vocab
 from . import browse as browse_mod
-from . import media, notify, vocab
 from . import signin as signin_mod
 from .paths import state_home
 
@@ -649,11 +649,11 @@ def remember_page(url: str, title: str, *, cold: bool = False) -> None:
     }
     kept = [r for r in recent_pages() if r.get("host") != host]
     try:
-        path = recent_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
+        atomic_write.publish(
+            recent_file(),
             json.dumps([row] + kept[: RECENT_MAX - 1], ensure_ascii=False),
             encoding="utf-8",
+            private=True,
         )
     except OSError:
         pass
@@ -662,7 +662,10 @@ def remember_page(url: str, title: str, *, cold: bool = False) -> None:
 def forget_page(host: str) -> list[dict]:
     kept = [r for r in recent_pages() if r.get("host") != host_of("https://" + host)]
     try:
-        recent_file().write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
+        atomic_write.publish(
+            recent_file(), json.dumps(kept, ensure_ascii=False),
+            encoding="utf-8", private=True,
+        )
     except OSError:
         pass
     return kept
@@ -813,9 +816,10 @@ def note_signed_in(url: str) -> None:
     if host in known:
         return
     try:
-        path = seen_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("\n".join(sorted(known | {host})) + "\n", encoding="utf-8")
+        atomic_write.publish(
+            seen_file(), "\n".join(sorted(known | {host})) + "\n",
+            encoding="utf-8", private=True,
+        )
     except OSError:  # bookkeeping — a read must not fail because a hint did not save
         pass
 
@@ -830,8 +834,9 @@ def note_signed_out(url: str) -> None:
     if not host or host not in known:
         return
     try:
-        seen_file().write_text(
-            "\n".join(sorted(known - {host})) + "\n", encoding="utf-8"
+        atomic_write.publish(
+            seen_file(), "\n".join(sorted(known - {host})) + "\n",
+            encoding="utf-8", private=True,
         )
     except OSError:
         pass
@@ -842,8 +847,10 @@ def _remember_logins(hosts: set[str], *, cold: bool = False) -> None:
         return
     path = search_logins_file() if cold else seen_file()
     known = search_logged_in_hosts() if cold else seen_signed_in()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(sorted(known | hosts)) + "\n", encoding="utf-8")
+    atomic_write.publish(
+        path, "\n".join(sorted(known | hosts)) + "\n",
+        encoding="utf-8", private=True,
+    )
 
 
 def _note_view_sign_in(owner: Any, url: str) -> None:
@@ -883,7 +890,10 @@ def forget_login(host: str) -> bool:
     known = seen_signed_in()
     forgot = host in known
     if forgot:
-        seen_file().write_text("\n".join(sorted(known - {host})) + "\n", encoding="utf-8")
+        atomic_write.publish(
+            seen_file(), "\n".join(sorted(known - {host})) + "\n",
+            encoding="utf-8", private=True,
+        )
     # Per-process: the running server's routing table, not a file.
     if host in BROWSER_HOSTS:
         BROWSER_HOSTS.discard(host)
@@ -2369,6 +2379,7 @@ class _Owner:
             self._playwright = await async_playwright().start()
 
         async def launch():
+            paths.ensure_private_dir(profile)
             return await _launch(
                 self._playwright,
                 args=args or _OFFSCREEN_ARGS,

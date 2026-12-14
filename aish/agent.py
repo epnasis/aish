@@ -12879,7 +12879,11 @@ class Agent:
             # The query reaches the search engine and nobody else, so it was
             # never this branch's business; it is judged in _carries_payload.
             return False
-        if secrets.contains(urllib.parse.unquote(url)) or secrets.contains(url):
+        if (
+            secrets.index_unreadable()
+            or secrets.contains(urllib.parse.unquote(url))
+            or secrets.contains(url)
+        ):
             return False
         # **Nor one of his DECLARED VALUES (#343), and the reason is #341's
         # scar exactly.** Arm 3b above DETECTS the value; if this branch then
@@ -12959,6 +12963,10 @@ class Agent:
             # `_personal_outbound` answers "nothing" precisely BECAUSE nothing
             # can be read, so the arm has to sit beside it rather than inside
             # it, exactly as it does on the read paths.
+            if secrets.index_unreadable():
+                return "could not read your stored-secret index"
+            if secrets.contains(str(args.get("query", ""))):
+                return "carries one of your stored secrets"
             if secrets.personal_unreadable():
                 return PERSONAL_UNREADABLE_IN_A_SEARCH
             return (
@@ -13076,7 +13084,9 @@ class Agent:
         # all of them.
         carried = []
         # Both forms: a secret containing a '%' would survive only one of them.
-        if secrets.contains(urllib.parse.unquote(url)) or secrets.contains(url):
+        if secrets.index_unreadable():
+            carried.append("could not read your stored-secret index")
+        elif secrets.contains(urllib.parse.unquote(url)) or secrets.contains(url):
             carried.append("carries one of your stored secrets")
         # Arm 3b (#295 M5, #343): one of the values he DECLARED, beside the
         # stored-secret arm, on the same primitive and at ANY host — vouched or
@@ -13328,7 +13338,7 @@ class Agent:
         here (`_egress_gate` and `_press_card`), so guarding the single write
         point is what stops the next one forgetting. It can only ever cost a
         card and can never grant one."""
-        if secrets.personal_unreadable():
+        if secrets.personal_unreadable() or secrets.index_unreadable():
             return
         self._approved_hosts.update(hosts)
         vouches.add(list(hosts))
@@ -13549,6 +13559,8 @@ class Agent:
         )
         if not carried:
             return "", []
+        if secrets.index_unreadable():
+            return "could not read your stored-secret index", carried
         for value in (v for _, v in carried):
             # Both forms, exactly as `_value_finding` asks it: a secret holding
             # a '%' would survive only one of them.
@@ -14680,7 +14692,7 @@ class Agent:
         roots plus aish's stores, and a session whose root happens to contain
         the state directory would put the cache back inside it.
         """
-        return files.contains(self.tool_output_dir, path, self.cwd)
+        return files.contains_fence(self.tool_output_dir, path, self.cwd)
 
     def _is_evidence_frame(self, path: str) -> bool:
         """Does this path land inside the evidence-frame store (#318)?
@@ -14697,7 +14709,7 @@ class Agent:
         asking the store; a second derivation here would be a second answer,
         and the one that drifted would be the one that decides.
         """
-        return files.contains(browser.frames_dir(), path, self.cwd)
+        return files.contains_fence(browser.frames_dir(), path, self.cwd)
 
     def _charter_dirs(self) -> list[Path]:
         """Every live location a role's governing documents are read from.
@@ -14724,7 +14736,7 @@ class Agent:
         boundary, because a session rooted at the aish checkout puts the
         package's own charters back inside it.
         """
-        return any(files.contains(store, path, self.cwd) for store in self._charter_dirs())
+        return any(files.contains_fence(store, path, self.cwd) for store in self._charter_dirs())
 
     def _command_touches_a_charter(self, command: str) -> str:
         """The charter directory this shell command names, or "".
@@ -14753,7 +14765,10 @@ class Agent:
         and are how a path is usually written. Nothing else is: a fence that
         evaluated `$(…)` would be running the command it is deciding about.
         """
-        return self._command_names_a_store(command, self._charter_dirs(), _CHARTER_WORDS)
+        return self._command_names_a_store(
+            command, self._charter_dirs(), _CHARTER_WORDS,
+            contains=files.contains_fence, casefold=True,
+        )
 
     def _automation_dirs(self) -> list[Path]:
         return [schedule.automations_dir()]
@@ -14761,13 +14776,14 @@ class Agent:
     def _is_automation_file(self, path: str) -> bool:
         """Does this path land inside the automations folder (epic #142 W2)?
         Same containment function as the charter fence, for the same reason."""
-        return any(files.contains(store, path, self.cwd) for store in self._automation_dirs())
+        return any(files.contains_fence(store, path, self.cwd) for store in self._automation_dirs())
 
     def _command_touches_automations(self, command: str) -> str:
         """The automations folder this shell command names, or "" — the
         charter fence's four nets, pointed at the files that start runs."""
         return self._command_names_a_store(
-            command, self._automation_dirs(), _AUTOMATION_WORDS
+            command, self._automation_dirs(), _AUTOMATION_WORDS,
+            contains=files.contains_fence, casefold=True,
         )
 
     def _command_touches_third_party(self, command: str) -> str:
@@ -15025,7 +15041,7 @@ class Agent:
         harmless — the bytes become less trusted, never more.
         """
         for store in self._outside_populated_stores():
-            if files.contains(store, path, self.cwd):
+            if files.contains_fence(store, path, self.cwd):
                 if store == self.skill_runs_dir:
                     return SKILL_RUN_ARTEFACT
                 if store == self.subagent_runs_dir:
@@ -15068,7 +15084,7 @@ class Agent:
         meant to read.
         """
         return provenance.is_record(path) and any(
-            files.contains(store, path, self.cwd)
+            files.contains_fence(store, path, self.cwd)
             for store in self._outside_populated_stores()
         )
 
@@ -16440,6 +16456,8 @@ class Agent:
         This is the INPUT half. `_scrub_result` is the output half, and it
         exists because this one alone was never enough.
         """
+        if secrets.index_unreadable():
+            return True
         return secrets.contains(command)
 
     def _speak_first_gate(self, name: str, args: dict) -> str | None:
@@ -18674,6 +18692,12 @@ class Agent:
                 kind, prompt, RESEARCHER_OVER_CAP.format(cap=cap, chars=len(prompt)),
                 RESEARCHER_BLOCKED_OVER_CAP,
             )
+        if secrets.index_unreadable():
+            return self._subagent_refused(
+                kind, prompt,
+                "ERROR: stored-secret index could not be read; refusing to run researcher.",
+                "secret_index_unreadable",
+            )
         if secrets.contains(prompt):
             return self._subagent_refused(
                 kind, prompt, RESEARCHER_CARRIES_SECRET, RESEARCHER_BLOCKED_SECRET
@@ -19467,12 +19491,15 @@ class Agent:
             current = "\0unreadable"
         if current != (None if plan.is_new else plan.old):
             return AUTOMATION_CHANGED_WHILE_OPEN.format(path=plan.target.name, task_id=task_id)
+        state_root = Path(self.state_dir) if self.state_dir else paths.state_home()
         try:
             if plan.remove:
                 plan.target.unlink()
+                schedule.unadmit_task(state_root, task_id)
             else:
-                plan.target.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write.publish(plan.target, plan.new, encoding="utf-8")
+                paths.ensure_private_dir(plan.target.parent)
+                atomic_write.publish(plan.target, plan.new, encoding="utf-8", private=True)
+                schedule.admit_task(state_root, task_id, plan.new)
         except OSError as exc:
             return f"ERROR: cannot write {plan.target}: {exc}"
         return None

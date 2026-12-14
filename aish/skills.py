@@ -277,29 +277,9 @@ def skill_reading_dirs(cwd: str) -> list[Path]:
     return [*skill_dirs(cwd), VENDOR_SKILLS_DIR]
 
 
-def _casefold_under(root: Path | None, target: Path | None) -> bool:
-    if root is None or target is None:
-        return False
-    head = [part.casefold() for part in root.parts]
-    return [part.casefold() for part in target.parts[: len(head)]] == head
-
-
 def path_in_tree(tree: Path, path: os.PathLike | str, cwd: str | None = None) -> bool:
-    """Does `path` land in `tree`? `files.contains`, and also two readings it
-    does not make. Case-insensitively: the owner's disk is case-insensitive,
-    where `Vendor-Skills/x` IS the tree's folder and a plain containment test
-    calls it outside. And as WRITTEN, before links are followed: a folder in
-    the tree that links elsewhere resolves outside it, and its skill was served
-    as the owner's. Every caller uses the answer to restrict (fence a write,
-    taint and check a read), so the wider answer is the safe one."""
-    if files.contains(tree, path, cwd):
-        return True
-    written = Path(os.path.abspath(files.resolve(os.fspath(path), cwd or os.getcwd())))
-    return any(
-        _casefold_under(root, target)
-        for root in (tree, files.resolved(tree))
-        for target in (written, files.resolved(path, cwd))
-    )
+    """Does `path` land in `tree`? Delegates to `files.contains_fence` (#470)."""
+    return files.contains_fence(tree, path, cwd)
 
 
 def in_third_party_tree(path: os.PathLike | str, cwd: str | None = None) -> bool:

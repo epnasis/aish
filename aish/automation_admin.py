@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import atomic_write, schedule
+from . import atomic_write, paths, schedule
 from . import scheduler as scheduling
 from .seen import SeenLedger
 from .seen import ledger_path as seen_ledger_path
@@ -269,7 +269,8 @@ def set_enabled(
     parse cannot be changed without guessing at the rest of it."""
     path = automation_file(task_id)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw_text = path.read_text(encoding="utf-8")
+        raw = json.loads(raw_text)
         task = schedule.validate_task(raw, deny_prefixes=deny_prefixes, as_of=now)
         if task.id != path.stem:
             raise schedule.InvalidTask(
@@ -285,8 +286,20 @@ def set_enabled(
         raise AdminError(refusal)
     if task.enabled == enabled:
         return task, False
+    resolved_state = paths.state_home()
+    was_admitted = False
+    try:
+        was_admitted = (
+            schedule.admitted_ledger(resolved_state).read().get(task.id)
+            == schedule.task_digest(raw_text)
+        )
+    except schedule.LedgerUnreadable:
+        was_admitted = False
     updated = dataclasses.replace(task, enabled=enabled)
-    atomic_write.publish(path, updated.render(), encoding="utf-8")
+    rendered = updated.render()
+    atomic_write.publish(path, rendered, encoding="utf-8", private=True)
+    if was_admitted:
+        schedule.admit_task(resolved_state, updated.id, rendered)
     return updated, True
 
 
@@ -335,6 +348,7 @@ def delete(task_id: str) -> Path:
     scheduler state go when aish-web next reloads the folder."""
     path = automation_file(task_id)
     path.unlink()
+    schedule.unadmit_task(paths.state_home(), task_id)
     return path
 
 

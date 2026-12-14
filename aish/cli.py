@@ -28,6 +28,7 @@ from . import (
     mailview,
     objective,
     owner_ua,
+    paths,
     recipients,
     roles,
     term_image,
@@ -2409,6 +2410,33 @@ def _backend_hint(agent) -> str:
     return " — check your API key, network, and the provider's rate limits"
 
 
+def _automations_cli(args: list[str]) -> int:
+    """`aish automations admit <id>` — bless a hand-edited automation (#451)."""
+    from . import schedule
+
+    usage = "usage: aish automations admit <ID>"
+    if len(args) != 2 or args[0] != "admit":
+        print(usage)
+        return 2
+    task_id = args[1].strip()
+    try:
+        path = automation_admin.automation_file(task_id)
+        text = path.read_text(encoding="utf-8")
+        task = schedule.validate_task(
+            json.loads(text), deny_prefixes=_deny_prefixes(), as_of=datetime.datetime.now()
+        )
+        if task.id != path.stem:
+            raise schedule.InvalidTask(
+                f"id {task.id!r} does not match file name {path.name!r}"
+            )
+    except (automation_admin.AdminError, OSError, UnicodeDecodeError, ValueError) as exc:
+        print(f"error: {exc}")
+        return 1
+    digest = schedule.admit_task(state_home(), task.id, text)
+    print(f"admitted {task.id} ({digest[:12]})")
+    return 0
+
+
 def _secret_cli(args: list[str]) -> int:
     """`aish secret <set|get|list|rm> [NAME]` — manage Keychain-backed secrets
     (issue #142). `set` reads the value via getpass on a terminal, or from
@@ -2431,7 +2459,14 @@ def _secret_cli(args: list[str]) -> int:
         return 2
     cmd, rest = args[0], args[1:]
     if cmd == "list":
-        found = secrets.names()
+        try:
+            found = secrets.names_strict()
+        except (OSError, ValueError) as exc:
+            print(
+                f"error: the stored-secret index could not be read ({exc}).\n"
+                f"The index is at {secrets.names_index()}."
+            )
+            return 1
         print("\n".join(found) if found else "(no secrets set)")
         return 0
     if cmd in ("set", "get", "rm") and rest:
@@ -3098,6 +3133,16 @@ def _paysig_cli(args: list[str]) -> int:
 
 
 def main() -> int:
+    for tree in (state_home(), config_home()):
+        dirs_fixed, files_fixed = paths.tighten_private_tree(tree)
+        if dirs_fixed or files_fixed:
+            print(
+                f"[aish] tightened permissions on {tree}: "
+                f"{dirs_fixed} dir(s), {files_fixed} file(s)",
+                file=sys.stderr,
+            )
+    if len(sys.argv) > 1 and sys.argv[1] == "automations":
+        return _automations_cli(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "secret":
         return _secret_cli(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "personal":

@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from . import atomic_write, browse, skills
+from . import atomic_write, browse, files, skills
 from .paths import state_home
 from .provenance import disarm_markers
 
@@ -252,23 +252,16 @@ def any_read_somewhere() -> bool:
     return any(entity.read_somewhere for entity in all_entities())
 
 
-# macOS's firmlink spelling of every path on the data volume. `Path.resolve`
-# does not collapse it, so `/System/Volumes/Data/Users/…` read as outside.
-_FIRMLINK = re.compile(r"(?i)^/System/Volumes/Data(?=/)")
-
-
 def canonical(path: str) -> str:
     """`path` with the data volume's firmlink prefix removed — restrict-only:
     it can only make a path read as inside a tree it is inside."""
-    return _FIRMLINK.sub("", path)
+    return files.strip_firmlink(path)
 
 
 def in_entity_tree(path: str, cwd: str | None = None) -> bool:
     """Does `path` land in the entity tree (`knowledge_root()`, the root
-    itself included)? Asked the way the third-party tree is
-    (`skills.path_in_tree`): through `files.contains`, case-insensitively, and
-    on the path as written."""
-    return skills.path_in_tree(knowledge_root(), canonical(str(path)), cwd)
+    itself included)? Asked through `files.contains_fence` (#470)."""
+    return files.contains_fence(knowledge_root(), path, cwd)
 
 
 def find(ref: str) -> Entity | None:
