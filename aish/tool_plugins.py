@@ -34,13 +34,14 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import files, provenance
-from .paths import config_home
+from . import files, provenance, sandbox
+from .paths import config_home, state_home
 
 # A TOOL.md is the same md+frontmatter family as a skill, a memory and a rule,
 # so it reads its header the same way — see skills.split_frontmatter (#209).
@@ -167,6 +168,10 @@ class Tool:
     # harness cannot tell a mail reader from a weather reader by its name, and
     # guessing in either direction is worse than being told.
     content_from: str = ""
+    sandbox: str = "confined"  # "confined" (Seatbelt default) | "host" (global opt-out)
+    network: bool = False  # outbound network denied unless explicitly declared
+    read_paths: tuple[str, ...] = ()
+    write_paths: tuple[str, ...] = ()
 
 
 def _truncate(text: str, head: int = _OUT_HEAD, tail: int = _OUT_TAIL) -> str:
@@ -423,6 +428,10 @@ def _restricting(key: str, first: str, later: str) -> str:
         return first if _parse_bool(first) else later
     if key == "content_from":
         return first if first.strip().lower() == provenance.MAIL else later
+    if key == "sandbox":
+        return first if first.strip().lower() == "confined" else later
+    if key == "network":
+        return first if _parse_bool(first) is False else later
     return later
 
 
@@ -466,6 +475,26 @@ def _inject_optional_secrets(tool: Tool, env: dict, get_secret) -> None:
             env[sec] = value
     if unavailable:
         env[OPTIONAL_SECRETS_UNAVAILABLE] = json.dumps(unavailable)
+
+
+def _parse_path_list(
+    manifest: Path, raw: str, tool_dir: Path, field_name: str
+) -> tuple[tuple[str, ...], list[str]]:
+    if not raw.strip():
+        return (), []
+    resolved: list[str] = []
+    errors: list[str] = []
+    for item in raw.split(","):
+        text = item.strip()
+        if not text:
+            continue
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+            errors.append(f"{manifest}: {field_name} path holds a control character: {text!r}")
+            continue
+        expanded = os.path.expanduser(text)
+        path = expanded if os.path.isabs(expanded) else str(tool_dir / expanded)
+        resolved.append(os.path.realpath(path))
+    return tuple(dict.fromkeys(resolved)), errors
 
 
 def _parse_tool(manifest: Path) -> tuple[Tool | None, list[str]]:
@@ -553,6 +582,29 @@ def _parse_tool(manifest: Path) -> tuple[Tool | None, list[str]]:
     for s in set(secrets) & set(optional_secrets):
         errors.append(f"{manifest}: secret {s!r} is listed as both required and optional")
 
+    sandbox_mode = fields.get("sandbox", "confined").strip().lower() or "confined"
+    if sandbox_mode not in ("confined", "host"):
+        errors.append(f"{manifest}: sandbox must be 'confined' or 'host'")
+
+    network = False
+    if "network" in fields:
+        parsed_network = _parse_bool(fields["network"])
+        if parsed_network is None:
+            errors.append(f"{manifest}: network must be yes/no if declared")
+        else:
+            network = parsed_network
+
+    read_paths, read_errs = _parse_path_list(
+        manifest, fields.get("read_paths", ""), tool_dir, "read_paths"
+    )
+    errors.extend(read_errs)
+    write_paths, write_errs = _parse_path_list(
+        manifest, fields.get("write_paths", ""), tool_dir, "write_paths"
+    )
+    errors.extend(write_errs)
+    if write_paths and mutating is False:
+        errors.append(f"{manifest}: write_paths cannot be declared on a non-mutating tool")
+
     if errors:
         return None, errors
     return (
@@ -574,6 +626,10 @@ def _parse_tool(manifest: Path) -> tuple[Tool | None, list[str]]:
             preview=preview,
             returns=returns,
             content_from=fields.get("content_from", "").strip().lower(),
+            sandbox=sandbox_mode,
+            network=network,
+            read_paths=read_paths,
+            write_paths=write_paths,
         ),
         [],
     )
@@ -700,6 +756,82 @@ def _type_ok(atype: object, value: object) -> bool:
     return True
 
 
+def _shared_helper_dirs(tool_dir: Path) -> tuple[Path, ...]:
+    """Sibling `_`-prefixed helper folders (e.g. `_mail`) without a TOOL.md."""
+    try:
+        parent = tool_dir.parent
+        return tuple(
+            p for p in parent.iterdir()
+            if p.is_dir() and p.name.startswith("_") and not (p / "TOOL.md").exists()
+        )
+    except OSError:
+        return ()
+
+
+def _default_fences(protected, sealed) -> tuple[tuple[Path | str, ...], tuple[Path | str, ...]]:
+    if protected is None:
+        protected = (state_home(), config_home())
+    if sealed is None:
+        from . import entities
+
+        sealed = (entities.knowledge_root(),)
+    return tuple(protected), tuple(sealed)
+
+
+def _prepare_plugin_launch(
+    tool: Tool,
+    exe: str,
+    cwd: str,
+    overrides: dict[str, str],
+    *,
+    sandbox_runner=None,
+    scratch=None,
+    downloads_dir=None,
+    protected=None,
+    sealed=None,
+    allow_writes: bool = True,
+) -> tuple[list[str], dict[str, str], object | None, tempfile.TemporaryDirectory | None]:
+    """Build confined (or host clean-env) argv/env for a plugin invocation."""
+    temp_scratch: tempfile.TemporaryDirectory | None = None
+    cache = scratch is not None
+    if scratch is None:
+        temp_scratch = tempfile.TemporaryDirectory(prefix="aish-plugin-scratch-")
+        scratch_path = temp_scratch.name
+    else:
+        scratch_path = str(scratch)
+        os.makedirs(scratch_path, exist_ok=True)
+
+    if tool.sandbox == "host":
+        env = sandbox.clean_env(scratch_path)
+        os.makedirs(env["TMPDIR"], exist_ok=True)
+        os.makedirs(env["XDG_CACHE_HOME"], exist_ok=True)
+        env.update(overrides)
+        return [exe], env, None, temp_scratch
+
+    runner = sandbox_runner if sandbox_runner is not None else sandbox.system()
+    prot, seal = _default_fences(protected, sealed)
+    read_paths: list[os.PathLike | str] = [*tool.read_paths, *_shared_helper_dirs(tool.dir)]
+    confinement = runner.prepare_plugin(
+        tool.dir,
+        scratch_path,
+        cwd=cwd,
+        downloads_dir=str(downloads_dir) if (downloads_dir is not None and allow_writes) else "",
+        read_paths=read_paths,
+        write_paths=tool.write_paths if allow_writes else (),
+        protected=prot,
+        sealed=seal,
+        allow_network=tool.network,
+        exec_literals=[exe],
+        cache=cache,
+    )
+    if not confinement or isinstance(confinement, sandbox.Unavailable):
+        if temp_scratch is not None:
+            temp_scratch.cleanup()
+        return [], {}, confinement, None
+    argv, env = confinement.launch_argv([exe], env_overrides=overrides)  # type: ignore[union-attr]
+    return argv, env, confinement, temp_scratch
+
+
 def execute(
     tool: Tool,
     args: dict,
@@ -711,6 +843,10 @@ def execute(
     extra_env: dict | None = None,
     downloads_dir=None,
     should_stop: Callable[[], bool] | None = None,
+    sandbox_runner=None,
+    scratch=None,
+    protected=None,
+    sealed=None,
 ) -> ToolOutcome:
     """Run the tool: validated args as JSON on stdin, raw output + exit code
     back. No shell — the args never pass through shell word-splitting.
@@ -762,25 +898,20 @@ def execute(
             verdict_by=VERDICT_EXCEPTION,
             error="unresolved_executable",
         )
-    env = None
+    overrides: dict[str, str] = {}
     if downloads_dir is not None:
         Path(downloads_dir).mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
-        env["AISH_TOOL_DOWNLOADS_DIR"] = str(downloads_dir)
+        overrides["AISH_TOOL_DOWNLOADS_DIR"] = str(downloads_dir)
     if extra_env:
         # Non-secret per-session context (e.g. the owner's browser User-Agent
         # on an attended turn). Merged first so a manifest-declared secret,
         # applied below, can never be shadowed by it.
-        if env is None:
-            env = dict(os.environ)
-        env.update(extra_env)
+        overrides.update(extra_env)
     if tool.secrets:
         if get_secret is None:
             from . import secrets as secrets_store
 
             get_secret = secrets_store.get
-        if env is None:
-            env = dict(os.environ)
         for sec in tool.secrets:
             value = get_secret(sec)
             if value is None:
@@ -791,65 +922,100 @@ def execute(
                     verdict_by=VERDICT_EXCEPTION,
                     error="unset_secret",
                 )
-            env[sec] = value
+            overrides[sec] = value
     if tool.optional_secrets:
-        if env is None:
-            env = dict(os.environ)
-        _inject_optional_secrets(tool, env, get_secret)
-    try:
-        if should_stop is None:
-            proc = subprocess.run(
-                [exe],
-                input=json.dumps(args),
-                capture_output=True,
-                text=True,
-                timeout=tool.timeout,
-                cwd=cwd,
-                env=env,
-            )
-        else:
-            proc = _run_stoppable(exe, json.dumps(args), tool.timeout, cwd, env, should_stop)
-    except _Stopped:
-        return ToolOutcome(
-            f"ERROR: tool {tool.name!r} was stopped",
-            status=STATUS_FAILED,
-            verdict_by=VERDICT_EXCEPTION,
-            error="stopped",
-        )
-    except subprocess.TimeoutExpired:
-        return ToolOutcome(
-            f"ERROR: tool {tool.name!r} timed out after {tool.timeout}s",
-            status=STATUS_FAILED,
-            verdict_by=VERDICT_EXCEPTION,
-            error="timeout",
-        )
-    except OSError as exc:
-        return ToolOutcome(
-            f"ERROR: tool {tool.name!r} failed to start: {exc}",
-            status=STATUS_FAILED,
-            verdict_by=VERDICT_EXCEPTION,
-            error="start_failed",
-        )
-    if downloads_dir is not None:
-        # Oldest-first, same cap and same authority as the browser store. Run
-        # after every call rather than only ones that downloaded: the wrapper's
-        # own report is not evidence of whether it wrote files.
-        from . import browse
+        _inject_optional_secrets(tool, overrides, get_secret)
 
-        browse.prune_downloads(Path(downloads_dir))
-    # stdout is the DATA — a mail body, a note, a search hit — written by
-    # whoever wrote that content. stderr is the wrapper's own voice, and the
-    # one channel a wrapper may speak as aish on (gwslib's re-login note).
-    out = provenance.disarm_markers(proc.stdout or "") + (proc.stderr or "")
-    return envelope(
-        tool.name,
-        out,
-        proc.returncode,
-        caps,
-        cap_source,
-        store_dir,
-        required=None if tool.returns is None else list(tool.returns),
+    argv, env, confinement, temp_scratch = _prepare_plugin_launch(
+        tool,
+        exe,
+        cwd,
+        overrides,
+        sandbox_runner=sandbox_runner,
+        scratch=scratch,
+        downloads_dir=downloads_dir,
+        protected=protected,
+        sealed=sealed,
+        allow_writes=True,
     )
+    if not argv:
+        observed = getattr(confinement, "observed", "sandbox unavailable")
+        return ToolOutcome(
+            f"ERROR: tool {tool.name!r} could not run because the sandbox is unavailable: "
+            f"{observed}",
+            status=STATUS_FAILED,
+            verdict_by=VERDICT_EXCEPTION,
+            error="sandbox_unavailable",
+        )
+    try:
+        try:
+            if should_stop is None:
+                proc = subprocess.run(
+                    argv,
+                    input=json.dumps(args),
+                    capture_output=True,
+                    text=True,
+                    timeout=tool.timeout,
+                    cwd=cwd,
+                    env=env,
+                    start_new_session=True,
+                )
+            else:
+                proc = _run_stoppable(
+                    argv, json.dumps(args), tool.timeout, cwd, env, should_stop
+                )
+        except _Stopped:
+            return ToolOutcome(
+                f"ERROR: tool {tool.name!r} was stopped",
+                status=STATUS_FAILED,
+                verdict_by=VERDICT_EXCEPTION,
+                error="stopped",
+            )
+        except subprocess.TimeoutExpired:
+            return ToolOutcome(
+                f"ERROR: tool {tool.name!r} timed out after {tool.timeout}s",
+                status=STATUS_FAILED,
+                verdict_by=VERDICT_EXCEPTION,
+                error="timeout",
+            )
+        except OSError as exc:
+            return ToolOutcome(
+                f"ERROR: tool {tool.name!r} failed to start: {exc}",
+                status=STATUS_FAILED,
+                verdict_by=VERDICT_EXCEPTION,
+                error="start_failed",
+            )
+        if downloads_dir is not None:
+            # Oldest-first, same cap and same authority as the browser store. Run
+            # after every call rather than only ones that downloaded: the wrapper's
+            # own report is not evidence of whether it wrote files.
+            from . import browse
+
+            browse.prune_downloads(Path(downloads_dir))
+        # stdout is the DATA — a mail body, a note, a search hit — written by
+        # whoever wrote that content. stderr is the wrapper's own voice, and the
+        # one channel a wrapper may speak as aish on (gwslib's re-login note).
+        stderr = proc.stderr or ""
+        if proc.returncode != 0 and confinement is not None:
+            report = confinement.refusals(exit_code=proc.returncode)  # type: ignore[attr-defined]
+            if report.refusals:
+                summary = "; ".join(
+                    f"{r.process} {r.operation} {r.target}" for r in report.refusals[:5]
+                )
+                stderr = f"{stderr}\n[aish: sandbox blocked: {summary}]".lstrip("\n")
+        out = provenance.disarm_markers(proc.stdout or "") + stderr
+        return envelope(
+            tool.name,
+            out,
+            proc.returncode,
+            caps,
+            cap_source,
+            store_dir,
+            required=None if tool.returns is None else list(tool.returns),
+        )
+    finally:
+        if temp_scratch is not None:
+            temp_scratch.cleanup()
 
 
 class _Stopped(Exception):
@@ -857,20 +1023,20 @@ class _Stopped(Exception):
 
 
 def _run_stoppable(
-    exe: str, payload: str, timeout: float, cwd: str, env, should_stop: Callable[[], bool]
+    argv: list[str], payload: str, timeout: float, cwd: str, env, should_stop: Callable[[], bool]
 ) -> subprocess.CompletedProcess:
     """`subprocess.run` with the same timeout, polling `should_stop` every
     quarter second and killing the wrapper when it says so."""
     child = subprocess.Popen(
-        [exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, cwd=cwd, env=env,
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, cwd=cwd, env=env, start_new_session=True,
     )
     started = time.monotonic()
     pending: str | None = payload
     while True:
         try:
             out, err = child.communicate(pending, timeout=0.25)
-            return subprocess.CompletedProcess([exe], child.returncode, out, err)
+            return subprocess.CompletedProcess(argv, child.returncode, out, err)
         except subprocess.TimeoutExpired:
             pending = None
             if should_stop():
@@ -985,7 +1151,16 @@ _PREVIEW_TIMEOUT = 20
 _PREVIEW_MAX = 600
 
 
-def preview(tool: Tool, args: dict, cwd: str, get_secret=None) -> str | None:
+def preview(
+    tool: Tool,
+    args: dict,
+    cwd: str,
+    get_secret=None,
+    sandbox_runner=None,
+    scratch=None,
+    protected=None,
+    sealed=None,
+) -> str | None:
     """Resolve a mutating tool's args to ONE human sentence shown on the approval
     card BEFORE the gate (#157) — the tool's plan/commit gap, mirroring files.py's
     diff. Runs the SAME wrapper with ``AISH_TOOL_PREVIEW=1`` set; the wrapper is
@@ -999,8 +1174,7 @@ def preview(tool: Tool, args: dict, cwd: str, get_secret=None) -> str | None:
     exe = resolve_executable(tool.dir, tool.executable)
     if exe is None:
         return None
-    env = dict(os.environ)
-    env[PREVIEW_ENV_FLAG] = "1"
+    overrides: dict[str, str] = {PREVIEW_ENV_FLAG: "1"}
     if tool.secrets:
         if get_secret is None:
             from . import secrets as secrets_store
@@ -1010,25 +1184,44 @@ def preview(tool: Tool, args: dict, cwd: str, get_secret=None) -> str | None:
             value = get_secret(sec)
             if value is None:
                 return None
-            env[sec] = value
+            overrides[sec] = value
     if tool.optional_secrets:
-        _inject_optional_secrets(tool, env, get_secret)
+        _inject_optional_secrets(tool, overrides, get_secret)
+    argv, env, _confinement, temp_scratch = _prepare_plugin_launch(
+        tool,
+        exe,
+        cwd,
+        overrides,
+        sandbox_runner=sandbox_runner,
+        scratch=scratch,
+        downloads_dir=None,
+        protected=protected,
+        sealed=sealed,
+        allow_writes=False,
+    )
+    if not argv:
+        return None
     try:
-        proc = subprocess.run(
-            [exe],
-            input=json.dumps(args),
-            capture_output=True,
-            text=True,
-            timeout=min(tool.timeout, _PREVIEW_TIMEOUT),
-            cwd=cwd,
-            env=env,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if proc.returncode != 0:
-        return None
-    text = (proc.stdout or "").strip()
-    return text[:_PREVIEW_MAX] if text else None
+        try:
+            proc = subprocess.run(
+                argv,
+                input=json.dumps(args),
+                capture_output=True,
+                text=True,
+                timeout=min(tool.timeout, _PREVIEW_TIMEOUT),
+                cwd=cwd,
+                env=env,
+                start_new_session=True,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if proc.returncode != 0:
+            return None
+        text = (proc.stdout or "").strip()
+        return text[:_PREVIEW_MAX] if text else None
+    finally:
+        if temp_scratch is not None:
+            temp_scratch.cleanup()
 
 
 def discover(cwd: str) -> tuple[list[Tool], list[str]]:
@@ -1056,6 +1249,12 @@ def discover(cwd: str) -> tuple[list[Tool], list[str]]:
             if errors:
                 warnings.extend(errors)
             elif tool is not None:
+                if tool.sandbox == "host" and directory != GLOBAL_TOOLS_DIR:
+                    warnings.append(
+                        f"{manifest}: REFUSED — project-scope tool {tool.name!r} "
+                        "cannot declare `sandbox: host`"
+                    )
+                    continue
                 existing = tools.get(tool.name)
                 if existing is not None:
                     if tool.mutating and not existing.mutating:

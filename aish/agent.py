@@ -11158,12 +11158,17 @@ class Agent:
             )
         return self._execute_plugin(tool, args)
 
+    def _plugin_fences(self) -> tuple[list[Path], list[Path]]:
+        state = Path(self.state_dir) if self.state_dir else paths.state_home()
+        return [state, paths.config_home()], [entities.knowledge_root()]
+
     def _execute_plugin(self, tool: "tool_plugins.Tool", args: dict) -> str:
         """The single plugin execution point, so truncation is sized from the
         real backend and cached for paging on BOTH the parallel read-only path
         and the gated mutating one — a cap that applies on one path only is the
         kind of divergence #192 exists to remove."""
         caps, cap_source = self._output_caps()
+        protected, sealed = self._plugin_fences()
         return tool_plugins.execute(
             tool,
             args,
@@ -11173,6 +11178,10 @@ class Agent:
             store_dir=self.tool_output_dir,
             extra_env=self.plugin_env or None,
             downloads_dir=self.tool_downloads_dir,
+            sandbox_runner=self._sandbox(),
+            scratch=self.scratch_dir,
+            protected=protected,
+            sealed=sealed,
         )
 
     def _history_budget(self) -> tuple[int, str]:
@@ -17539,7 +17548,16 @@ class Agent:
             # Resolve args to a human sentence for the card BEFORE gating (#157);
             # None when the tool declares no preview or resolution fails (raw-args
             # fallback). Read-only, so it runs ungated.
-            preview_text = tool_plugins.preview(tool, args, self.cwd)
+            protected, sealed = self._plugin_fences()
+            preview_text = tool_plugins.preview(
+                tool,
+                args,
+                self.cwd,
+                sandbox_runner=self._sandbox(),
+                scratch=self.scratch_dir,
+                protected=protected,
+                sealed=sealed,
+            )
             decision = self._ask_owner(
                 ASKED_BY_PLUGIN, tool.name, args, preview_text
             )

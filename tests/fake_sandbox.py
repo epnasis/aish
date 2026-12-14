@@ -72,15 +72,40 @@ class FakeSubagentConfinement(FakeConfinement):
         return "it could read this chat's folders (subagent test stand-in)"
 
 
+class FakePluginConfinement(FakeConfinement):
+    """A plugin-tier stand-in: runs unconfined with clean_env + explicit overrides."""
+
+    tier = "plugin"
+
+    def __init__(self, owner: PassThroughSandbox, report: sandbox.RefusalReport, prepared: dict):
+        super().__init__(owner, report)
+        self.prepared = prepared
+
+    def launch_argv(self, argv, env_overrides=None):
+        argv_list = list(argv)
+        self._owner.plugin_launched.append(argv_list)
+        env = sandbox.clean_env(str(self.prepared["scratch"]))
+        os.makedirs(env["TMPDIR"], exist_ok=True)
+        os.makedirs(env["XDG_CACHE_HOME"], exist_ok=True)
+        if env_overrides:
+            env.update(env_overrides)
+        return argv_list, env
+
+    def describe(self) -> str:
+        return "plugin test stand-in"
+
+
 class PassThroughSandbox:
     """Available; runs the command unconfined; records what went through it."""
 
     def __init__(self, report: sandbox.RefusalReport | None = None):
         self.launched: list[str] = []
+        self.plugin_launched: list[list[str]] = []
         self.read: list[int | None] = []
         self.prepared: list[dict] = []
         self.skill_prepared: list[dict] = []
         self.subagent_prepared: list[dict] = []
+        self.plugin_prepared: list[dict] = []
         self.report = report if report is not None else sandbox.RefusalReport()
 
     def prepare(self, roots, scratch, protected=(), path_env=None, sealed=()):
@@ -102,6 +127,37 @@ class PassThroughSandbox:
                     "protected": list(protected), "sealed": list(sealed), "git": git or ""}
         self.subagent_prepared.append(prepared)
         return FakeSubagentConfinement(self, self.report, prepared)
+
+    def prepare_plugin(
+        self,
+        tool_dir,
+        scratch,
+        *,
+        cwd="",
+        downloads_dir="",
+        read_paths=(),
+        write_paths=(),
+        protected=(),
+        sealed=(),
+        allow_network=False,
+        exec_literals=(),
+        cache=False,
+    ):
+        prepared = {
+            "tool_dir": tool_dir,
+            "scratch": scratch,
+            "cwd": cwd,
+            "downloads_dir": downloads_dir,
+            "read_paths": list(read_paths),
+            "write_paths": list(write_paths),
+            "protected": list(protected),
+            "sealed": list(sealed),
+            "allow_network": allow_network,
+            "exec_literals": list(exec_literals),
+            "cache": cache,
+        }
+        self.plugin_prepared.append(prepared)
+        return FakePluginConfinement(self, self.report, prepared)
 
 
 class RefusingSandbox(PassThroughSandbox):
@@ -130,5 +186,9 @@ class UnavailableSandbox:
 
     def prepare_subagent(self, roots, scratch, bin_dir, protected=(), sealed=(), path_env=None,
                        git=None):
+        self.prepared += 1
+        return sandbox.Unavailable(self.observed)
+
+    def prepare_plugin(self, *_args, **_kwargs):
         self.prepared += 1
         return sandbox.Unavailable(self.observed)
