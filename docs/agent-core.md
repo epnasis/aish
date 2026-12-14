@@ -7,7 +7,7 @@ Extracted helper modules (Phase 0C):
 - `context_assembler.py`: system prompt assembly, reminder deltas, budget/history trimming plans, recovery stubs.
 - `agent_gates.py`: provenance/egress/login/browse/rule gates (`_mail_link_gate`, `_login_gate`, `_browse_gate`, `_rule_gate`) and approval-reason formatting.
 - `agent_media.py`: image/PDF/recording attachment, `recall_knowledge`, `recall_entities`, `make_report`, and `read_tool_output` handlers.
-- `agent_actions.py`: skills, plugin tools, rules, subagents, writes, automations, and mail-store dispatch handlers.
+- `agent_actions.py`: skills, plugin tools, rules, subagents, writes, `workspace_action`, automations, and mail-store dispatch handlers.
 
 **How to use this file.** The laws come first — they are the invariants the whole gate rests on, and most of the code below is one of them applied. Then the loop, the gate, and the tool modules, each naming the test class that pins it. If you are changing what runs without asking, read L1–L4 before anything else.
 

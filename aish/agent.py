@@ -72,6 +72,7 @@ from . import (
     vocab,
     vouches,
     web,
+    workspace_sandbox,
 )
 from . import aliases as alias_map
 from . import atomic_write as atomic_write
@@ -159,6 +160,9 @@ from .agent_workspace import (
     chat_subagent_runs_dir as chat_subagent_runs_dir,
 )
 from .agent_workspace import (
+    chat_workspaces_dir as chat_workspaces_dir,
+)
+from .agent_workspace import (
     mentioned_files as mentioned_files,
 )
 from .agent_workspace import (
@@ -171,6 +175,9 @@ from .agent_workspace import (
     prune_chat_subagent_runs as prune_chat_subagent_runs,
 )
 from .agent_workspace import (
+    prune_chat_workspaces as prune_chat_workspaces,
+)
+from .agent_workspace import (
     remove_chat_scratch as remove_chat_scratch,
 )
 from .agent_workspace import (
@@ -178,6 +185,9 @@ from .agent_workspace import (
 )
 from .agent_workspace import (
     remove_chat_subagent_runs as remove_chat_subagent_runs,
+)
+from .agent_workspace import (
+    remove_chat_workspaces as remove_chat_workspaces,
 )
 from .approval import (
     AlwaysForSkill as AlwaysForSkill,
@@ -188,6 +198,7 @@ from .approval import (
     Blocked,
     Denied,
     Licensed,
+    check_denied,
     is_auto_approvable,
     is_read_only,
     is_scratch_housekeeping,
@@ -2642,6 +2653,11 @@ FORGET_PROHIBITED = (
 # (`authorization.OWNER_SESSION_ONLY`). The authorized set already keeps these
 # tools off every menu; this is the answer for a call made anyway — from a
 # name in the history or the prompt. `{origin}` is filled where a sentence has it.
+WORKSPACE_UNATTENDED = (
+    "NOT EXECUTED: workspace is unavailable in an automated session ({origin}) — "
+    "isolated project workspaces only run in attended owner sessions. Do NOT retry this call."
+)
+
 NOT_OWNER_SESSION_SAYS = {
     "schedule_task": SCHEDULE_ONLY_FROM_OWNER,
     "automations": AUTOMATIONS_ONLY_FROM_OWNER,
@@ -2650,6 +2666,7 @@ NOT_OWNER_SESSION_SAYS = {
     "use_skill": USE_SKILL_UNATTENDED,
     "agent": SUBAGENT_UNATTENDED,
     "forget_memory": FORGET_PROHIBITED,
+    "workspace": WORKSPACE_UNATTENDED,
 }
 NO_TOOL_APPROVER_SAYS = (
     "ERROR: tool {name!r} is mutating and no tool approver is available; it cannot run."
@@ -3846,6 +3863,19 @@ class Agent:
             if has_chat
             else weakref.finalize(self, shutil.rmtree, self.subagent_runs_dir, ignore_errors=True)
         )
+        # Isolated Copy-on-Write workspace sandbox runs (#462 Phase 1): one
+        # ephemeral clone per active workspace session, discarded on reset/rebase.
+        self.workspaces_dir = (
+            Path(state_dir) / "workspaces"
+            if state_dir is not None and current_session is not None
+            else Path(tempfile.mkdtemp(prefix="aish-workspaces-")).resolve()
+        )
+        self._workspaces_finalizer = (
+            None
+            if has_chat
+            else weakref.finalize(self, shutil.rmtree, self.workspaces_dir, ignore_errors=True)
+        )
+        self._workspace: workspace_sandbox.WorkspaceSession | None = None
         # One subagent at a time (docs/subagents.md): `agent` is not in
         # the parallel read set, and this refuses a second while one runs.
         self._subagent_lock = threading.Lock()
@@ -3878,7 +3908,7 @@ class Agent:
         same reason — a result cut in one session is paged in the next."""
         for finalizer in (
             self._scratch_finalizer, self._cache_finalizer, self._skill_runs_finalizer,
-            self._subagent_runs_finalizer,
+            self._subagent_runs_finalizer, self._workspaces_finalizer,
         ):
             if finalizer is not None:
                 finalizer()
@@ -3965,8 +3995,28 @@ class Agent:
         self._note(f"model switched: {previous} → {current}")
         return True
 
+    def unapplied_workspace_note(self) -> str:
+        """Notice appended to answers when an active isolated workspace has unapplied changes."""
+        if self._workspace is None or not self._workspace.active:
+            return ""
+        pending = workspace_sandbox.build_apply_plan(self._workspace)
+        if not pending.changes:
+            return ""
+        return (
+            f"[aish: isolated workspace has {len(pending.changes)} unapplied "
+            f"file change(s) (+{pending.added} -{pending.removed}); real project "
+            "files are unchanged until workspace(action='apply').]"
+        )
+
+    def _discard_workspace(self) -> None:
+        ws = getattr(self, "_workspace", None)
+        if ws is not None:
+            ws.cleanup()
+            self._workspace = None
+
     def reset(self) -> None:
         """Drop the conversation, keep the system prompt."""
+        self._discard_workspace()
         del self.messages[1:]
         self._kept_outside = False  # the kept note went with the conversation
         # The next conversation is a new chat; what this one read leaves with it.
@@ -4434,11 +4484,13 @@ class Agent:
             return []
         return records if isinstance(records, list) else []
 
-    def _emit_command_start(self, command: str, user: bool = False) -> None:
+    def _emit_command_start(
+        self, command: str, user: bool = False, cwd: str | None = None
+    ) -> None:
         # `user` marks a command the user typed directly (! prefix): the web UI
         # renders it as a standalone terminal block in the transcript, not
         # nested in the model's activity trace.
-        event: dict = {"cwd": self.cwd, "command": command}
+        event: dict = {"cwd": cwd or self.cwd, "command": command}
         if user:
             event["user"] = True
         if self.command_log is not None:
@@ -4671,6 +4723,7 @@ class Agent:
         skipped. Roots a process (not a session) owns — the web's uploads dir —
         are re-added by their owner after this call."""
         anchor = cwd if cwd and os.path.isdir(cwd) else self.launch_cwd
+        self._discard_workspace()
         self.cwd = anchor
         # Rebuilt in place: closures hand out this exact list (the approvers'
         # get_scope, the web's root union), so it must stay the same object.
@@ -5735,6 +5788,8 @@ class Agent:
                 self._link_unlinked_reports(result)
                 self._commit_hold_advice()
                 self._commit_speak_first_advice()
+                if note_ws := self.unapplied_workspace_note():
+                    result = f"{result}\n\n{note_ws}" if result.strip() else note_ws
                 self._verifier_silent_note(
                     not content.strip() and self._last_rejected is not None
                 )
@@ -8022,6 +8077,7 @@ class Agent:
         result = self._change_dir(target)
         if result.startswith("ERROR"):
             return result
+        self._discard_workspace()
         self.roots[0] = Path(self.cwd).resolve()
         self._sync_cwd_in_context()  # system prompt reflects the new cwd (no user turn)
         self._emit_workspace("cwd", self.cwd)  # the timeline marker; no grey echo
@@ -8150,6 +8206,11 @@ class Agent:
             # …and a subagent's scratch (docs/subagents.md): anything it
             # wrote there is read back as outside content, never laundered.
             self.subagent_runs_dir,
+            *(
+                [self._workspace.work, self._workspace.scratch]
+                if self._workspace is not None and self._workspace.active
+                else []
+            ),
         ]
 
     def _execute_tool_calls(self, tool_calls: list[dict], model_call: int = 0) -> list[str]:
@@ -13079,6 +13140,9 @@ class Agent:
         if name == "automations":
             return self._automations(args)
 
+        if name == "workspace":
+            return agent_actions.workspace_action(self, args)
+
         if name == "cases":
             return self._cases(args)
 
@@ -13153,102 +13217,127 @@ class Agent:
             # the sandbox cannot take it (unavailable, or it refused this very
             # command earlier in the chat), an attended session is asked on a
             # card and an unattended one does not run it.
-            housekeeping = is_scratch_housekeeping(command, self.cwd, self.scratch_dir)
-            confinement: Any = None
-            card_reason = ""
-            if housekeeping or self._would_run_cardless(command):
-                confinement = self._confine()
-                card_reason = self._card_reason_for(command, confinement)
-            if card_reason and not confinement and self.origin != "user":
-                result = SANDBOX_UNAVAILABLE_UNATTENDED.format(observed=confinement.observed)
-                self._note("✕ aish's sandbox is unavailable: unapproved command not run")
-                self._run_meta = {
-                    "command": command, "decision": "rejected", "output": result,
-                    "sandbox": {"confined": False, "unavailable": confinement.observed},
-                }
-                return _gate_outcome(result, decision="rejected")
-            if housekeeping and not card_reason:
-                decision: Any = AutoApproved(command)
-            else:
-                self._shell_card_reason = card_reason
-                try:
-                    decision = self.approve(command)
-                finally:
-                    self._shell_card_reason = ""
-            if isinstance(decision, Blocked):
-                self._run_meta = {
-                    "command": command, "decision": "blocked", "output": decision.reason,
-                }
-                return BLOCKED_RESULT.format(reason=decision.reason)
-            if isinstance(decision, Denied):
-                # Deny + comment = STOP: address the concern, then halt. The stop
-                # gate holds every tool until a text-only reply, which ends the
-                # task so the user can steer before anything else runs.
-                # The comment is its OWN key (#323). It used to be written to
-                # `output`, which means what the command printed — so that field
-                # could only be read correctly by a reader who already knew
-                # `decision`, and a field whose meaning depends on another field
-                # is unreadable in the place a dossier looks first.
-                self._run_meta = {
-                    "command": command, "decision": "denied", "output": "",
-                    "comment": decision.comment,
-                }
-                self._arm_stop_gate(decision.comment)
-                # A shell card records no reason (`preview` is empty on its
-                # command record), so there is nothing true to hand back.
-                return _with_feedback(DENIED_RESULT, decision.comment, card_said=None)
-            if isinstance(decision, Approved):
-                # Approve + comment = CONTINUE: the original command is NOT run
-                # as-is. Hold it — the model re-proposes (adjusted if the comment
-                # asks a change, identical if it asks none — #368), and that
-                # re-proposal is approved again before it runs (issue #81).
-                # Approval never stops the task.
-                self._run_meta = {
-                    "command": command, "decision": "held", "output": "",
-                    "comment": decision.comment,
-                }
-                return HELD_FOR_ADJUSTMENT.format(comment=decision.comment)
-            if decision is None or decision is False:
-                self._run_meta = {"command": command, "decision": "denied", "output": ""}
-                return DENIED_RESULT
-            # How it runs. INVERTED POLARITY (L7): a cardless command is
-            # sandboxed unless it is positively a prefix-rule command (Tier T,
-            # not sandboxed until S2); only a click runs with the owner's
-            # rights (Tier C, until S3). `tools.run_command` has no default.
-            if isinstance(decision, AutoApproved):
-                final = decision.command
-                if decision.by_rule and not (housekeeping or is_read_only(final)):
-                    runner: Any = tools.ALLOWLIST_RULE
-                else:
-                    if confinement is None:
-                        confinement = self._confine()
-                    if not confinement or card_reason:
-                        # An approver that answered with no card although the
-                        # agent asked for one, or a sandbox that went away:
-                        # fail closed.
-                        observed = (
-                            confinement.observed if not confinement else card_reason
-                        )
-                        result = SANDBOX_FAILED_CLOSED.format(observed=observed)
-                        self._run_meta = {
-                            "command": final, "decision": "rejected", "output": result,
-                            "sandbox": {"confined": False, "unavailable": observed},
-                        }
-                        return _gate_outcome(result, decision="rejected")
-                    runner = confinement
-            else:
-                final = command if decision is True else str(decision)
-                runner = tools.CARD_APPROVED
-            if isinstance(runner, tools.Unsandboxed):
-                sandbox_meta: dict = {"confined": False, "why": runner.why}
-            else:
+            ws = self._workspace
+            in_workspace = ws is not None and ws.active and self.origin == "user"
+            if in_workspace:
+                assert ws is not None
+                deny_file = Path(os.environ.get("AISH_DENYLIST") or default_denylist())
+                if denied_reason := check_denied(command, load_prefixes(deny_file)):
+                    self._run_meta = {
+                        "command": command, "decision": "blocked", "output": denied_reason,
+                    }
+                    return BLOCKED_RESULT.format(reason=denied_reason)
+                confinement = ws.confinement
+                if not confinement:
+                    observed = getattr(confinement, "observed", "workspace sandbox unavailable")
+                    result = SANDBOX_FAILED_CLOSED.format(observed=observed)
+                    self._run_meta = {
+                        "command": command, "decision": "rejected", "output": result,
+                        "sandbox": {"confined": False, "unavailable": observed},
+                    }
+                    return _gate_outcome(result, decision="rejected")
+                final = command
+                runner = confinement
+                exec_cwd = str(ws.work)
                 sandbox_meta = {"confined": True, "tier": runner.tier}
+            else:
+                exec_cwd = self.cwd
+                housekeeping = is_scratch_housekeeping(command, self.cwd, self.scratch_dir)
+                confinement = None
+                card_reason = ""
+                if housekeeping or self._would_run_cardless(command):
+                    confinement = self._confine()
+                    card_reason = self._card_reason_for(command, confinement)
+                if card_reason and not confinement and self.origin != "user":
+                    result = SANDBOX_UNAVAILABLE_UNATTENDED.format(observed=confinement.observed)
+                    self._note("✕ aish's sandbox is unavailable: unapproved command not run")
+                    self._run_meta = {
+                        "command": command, "decision": "rejected", "output": result,
+                        "sandbox": {"confined": False, "unavailable": confinement.observed},
+                    }
+                    return _gate_outcome(result, decision="rejected")
+                if housekeeping and not card_reason:
+                    decision: Any = AutoApproved(command)
+                else:
+                    self._shell_card_reason = card_reason
+                    try:
+                        decision = self.approve(command)
+                    finally:
+                        self._shell_card_reason = ""
+                if isinstance(decision, Blocked):
+                    self._run_meta = {
+                        "command": command, "decision": "blocked", "output": decision.reason,
+                    }
+                    return BLOCKED_RESULT.format(reason=decision.reason)
+                if isinstance(decision, Denied):
+                    # Deny + comment = STOP: address the concern, then halt. The stop
+                    # gate holds every tool until a text-only reply, which ends the
+                    # task so the user can steer before anything else runs.
+                    # The comment is its OWN key (#323). It used to be written to
+                    # `output`, which means what the command printed — so that field
+                    # could only be read correctly by a reader who already knew
+                    # `decision`, and a field whose meaning depends on another field
+                    # is unreadable in the place a dossier looks first.
+                    self._run_meta = {
+                        "command": command, "decision": "denied", "output": "",
+                        "comment": decision.comment,
+                    }
+                    self._arm_stop_gate(decision.comment)
+                    # A shell card records no reason (`preview` is empty on its
+                    # command record), so there is nothing true to hand back.
+                    return _with_feedback(DENIED_RESULT, decision.comment, card_said=None)
+                if isinstance(decision, Approved):
+                    # Approve + comment = CONTINUE: the original command is NOT run
+                    # as-is. Hold it — the model re-proposes (adjusted if the comment
+                    # asks a change, identical if it asks none — #368), and that
+                    # re-proposal is approved again before it runs (issue #81).
+                    # Approval never stops the task.
+                    self._run_meta = {
+                        "command": command, "decision": "held", "output": "",
+                        "comment": decision.comment,
+                    }
+                    return HELD_FOR_ADJUSTMENT.format(comment=decision.comment)
+                if decision is None or decision is False:
+                    self._run_meta = {"command": command, "decision": "denied", "output": ""}
+                    return DENIED_RESULT
+                # How it runs. INVERTED POLARITY (L7): a cardless command is
+                # sandboxed unless it is positively a prefix-rule command (Tier T,
+                # not sandboxed until S2); only a click runs with the owner's
+                # rights (Tier C, until S3). `tools.run_command` has no default.
+                if isinstance(decision, AutoApproved):
+                    final = decision.command
+                    if decision.by_rule and not (housekeeping or is_read_only(final)):
+                        runner = tools.ALLOWLIST_RULE
+                    else:
+                        if confinement is None:
+                            confinement = self._confine()
+                        if not confinement or card_reason:
+                            # An approver that answered with no card although the
+                            # agent asked for one, or a sandbox that went away:
+                            # fail closed.
+                            observed = (
+                                confinement.observed if not confinement else card_reason
+                            )
+                            result = SANDBOX_FAILED_CLOSED.format(observed=observed)
+                            self._run_meta = {
+                                "command": final, "decision": "rejected", "output": result,
+                                "sandbox": {"confined": False, "unavailable": observed},
+                            }
+                            return _gate_outcome(result, decision="rejected")
+                        runner = confinement
+                else:
+                    final = command if decision is True else str(decision)
+                    runner = tools.CARD_APPROVED
+                if isinstance(runner, tools.Unsandboxed):
+                    sandbox_meta = {"confined": False, "why": runner.why}
+                else:
+                    sandbox_meta = {"confined": True, "tier": runner.tier}
             # command_start opens the bounded terminal block in the web UI:
             # cwd + the (possibly edited) command that is about to run.
-            self._emit_command_start(final)
+            self._emit_command_start(final, cwd=exec_cwd)
             if args.get("background"):
                 result = tools.start_background(
-                    final, confinement=runner, cwd=self.cwd, log_dir=self.job_log_dir
+                    final, confinement=runner, cwd=exec_cwd, log_dir=self.job_log_dir
                 )
                 if sandbox_meta["confined"]:
                     sandbox_meta["refusals_read"] = False
@@ -13266,13 +13355,15 @@ class Agent:
             result = tools.run_command(
                 final,
                 confinement=runner,
-                cwd=self.cwd,
+                cwd=exec_cwd,
                 on_line=self.stream,
                 allow_detach=True,
                 log_dir=self.job_log_dir,
                 should_stop=self._cancel.is_set,
             )
             code = _parse_exit_code(result)
+            if in_workspace and ws is not None:
+                ws.record_command(final, code)
             if sandbox_meta["confined"] and result.startswith(tools.DETACHED_PREFIX):
                 # Ctrl-B: the job is still running, inside the same sandbox
                 # (the kernel's sandbox is inherited), and anything it is
@@ -13282,11 +13373,11 @@ class Agent:
                 note = SANDBOX_BACKGROUND_NOTE.format(allowed=runner.describe())
                 self._note_in_result("sandbox", note)
                 result += "\n\n" + note
-            elif sandbox_meta["confined"] and code == 0:
-                # SUCCEEDED: the model is not told about refusals on a run
-                # that worked, so the ~800 ms log read is taken off its path
-                # (owner's decision, 2026-10-26). The result lands as a
-                # `sandbox_refusals` record joined to THIS step by turn+call.
+            elif sandbox_meta["confined"] and (
+                code == 0 or (in_workspace and not sandbox.might_be_sandbox_refusal(code, result))
+            ):
+                # SUCCEEDED (or normal non-permission exit inside isolated workspace):
+                # defer log show off the critical path.
                 sandbox_meta["deferred"] = True
                 sandbox_meta["nonce"] = runner.nonce
                 sandbox_meta["started"] = round(runner.started, 3)
@@ -13294,7 +13385,7 @@ class Agent:
             elif sandbox_meta["confined"]:
                 # FAILED (or no exit code): read now — the note may be what
                 # tells the model why.
-                report = runner.refusals(exit_code=code)
+                report = sandbox.read_failed_refusals(runner, code, result)
                 sandbox_meta.update(report.as_record())
                 if not report.refusals and not report.read_error:
                     # Both reads came back empty, and under load the kernel's

@@ -101,6 +101,41 @@ INTERPRETERS = frozenset(
 # the file mode and was measured to answer correctly.
 UNTRUTHFUL_INSIDE = frozenset({"which"})
 
+# Toolchain binaries allowed inside the isolated Workspace Sandbox (#462): the real
+# project is read/write-denied and network is denied, so these operate only on
+# the ephemeral workspace clone + scratch. Never launchctl/sudo/osascript/curl/ssh.
+WORKSPACE_TOOLCHAIN_PROGRAMS = (
+    "python", "python3", "pytest", "ruff", "mypy", "uv", "node", "npm", "npx", "make",
+)
+
+# Exit/output indicators that a failed command may have hit a Seatbelt denial and
+# therefore warrants the delayed synchronous second `log show` read before return.
+_PERMISSION_OUTPUT_RE = re.compile(
+    r"(?i)(operation not permitted|permission denied|not permitted|sandbox|"
+    r"killed:\s*9|bad interpreter|could not resolve host|failed to connect|"
+    r"connection refused|network is unreachable|socket\.gaierror|nodename nor servname)"
+)
+
+
+def might_be_sandbox_refusal(exit_code: int | None, output: str = "") -> bool:
+    """True when a command failure looks like a kernel exec/permission refusal."""
+    if exit_code in (126, 127):
+        return True
+    return bool(output and _PERMISSION_OUTPUT_RE.search(output))
+
+
+def read_failed_refusals(
+    confinement: object, exit_code: int | None, output: str = ""
+) -> RefusalReport:
+    """Read refusals after a failed command, skipping the blocking 0.5s reread on normal misses."""
+    if isinstance(confinement, Confinement):
+        return confinement.refusals(
+            exit_code=exit_code,
+            reread=might_be_sandbox_refusal(exit_code, output),
+        )
+    return confinement.refusals(exit_code=exit_code)  # type: ignore[attr-defined]
+
+
 # The scratch-workspace verbs (`approval.is_scratch_housekeeping`) run
 # cardless too, so they run here: the profile lets them write only to scratch.
 HOUSEKEEPING_PROGRAMS = ("mkdir", "touch", "rm", "true", "echo")
@@ -209,6 +244,204 @@ class RefusalReport:
         if self.read_error:
             record["log_error"] = self.read_error
         return record
+
+
+@dataclass(frozen=True)
+class WorkspacePaths:
+    """Resolved inputs for the isolated Workspace Sandbox (#462)."""
+
+    work: str
+    scratch: str
+    root: str
+    venv_dir: str = ""
+    root_venv_dir: str = ""
+    venv_interpreter: str = ""
+    venv_prefix: str = ""
+    bin_dir: str = ""
+    git: str = ""
+    protected: tuple[str, ...] = ()
+    sealed: tuple[str, ...] = ()
+
+
+def workspace_paths(
+    work: os.PathLike | str,
+    scratch: os.PathLike | str,
+    root: os.PathLike | str,
+    *,
+    bin_dir: os.PathLike | str = "",
+    git: str = "",
+    protected: Iterable[os.PathLike | str] = (),
+    sealed: Iterable[os.PathLike | str] = (),
+) -> WorkspacePaths:
+    from . import skill_env
+
+    real_work = _real(work)
+    real_root = _real(root)
+    real_scratch = _real(scratch)
+    venv_dir = ""
+    root_venv_dir = ""
+    venv_interpreter = ""
+    venv_prefix = ""
+    candidate_venv = Path(real_work) / ".venv"
+    root_venv = Path(real_root) / ".venv"
+    if candidate_venv.is_dir():
+        venv_dir = _real(candidate_venv)
+        loc = skill_env.locate_venv(candidate_venv)
+        if not isinstance(loc, str) and loc is not None:
+            venv_interpreter = loc.interpreter
+            venv_prefix = loc.prefix
+    if root_venv.is_dir():
+        root_venv_dir = _real(root_venv)
+        if not venv_interpreter:
+            loc = skill_env.locate_venv(root_venv)
+            if not isinstance(loc, str) and loc is not None:
+                venv_interpreter = loc.interpreter
+                venv_prefix = loc.prefix
+    return WorkspacePaths(
+        work=real_work,
+        scratch=real_scratch,
+        root=real_root,
+        venv_dir=venv_dir,
+        root_venv_dir=root_venv_dir,
+        venv_interpreter=venv_interpreter,
+        venv_prefix=venv_prefix,
+        bin_dir=_real(bin_dir) if bin_dir else "",
+        git=git,
+        protected=tuple(dict.fromkeys(_real(p) for p in protected if p)),
+        sealed=tuple(dict.fromkeys(_real(p) for p in sealed if p)),
+    )
+
+
+def workspace_exec_allow_list(names: Iterable[str], path_env: str) -> tuple[str, ...]:
+    """Resolve `WORKSPACE_TOOLCHAIN_PROGRAMS` for `workspace_policy` cleanly."""
+    allowed: list[str] = []
+    for name in sorted(set(names)):
+        if name in INTERPRETERS - {"python", "python3", "node"}:
+            continue
+        found = shutil.which(name, path=path_env)
+        if not found:
+            continue
+        real = _real(found)
+        if _is_privileged(real):
+            continue
+        allowed.append(real)
+        if real != found:
+            allowed.append(found)
+    return tuple(dict.fromkeys(allowed))
+
+
+def _python_install_prefixes(exec_literals: Iterable[str]) -> tuple[str, ...]:
+    """Installation prefixes (stdlib/libpython) for resolved Python binaries."""
+    owner_home = _real(Path.home())
+    prefixes: list[str] = []
+    for raw in exec_literals:
+        p = Path(_real(raw))
+        if not p.name.startswith("python") or p.parent.name != "bin":
+            continue
+        prefix = _real(p.parent.parent)
+        # Never open /, /Users, /Volumes, or $HOME itself as a readable prefix.
+        if prefix in ("/", "/Users", "/Volumes") or (owner_home + "/").startswith(
+            prefix.rstrip("/") + "/"
+        ):
+            continue
+        if (Path(prefix) / "lib").is_dir():
+            prefixes.append(prefix)
+    return tuple(dict.fromkeys(prefixes))
+
+
+def workspace_policy(paths: WorkspacePaths, exec_list: Iterable[str]) -> SandboxPolicy:
+    """Build SandboxPolicy for the isolated Workspace Sandbox (writes to clone + scratch only)."""
+    exec_literals = list(exec_list)
+    if paths.venv_interpreter:
+        exec_literals.append(paths.venv_interpreter)
+    py_prefixes = _python_install_prefixes(exec_literals)
+    # Keep `py_prefixes` in read_trees + map_trees only; putting `<prefix>/bin`
+    # into exec_trees when python resolves in `/usr/bin` would open all of `/usr/bin`.
+    exec_trees = tuple(
+        dict.fromkeys(
+            p for p in (
+                os.path.join(paths.venv_dir, "bin") if paths.venv_dir else "",
+                os.path.join(paths.root_venv_dir, "bin") if paths.root_venv_dir else "",
+                os.path.join(paths.venv_prefix, "bin") if paths.venv_prefix else "",
+            )
+            if p
+        )
+    )
+    map_trees = tuple(
+        dict.fromkeys(
+            p for p in (
+                *PLUGIN_MAP_TREES,
+                paths.venv_dir,
+                paths.root_venv_dir,
+                paths.venv_prefix,
+                *py_prefixes,
+            )
+            if p
+        )
+    )
+    read_trees = tuple(
+        dict.fromkeys(
+            p for p in (
+                paths.work,
+                paths.scratch,
+                paths.bin_dir,
+                paths.venv_dir,
+                paths.root_venv_dir,
+                paths.venv_prefix,
+                *py_prefixes,
+            )
+            if p
+        )
+    )
+    read_literals = tuple(dict.fromkeys(p for p in exec_literals if p.startswith("/Users/")))
+    protected = tuple(dict.fromkeys((paths.root, *paths.protected)))
+    return SandboxPolicy(
+        tier="workspace",
+        scratch=paths.scratch,
+        exec_literals=tuple(dict.fromkeys(exec_literals)),
+        exec_trees=exec_trees,
+        map_trees=map_trees,
+        write_trees=(paths.work, paths.scratch),
+        read_trees=read_trees,
+        read_literals=read_literals,
+        protected_trees=protected,
+        sealed_trees=paths.sealed,
+        deny_sensitive=True,
+        allow_network=False,
+    )
+
+
+def render_workspace_profile(paths: WorkspacePaths, exec_list: Iterable[str]) -> str:
+    """Compile WorkspacePaths into a Seatbelt profile with `NONCE_SLOT`."""
+    return render_policy(workspace_policy(paths, exec_list))
+
+
+def workspace_env_vars(
+    paths: WorkspacePaths, source: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """Environment for commands inside the isolated workspace clone."""
+    env = clean_env(paths.scratch, source)
+    env["HOME"] = paths.scratch
+    path_parts = [p for p in (
+        os.path.join(paths.venv_dir, "bin") if paths.venv_dir else "",
+        paths.bin_dir,
+        env.get("PATH", ""),
+    ) if p]
+    env["PATH"] = ":".join(path_parts)
+    if paths.venv_dir:
+        env["VIRTUAL_ENV"] = paths.venv_dir
+    env.update({
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_PAGER": "cat",
+        "PAGER": "cat",
+        "GIT_TERMINAL_PROMPT": "0",
+        "XDG_CONFIG_HOME": os.path.join(paths.scratch, ".config"),
+    })
+    return env
 
 
 @dataclass(frozen=True)
@@ -404,6 +637,16 @@ class SandboxBackend(Protocol):
         exec_literals: Iterable[os.PathLike | str] = (),
         cache: bool = False,
     ) -> PluginConfinement | Unavailable: ...
+
+    def prepare_workspace(
+        self,
+        work: os.PathLike | str,
+        scratch: os.PathLike | str,
+        root: os.PathLike | str,
+        protected: Iterable[os.PathLike | str] = (),
+        sealed: Iterable[os.PathLike | str] = (),
+        path_env: str | None = None,
+    ) -> WorkspaceConfinement | Unavailable: ...
 
     def read_refusals(self, nonce: str, since: float) -> RefusalReport: ...
 
@@ -652,14 +895,13 @@ class Confinement:
         self.started = time.time()
         return [SANDBOX_EXEC, "-p", self.profile, SHELL, "-c", command], env
 
-    def refusals(self, exit_code: int | None = None) -> RefusalReport:
-        """Read this run's refusals. A run that FAILED with none recorded is
-        read once more after `REREAD_DELAY_S`: under load the kernel's lines
-        reach the log store late (measured: a parallel corpus replay missed
-        lines a serial rerun of the same commands found). The exit code only
-        decides whether to look twice; it is never read as a refusal."""
+    def refusals(
+        self, exit_code: int | None = None, *, reread: bool = True
+    ) -> RefusalReport:
+        """Read this run's refusals. When `reread` is True and a failed run
+        yields nothing on the first read, retry once after `REREAD_DELAY_S`."""
         report = self._sandbox.read_refusals(self.nonce, self.started)
-        if report.refusals or report.read_error or exit_code in (None, 0):
+        if report.refusals or report.read_error or exit_code in (None, 0) or not reread:
             return report
         time.sleep(REREAD_DELAY_S)
         again = self._sandbox.read_refusals(self.nonce, self.started)
@@ -859,6 +1101,33 @@ class PluginConfinement(Confinement):
         )
 
 
+class WorkspaceConfinement(Confinement):
+    """Sandbox confinement for hands-on development inside an isolated workspace clone."""
+
+    tier = "workspace"
+
+    def __init__(self, template: str, paths: WorkspacePaths, sandbox: SeatbeltSandbox):
+        super().__init__(template, paths, sandbox)  # type: ignore[arg-type]
+        self.workspace_paths = paths
+        self._launched = False
+
+    def launch(self, command: str) -> tuple[list[str], dict[str, str]]:
+        env = workspace_env_vars(self.workspace_paths)
+        os.makedirs(env["TMPDIR"], exist_ok=True)
+        os.makedirs(env["XDG_CACHE_HOME"], exist_ok=True)
+        if not self._launched:
+            self.started = time.time()
+            self._launched = True
+        return [SANDBOX_EXEC, "-p", self.profile, SHELL, "-c", command], env
+
+    def describe(self) -> str:
+        return (
+            f"it could read and write only inside the isolated workspace clone "
+            f"{self.workspace_paths.work} and scratch {self.workspace_paths.scratch}; "
+            "the real project, secrets, and $HOME stayed closed, and it had no network"
+        )
+
+
 # Where a git that loads inside the profile lives. Only Apple's builds link
 # nothing but system libraries; Homebrew's maps libpcre2 and libintl from
 # /opt/homebrew, which `MAPPABLE` refuses (measured 2026-11-22: abort, "file
@@ -948,7 +1217,7 @@ class SeatbeltSandbox:
     def _prepare_with_template(
         self,
         template: str,
-        paths: ProfilePaths | SkillPaths | PluginPaths,
+        paths: ProfilePaths | SkillPaths | PluginPaths | WorkspacePaths,
         *,
         make: type[Confinement] = Confinement,
         interpreter: str = "",
@@ -1137,10 +1406,61 @@ class SeatbeltSandbox:
             template, paths, make=PluginConfinement, plugin=True, cache=cache
         )
 
+    def prepare_workspace(
+        self,
+        work: os.PathLike | str,
+        scratch: os.PathLike | str,
+        root: os.PathLike | str,
+        protected: Iterable[os.PathLike | str] = (),
+        sealed: Iterable[os.PathLike | str] = (),
+        path_env: str | None = None,
+    ) -> WorkspaceConfinement | Unavailable:
+        """Build and canary-prove a WorkspaceConfinement for an isolated project clone."""
+        problem = self._platform_problem()
+        if problem:
+            return Unavailable(problem)
+        path_env = path_env if path_env is not None else os.environ.get("PATH", "")
+        git = subagent_git()
+        # Keep the git symlink beside `scratch` (read-only inside the sandbox),
+        # matching `prepare_subagent`, so sandboxed commands cannot tamper with it.
+        bin_dir = _real(os.path.join(os.path.dirname(_real(scratch)), "bin"))
+        try:
+            names = set(self.names())
+            path = path_env
+            if git:
+                os.makedirs(bin_dir, exist_ok=True)
+                link = os.path.join(bin_dir, "git")
+                if os.path.lexists(link):
+                    os.unlink(link)
+                os.symlink(git, link)
+                names.add("git")
+                path = bin_dir + ":" + path_env
+            local_bin = str(Path.home() / ".local" / "bin")
+            tool_path = path if local_bin in path.split(":") else f"{path}:{local_bin}"
+            paths = workspace_paths(
+                work,
+                scratch,
+                root,
+                bin_dir=bin_dir if git else "",
+                git=git,
+                protected=protected,
+                sealed=sealed,
+            )
+            exec_list = (
+                *exec_allow_list(names, path),
+                *workspace_exec_allow_list(WORKSPACE_TOOLCHAIN_PROGRAMS, tool_path),
+            )
+            template = render_workspace_profile(paths, exec_list)
+        except (OSError, ValueError) as exc:
+            return Unavailable(f"aish could not build the workspace sandbox profile: {exc}")
+        return self._prepare_with_template(  # type: ignore[return-value]
+            template, paths, make=WorkspaceConfinement
+        )
+
     def _canary(
         self,
         template: str,
-        paths: ProfilePaths | SkillPaths | PluginPaths,
+        paths: ProfilePaths | SkillPaths | PluginPaths | WorkspacePaths,
         make: type[Confinement] = Confinement,
         interpreter: str = "",
         git: str = "",

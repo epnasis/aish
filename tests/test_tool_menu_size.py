@@ -118,7 +118,10 @@ from aish import tools
 # tool: the enum gains a value and the description its MUST, the prompt cap and
 # one example — trimmed to stay under the per-description budget, which cost
 # the reviewer's own example (the core prompt's SECOND OPINION keeps one).
-MAX_MENU_CHARS = 44_600
+# Raised 44,600 -> 45,300 on 2026-12-14 for ONE new tool, workspace (+~590 chars;
+# #462 Phase 1): allows cardless edits/tests inside an isolated Copy-on-Write
+# workspace clone and one consolidated diff card on apply.
+MAX_MENU_CHARS = 45_300
 
 # One tool's description. The longest survivor of the cut (read_media) is 771;
 # a description that needs more than this is an essay wanting to be a doc.

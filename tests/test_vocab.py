@@ -196,7 +196,7 @@ class TestTheCountingChangedNoMatching:
         # session not authorized for it is told (the authorized set).
         "aish/agent.py:NOT_OWNER_SESSION_SAYS": [
             "schedule_task", "automations", "find_skill", "update_skill",
-            "use_skill", "agent", "forget_memory",
+            "use_skill", "agent", "forget_memory", "workspace",
         ],
         # Not a word list: the field names of the `pressed` record's
         # `declares`, each keyed to the closed tokens the enumeration may

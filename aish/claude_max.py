@@ -418,6 +418,7 @@ class ClaudeMaxAgent:
         self._pending_notes.clear()
         self._recorded_unsent.clear()
         self.messages.clear()
+        self.inner._discard_workspace()
         self.inner._kept_outside = False  # the SDK session holding it is gone
         self.inner._chat_read_outside = False  # and so is what it read
 
@@ -584,6 +585,8 @@ class ClaudeMaxAgent:
         # text has already streamed), but the rules still get their say.
         answered = (result or "").strip()
         result = self.inner.verify_final(result)
+        if note_ws := self.inner.unapplied_workspace_note():
+            result = f"{result}\n\n{note_ws}" if result.strip() else note_ws
         if self.on_token and result.startswith(answered) and len(result) > len(answered):
             # What aish appended (an unfollowed rule, a change made with no
             # card) never passed through the SDK's stream, and a client that

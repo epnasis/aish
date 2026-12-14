@@ -54,6 +54,7 @@ from .agent import (
     remove_chat_scratch,
     remove_chat_skill_runs,
     remove_chat_subagent_runs,
+    remove_chat_workspaces,
     surface_slot,
 )
 from .approval import (
@@ -1863,6 +1864,7 @@ def handle_slash(
         # sweep at its next start.
         remove_chat_skill_runs(state_dir, selected.path)
         remove_chat_subagent_runs(state_dir, selected.path)
+        remove_chat_workspaces(state_dir, selected.path)
         if chat_scratch_dir(state_dir, selected.path).resolve() != agent.scratch_dir:
             remove_chat_scratch(state_dir, selected.path)
         print(
