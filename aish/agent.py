@@ -4748,6 +4748,9 @@ class Agent:
         # between steps, or the moment a call is found not being served. One
         # slot — a second pick replaces the first, as a second /cd does.
         self._queued_model: tuple[Callable[..., Any], str, str] | None = None
+        # (task_start, protect_from) of the step in hand — what the budget
+        # pass needs when a switch is taken inside a model call.
+        self._budget_scope: tuple[int, int | None] | None = None
         self._queued_model_lock = threading.Lock()
         # Told the new spec at the moment it takes effect, BEFORE the
         # `model_switch` step is emitted: the web server notes it in the log
@@ -6639,6 +6642,9 @@ class Agent:
                         {"role": "user", "content": AISH_NOTE + owner_note + "]"},
                         source="plan_owner",
                     )
+            # Kept for a model switch taken INSIDE the call that follows: the
+            # history must be sized again for the model it then goes to.
+            self._budget_scope = (task_start, this_task)
             self._enforce_budget(task_start, protect_from=this_task)
             turn_start = time.perf_counter()
             # A live "Thinking…" row on the trace timeline; it finalizes to
@@ -7222,7 +7228,15 @@ class Agent:
             try:
                 return self._chat_turn_on_current_model()
             except _ModelSwitch as switch:
-                self._apply_queued_model(switch.during, model_call=self._model_call)
+                switched = self._apply_queued_model(switch.during, model_call=self._model_call)
+                if switched and self._budget_scope is not None:
+                    # The history was sized for the model that was abandoned.
+                    # A switch between steps is followed by the loop's own
+                    # budget pass; this one is taken inside the call, so the
+                    # pass is made here — a conversation that fitted a cloud
+                    # window must not reach a local one unsized.
+                    task_start, protect_from = self._budget_scope
+                    self._enforce_budget(task_start, protect_from=protect_from)
 
     def _stop_or_model_queued(self) -> bool:
         return self._cancel.is_set() or self.model_queued()

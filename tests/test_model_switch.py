@@ -34,13 +34,14 @@ class QueuesDuringCall:
         self.at = at
         self.calls: list[dict] = []
         self.agent = None
+        self.queue = lambda: self.agent.queue_model(self.new_chat, "local", "new")
 
     def __call__(self, **kwargs):
         self.calls.append(kwargs)
         # Copied now: the system message is one dict, rewritten in place.
         self.system_seen = kwargs["messages"][0]["content"]
         if len(self.calls) == self.at:
-            self.agent.queue_model(self.new_chat, "local", "new")
+            self.queue()
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, BaseException):
             raise outcome
@@ -253,3 +254,64 @@ class TestTheWaitItself:
 
     def test_no_interrupt_is_the_wait_it_always_was(self):
         assert _REAL_WAIT(0.01, threading.Event()) is False
+
+
+class TestSwitchingToASmallerWindow:
+    """A conversation that fitted a cloud window is sized again for the local
+    one BEFORE the first request the local model receives — whichever opening
+    the switch was taken at. Counted by the server, not by aish's estimate."""
+
+    MAX_TOKENS = 2_000
+
+    def _run(self, monkeypatch, tmp_path, last_outcome):
+        from aish import agent as agent_module
+        from aish import token_ratio
+        from tests import test_local_token_budget as local
+
+        prefix = local._fixed_prefix_tokens(monkeypatch, tmp_path)
+        ctx = prefix + self.MAX_TOKENS + 30_000
+        monkeypatch.setenv("AISH_LOCAL_URL", "http://mi.lan:8080/v1")
+        monkeypatch.setenv("AISH_LOCAL_CTX", str(ctx))
+        monkeypatch.setenv("AISH_LOCAL_MAX_TOKENS", str(self.MAX_TOKENS))
+        monkeypatch.setattr(agent_module.tools, "read_docs", local._big_page)
+        token_ratio.reset()
+        server = local.CountingServer([("done", None)])
+        local_chat, _, _ = local.make_chat(local.KEY, client=server)
+
+        def reads(*names):
+            return model_says(tool_calls=[tool_call("read_docs", command=n) for n in names])
+
+        steps: list[dict] = []
+        # Three steps of ~32k-character pages on the cloud model, then the
+        # pick lands during the fourth call.
+        old = QueuesDuringCall(
+            [reads("a", "b"), reads("c", "d"), reads("e", "f"), last_outcome],
+            local_chat, at=4,
+        )
+        old.queue = lambda: old.agent.queue_model(local_chat, "local", local.REPO)
+        agent = old.agent = Agent(
+            model="old", approve=lambda _c: True, client_chat=old, cwd=str(tmp_path),
+            state_dir=str(tmp_path / "state"), step_log=steps.append,
+        )
+        agent.provider = "gemini"
+        assert agent.run_task("read the docs") == "done"
+        return server, steps, ctx
+
+    def _assert_fitted(self, server, steps, ctx, during):
+        [switch] = switch_steps(steps)
+        assert switch["during"] == during
+        prompt, cap = server.counted[0]
+        assert prompt + cap <= ctx, (prompt, cap, ctx)
+        # Not vacuous: something had to be cut, and it was cut AFTER the switch.
+        trims = [s for s in steps if s.get("kind") == "trim" and s.get("affected")]
+        assert trims and steps.index(trims[0]) > steps.index(switch)
+        assert not [s for s in steps if s.get("policy") == "over_budget"]
+
+    def test_between_steps(self, monkeypatch, tmp_path):
+        last = model_says(tool_calls=[tool_call("read_docs", command="g")])
+        server, steps, ctx = self._run(monkeypatch, tmp_path, last)
+        self._assert_fitted(server, steps, ctx, "step_boundary")
+
+    def test_in_place_of_a_failed_call(self, monkeypatch, tmp_path):
+        server, steps, ctx = self._run(monkeypatch, tmp_path, FakeAPIError("busy", status=429))
+        self._assert_fitted(server, steps, ctx, "after_failure")
