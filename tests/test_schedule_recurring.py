@@ -47,9 +47,11 @@ def write_cron(tmp_path, expr=DAILY, task_id="daily", began=BEGAN, **extra):
     directory = tmp_path / "automations"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{task_id}.json"
-    path.write_text(json.dumps(cron_raw(expr, task_id, **extra)), encoding="utf-8")
+    text = json.dumps(cron_raw(expr, task_id, **extra))
+    path.write_text(text, encoding="utf-8")
     stamp = began.timestamp()
     os.utime(path, (stamp, stamp))
+    schedule.admit_task(tmp_path / "state", task_id, text)
     return path
 
 
@@ -306,9 +308,11 @@ class TestRecurringLedger:
     def test_it_keeps_the_last_k_occurrences_per_cron_task(self, tmp_path):
         write_cron(tmp_path)
         write_task_once = tmp_path / "automations" / "once.json"
-        write_task_once.write_text(json.dumps({
+        once_text = json.dumps({
             "id": "once", "prompt": "x", "schedule": {"at": "2026-10-01T08:00"},
-        }), encoding="utf-8")
+        })
+        write_task_once.write_text(once_text, encoding="utf-8")
+        schedule.admit_task(tmp_path / "state", "once", once_text)
         seed_ledger(tmp_path, "once:2026-10-01T08:00:00")
         clock = Clock(D(2026, 10, 10, 9, 0, 5))
         sched, _, _ = build(tmp_path, clock)

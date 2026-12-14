@@ -6,7 +6,7 @@ Extracted helper modules (Phase 0C):
 - `agent_workspace.py`: workspace root resolution, project tree fingerprinting, scratch/session cleanup helpers.
 - `context_assembler.py`: system prompt assembly, reminder deltas, budget/history trimming plans, recovery stubs.
 - `agent_gates.py`: provenance/egress/login/browse/rule gates (`_mail_link_gate`, `_login_gate`, `_browse_gate`, `_rule_gate`) and approval-reason formatting.
-- `agent_media.py`: image/PDF/recording attachment, `recall_media`, `report_file`, and `read_tool_output` handlers.
+- `agent_media.py`: image/PDF/recording attachment, `recall_knowledge`, `recall_entities`, `make_report`, and `read_tool_output` handlers.
 - `agent_actions.py`: skills, plugin tools, rules, subagents, writes, automations, and mail-store dispatch handlers.
 
 **How to use this file.** The laws come first — they are the invariants the whole gate rests on, and most of the code below is one of them applied. Then the loop, the gate, and the tool modules, each naming the test class that pins it. If you are changing what runs without asking, read L1–L4 before anything else.
@@ -39,6 +39,8 @@ Neither is a carve-out from the first point: a runner is reachable only through 
 **L7 · The verdict travels with the value.** A tool result carries its own outcome (`ToolOutcome`) rather than being sniffed from its text downstream, and a refused action is never recorded as a green step. Both replaced string-prefix guessing that had been quietly wrong for a long time.
 
 **L8 · aish reports what it observed; a cause is spoken only where a line of code checked the thing asserted.** *"aish pressed submit and no request left the page"* is a fact; *"reCAPTCHA refused the sign-in"* was a hypothesis wearing a fact's clothes — asserted in an issue, shipped as a named outcome, and said to the owner on every eon.pl attempt about a widget that was never given anything to refuse (the submit never fired). A 401 on a request carrying the credential IS evidence the site refused it and may be said; a script tag is evidence of a script tag and may be said only as that. *"I did X, Y happened, aish does not know why"* is an ordinary, unembarrassed ending — an outcome vocabulary that has no way to say it will be handed a guess instead, and a guess written into the product stands exactly where the disproving evidence should have been. When "no reason known" is too common somewhere, the repair is better instrumentation, never a more confident sentence. Suggestions stay legitimate — *here is what was observed, here is what you might try* — it is the unverified cause stated as seen that is forbidden. The full story: `docs/browser.md`, *A CAPTCHA declaration is an observation about the PAGE*.
+
+Phase 0 hardening invariants (`tests/test_security_phase0.py`): containment and store fences fold case and firmlink prefixes (`TestCaseInsensitiveFences470`); private state/config dirs and files enforce `0o700`/`0o600` modes (`TestPrivatePermissions455`); an unreadable `secret-names.txt` fails closed on every gate while `scrub` keeps running with a one-time warning (`TestFailClosedSecretIndex356`); and prefix approval rejects pre-subcommand/unsafe flags on multi-subcommand tools (`TestPrefixEscalation443`).
 
 ---
 

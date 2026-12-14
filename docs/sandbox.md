@@ -161,7 +161,7 @@ The third profile, built by `SeatbeltSandbox.prepare_subagent` and held by `Suba
 
 ## Unified policy and plugin confinement
 
-All four tiers (`read_only`, `skill`, `subagent`, `plugin`) now compile through one OS-independent capability spec (`SandboxPolicy` + `render_policy`) and `SandboxBackend` Protocol (`SeatbeltSandbox` on macOS, keeping the seam portable for a future Linux backend). Plugin wrappers (`tool_plugins.execute` and `preview`) run confined by default via `prepare_plugin` (`PluginConfinement`): `clean_env` strips ambient parent secrets, writes stay confined to scratch and `AISH_TOOL_DOWNLOADS_DIR`, sensitive paths and aish state/knowledge stay closed, and outbound network is denied unless `network: yes` is declared in `TOOL.md` (with global-only `sandbox: host` escape hatch refused on project-scope manifests).
+All four tiers (`read_only`, `skill`, `subagent`, `plugin`) now compile through one OS-independent capability spec (`SandboxPolicy` + `render_policy`) and `SandboxBackend` Protocol (`SeatbeltSandbox` on macOS, keeping the seam portable for a future Linux backend). Plugin wrappers (`tool_plugins.execute` and `preview`) run confined by default via `prepare_plugin` (`PluginConfinement`): `clean_env` strips ambient parent secrets, writes stay confined to scratch and `AISH_TOOL_DOWNLOADS_DIR`, sensitive paths and aish state/knowledge stay closed, and outbound network is denied unless `network: yes` is declared in `TOOL.md` (with global-only `sandbox: host` escape hatch refused on project-scope manifests). `TestTheUnifiedPolicy`, `TestTheRealPluginProfile`, `TestSandboxMetadata`, `TestPluginConfinement`.
 
 ## Residuals — stated, not contained
 
