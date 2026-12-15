@@ -81,11 +81,11 @@ This binds your own diagnoses too: a hypothesis is for designing the experiment 
 | `session.py` | `docs/session-log.md` |
 | `server.py`, `server_approvals.py`, `server_history.py`, `pty_session.py`, `email_poll.py`, `schedule.py`, `scheduler.py`, `schedule_task` | `docs/web-server.md` |
 | `aish/static/` (`app.js`, `style.css`, `sw.js`) | `docs/web-frontend.md` |
-| `skills.py`, `embeddings.py`, `curate.py`, `skill_import.py`, `skill_catalog.py`, `skill_outdated.py`, `skill_update.py`, `skill_runner.py`, `skill_env.py`, `skill_grants.py`, `use_skill`, `entities.py` | `docs/knowledge-layer.md` (+ `docs/sandbox.md` "Tier S" for the runner's profile) |
+| `skills.py`, `context_index.py`, `embeddings.py`, `curate.py`, `skill_import.py`, `skill_catalog.py`, `skill_outdated.py`, `skill_update.py`, `skill_runner.py`, `skill_env.py`, `skill_grants.py`, `use_skill`, `entities.py` | `docs/knowledge-layer.md` (+ `docs/sandbox.md` "Tier S" for the runner's profile) |
 | `rules.py`, `rule_compiler.py`, `seed_rules`, `_rule_gate` | `docs/rules-engine.md` |
 | `roles.py`, `aish/charters/`, `web_search`'s rendering, anything a role reads or a charter declares | `docs/roles.md` |
 | `verifier.py`, `verifier_report.py` (`aish verifier`), `_check_evidence`, the `evidence_check` record, anything that checks an answer against what the chat read | `docs/verifier.md` |
-| `objective.py`, the tracker charter, the `objective` record, the objective strip, anything that reads or writes what a chat is FOR | `docs/objective.md` |
+| `objective.py`, `compaction.py`, the tracker charter, the `objective` record, the objective strip, anything that reads or writes what a chat is FOR | `docs/objective.md` |
 | `plan.py`, the `plan` tool, the `plan` record, the plan on the objective strip, `/plan` | `docs/plan.md` |
 | `learning.py`, the `learning` record, the "Save this as a lesson?" chip | `docs/learning-suggestions.md` |
 | `tool_plugins.py`, `secrets.py` | `docs/tools-layer.md` |

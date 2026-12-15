@@ -1585,6 +1585,7 @@ function handle(event) {
     case "command_end": onCommandEnd(event); break;
     case "step": event.after_turn ? afterTurnStep(event) : traceStep(event); break;
     case "workspace": addWorkspaceNote(event.change, event.path); break;
+    case "compact_link": addCompactLink(event); break;
     case "redacted": addRedactedMsg(); break;
     case "rating": markRating(event.turn, event.rating, event.comment); break;
     case "ack": onAck(event.rid); break;
@@ -3473,10 +3474,12 @@ function traceStep(step) {
   if (step.kind === "knowledge") {
     t.started += 1;
     const items = step.items || [];
-    const nSkill = items.filter((i) => i.kind === "skill").length;
-    const nMem = items.length - nSkill;
+    const nSkill = items.filter((i) => i.kind === "skill" && i.slot !== "third_party").length;
+    const nThird = items.filter((i) => i.kind === "skill" && i.slot === "third_party").length;
+    const nMem = items.length - nSkill - nThird;
     const parts = [];
     if (nSkill) parts.push(`${nSkill} skill${nSkill === 1 ? "" : "s"}`);
+    if (nThird) parts.push(`${nThird} third-party`);
     if (nMem) parts.push(`${nMem} ${nMem === 1 ? "memory" : "memories"}`);
     // The name rail (slice 2): files named in his message — counted by name,
     // since one file can be both preloaded and pointed at.
@@ -3495,12 +3498,13 @@ function traceStep(step) {
       const chips = document.createElement("div");
       chips.className = "know-chips";
       for (const it of items) {
-        const isSkill = it.kind === "skill";
+        const isThird = it.kind === "skill" && it.slot === "third_party";
+        const isSkill = it.kind === "skill" && !isThird;
         const chip = document.createElement("span");
-        chip.className = "know-chip " + (isSkill ? "skill" : "mem");
+        chip.className = "know-chip " + (isThird ? "third-party" : isSkill ? "skill" : "mem");
         const tag = document.createElement("span");
         tag.className = "know-tag";
-        tag.textContent = isSkill ? "SKILL" : "MEM";
+        tag.textContent = isThird ? "3P" : isSkill ? "SKILL" : "MEM";
         chip.append(tag, document.createTextNode(it.label || ""));
         chips.appendChild(chip);
       }
@@ -5213,6 +5217,26 @@ function addRedactedMsg() {
   return el;
 }
 // [REDACT-END]
+
+function addCompactLink(event) {
+  const target = event && (event.target || event.session);
+  if (!target) return null;
+  const el = document.createElement("div");
+  el.className = "msg system-note compact-link";
+  const body = document.createElement("div");
+  body.className = "sysnote-body";
+  const label = document.createElement("div");
+  label.className = "sysnote-label";
+  const verb = event.direction === "to" ? "Compacted into" : "Continued from";
+  const extra = event.dropped_turns ? ` (${event.dropped_turns} earlier turn(s) omitted)` : "";
+  label.textContent = `${verb}: ${event.title || target}${extra} →`;
+  body.appendChild(label);
+  el.appendChild(body);
+  el.onclick = () => resumeSession(target);
+  messagesEl.appendChild(el);
+  scrollToEnd();
+  return el;
+}
 
 // What you attached, shown as what it is: a thumbnail for an image, a named
 // chip for anything else. Tapping an image opens it full size through the same
@@ -9778,6 +9802,7 @@ const SLASH_COMMANDS = [
   ["/delete", "open a chat, then Delete chat in its title menu"],
   ["/new", "fresh conversation in a new chat"],
   ["/fork", "branch this conversation into a new chat (original untouched)"],
+  ["/compact", "distill Objective, Plan, and key conclusions into a linked new chat"],
   ["/learn", "save this conversation's learnings as skills/memory"],
   ["/feedback", "file a bug or idea as a GitHub issue"],
   ["/cd", "change working directory (re-anchors approval root)"],
@@ -9793,6 +9818,7 @@ const SLASH_COMMANDS = [
   ["/objective edit", "set the objective in your own words"],
   ["/plan", "aish's own plan for the objective — drop a task or ask for a replan"],
   ["/tasks", "your automations — pause, resume, run now or delete one"],
+  ["/memory", "inspect saved memories, freshness, entities, skills, and context"],
   ["/who", "aish's files on people, organisations, accounts and interests"],
   ["/run-now", "run this chat's automation now (or /run-now <id>) — its schedule is unchanged"],
   ["/help", "about aish web"],
@@ -10194,6 +10220,7 @@ function handleSlash(text) {
     case "/resume": case "/delete": openSessionRail(arg); return true;
     case "/new": case "/clear": return act({ type: "new" }, { label: "the new chat" });
     case "/fork": case "/branch": return act({ type: "fork" }, { label: "the fork" });
+    case "/compact": return act({ type: "compact" }, { label: "compacting this chat" });
     case "/cd": return arg ? act({ type: "cd", path: arg }, { label: "the directory change" }) : (openDirSheet(), true);
     case "/add-dir": case "/dir-add":
       return arg ? act({ type: "add_dir", path: arg }, { label: "adding that directory" }) : (openSheet("workspace-sheet"), true);
@@ -10283,6 +10310,9 @@ function handleSlash(text) {
     case "/who":
       openSheet("who-sheet");
       return send({ type: "who", query: arg });
+    case "/memory":
+      openMemorySheet(arg);
+      return true;
     // The run history (#5 S4) and the inbox assistant's shadow results (#142
     // W5 S1.5) are the terminal's. Said, not "unknown": the command exists,
     // and saying where it lives is the answer.
@@ -19843,6 +19873,170 @@ function onAutomations(event) {
 $("ws-automations").onclick = () => openAutomationsSheet();
 // [AUTOMATIONS-END]
 // [TRASH-END]
+
+// [MEMORY-VIEW-START]
+let memoryFilter = "all";
+let memoryTimer = null;
+let memoryCatalogSeq = 0;
+let memoryDetailSeq = 0;
+
+function memoryApiUrl(path, params) {
+  const qs = new URLSearchParams(params);
+  if (token) qs.set("token", token);
+  return `${BASE}${path}?${qs.toString()}`;
+}
+
+function openMemorySheet(initialQuery) {
+  memoryFilter = "all";
+  $("memory-search").value = String(initialQuery || "");
+  for (const pill of $("memory-filters").querySelectorAll(".mem-pill")) {
+    pill.classList.toggle("active", pill.dataset.filter === memoryFilter);
+  }
+  $("memory-detail").hidden = true;
+  $("memory-list").hidden = false;
+  $("memory-summary").textContent = "Loading memory index…";
+  $("memory-list").textContent = "";
+  openSheet("memory-sheet");
+  loadMemoryCatalog();
+}
+
+async function loadMemoryCatalog() {
+  const seq = ++memoryCatalogSeq;
+  const q = $("memory-search").value.trim();
+  const list = $("memory-list");
+  try {
+    const res = await fetch(
+      memoryApiUrl("memory", {
+        q,
+        filter: memoryFilter,
+        session: currentSession || "",
+      }),
+      { cache: "no-store" },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (seq !== memoryCatalogSeq) return;
+    renderMemorySheet(data);
+  } catch (err) {
+    if (seq !== memoryCatalogSeq) return;
+    $("memory-summary").textContent = `Could not load memory index (${err.message || err})`;
+    list.textContent = "";
+  }
+}
+
+function renderMemorySheet(data) {
+  const sum = (data && data.summary) || {};
+  $("memory-summary").textContent =
+    `${sum.total_active || 0} active · ${sum.pinned || 0} pinned · ` +
+    `${sum.memory || 0} memories · ${sum.entities || 0} entities · ` +
+    `${sum.skills || 0} skills · ${sum.stale || 0} stale/expiring`;
+  const list = $("memory-list");
+  list.textContent = "";
+  const entries = (data && data.entries) || [];
+  if (!entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "mem-row";
+    empty.textContent = "No matching memory or context entries.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const item of entries) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "mem-row";
+    const top = document.createElement("div");
+    top.className = "mem-row-top";
+    const nameEl = document.createElement("span");
+    nameEl.className = "mem-name";
+    nameEl.textContent = item.name || item.slug || "";
+    top.appendChild(nameEl);
+
+    const badges = [];
+    if (item.pinned) badges.push(["PINNED", "pinned"]);
+    else badges.push([item.slot === "third_party" ? "3P" : (item.kind || "mem").toUpperCase(), ""]);
+    if (item.stale) badges.push(["STALE", "stale"]);
+    if (item.expiring_soon) badges.push(["EXPIRING", "stale"]);
+    if (!item.active) badges.push([item.superseded_by ? "SUPERSEDED" : "RETIRED", "stale"]);
+    for (const [label, cls] of badges) {
+      const b = document.createElement("span");
+      b.className = "mem-badge" + (cls ? " " + cls : "");
+      b.textContent = label;
+      top.appendChild(b);
+    }
+    row.appendChild(top);
+
+    if (item.description) {
+      const desc = document.createElement("div");
+      desc.className = "mem-desc";
+      desc.textContent = item.description;
+      row.appendChild(desc);
+    }
+    const metaParts = [`fresh ${Math.round((item.freshness || 0) * 100)}%`];
+    if (item.verified_at) metaParts.push(`verified ${item.verified_at}`);
+    else if (item.updated_at) metaParts.push(`updated ${item.updated_at}`);
+    if (item.expires) metaParts.push(`expires ${item.expires}`);
+    if (item.superseded_by) metaParts.push(`→ ${item.superseded_by}`);
+    const meta = document.createElement("div");
+    meta.className = "mem-meta";
+    meta.textContent = metaParts.join(" · ");
+    row.appendChild(meta);
+    row.onclick = () => openMemoryEntry(item.key);
+    list.appendChild(row);
+  }
+}
+
+async function openMemoryEntry(key) {
+  const seq = ++memoryDetailSeq;
+  $("memory-list").hidden = true;
+  $("memory-detail").hidden = false;
+  $("memory-detail-path").textContent = key;
+  $("memory-detail-md").textContent = "Loading…";
+  try {
+    const res = await fetch(memoryApiUrl("memory/entry", { key }), { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (seq !== memoryDetailSeq) return;
+    const entry = data && data.entry;
+    $("memory-detail-path").textContent = (entry && entry.path) || key;
+    $("memory-detail-md").textContent = (entry && entry.markdown) || "";
+  } catch (err) {
+    if (seq !== memoryDetailSeq) return;
+    $("memory-detail-md").textContent = `Could not load Markdown source (${err.message || err})`;
+  }
+}
+
+if ($("rail-memory-btn")) $("rail-memory-btn").onclick = () => openMemorySheet("");
+if ($("ws-memory")) $("ws-memory").onclick = () => openMemorySheet("");
+if ($("memory-detail-back")) {
+  $("memory-detail-back").onclick = () => {
+    $("memory-detail").hidden = true;
+    $("memory-list").hidden = false;
+  };
+}
+if ($("memory-filters")) {
+  $("memory-filters").onclick = (e) => {
+    const pill = e.target.closest(".mem-pill");
+    if (!pill || !pill.dataset.filter) return;
+    memoryFilter = pill.dataset.filter;
+    for (const p of $("memory-filters").querySelectorAll(".mem-pill")) {
+      p.classList.toggle("active", p.dataset.filter === memoryFilter);
+    }
+    $("memory-detail").hidden = true;
+    $("memory-list").hidden = false;
+    loadMemoryCatalog();
+  };
+}
+if ($("memory-search")) {
+  $("memory-search").oninput = () => {
+    clearTimeout(memoryTimer);
+    memoryTimer = setTimeout(() => {
+      $("memory-detail").hidden = true;
+      $("memory-list").hidden = false;
+      loadMemoryCatalog();
+    }, 150);
+  };
+}
+// [MEMORY-VIEW-END]
 
 // ---- rendering the list --------------------------------------------------
 function railSection(label, sessions, current, unreadState) {

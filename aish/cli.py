@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -21,6 +22,8 @@ from . import (
     automation_admin,
     backends,
     browser,
+    compaction,
+    context_index,
     entities,
     learning,
     mailexport,
@@ -43,6 +46,7 @@ from .agent import (
     ASKED_BY_RULE,
     ASKED_BY_SHELL,
     ASKED_BY_WRITE,
+    CHARS_PER_TOKEN_BUDGET,
     PROVIDER_LABELS,
     Agent,
     ModelUnavailable,
@@ -223,10 +227,10 @@ class ChipStream:
 # "/session" is the pre-#260 name for "/chat": still completed and still
 # dispatched, so a script or a habit does not break on the rename.
 SLASH_COMMANDS = (
-    "/add-dir", "/aliases", "/browser", "/cd", "/chat", "/clear", "/delete",
-    "/dir-add", "/exit", "/feedback", "/help", "/jobs", "/learn", "/mail", "/model",
-    "/new", "/objective", "/plan", "/quit", "/rename", "/resume", "/runs", "/session",
-    "/tasks", "/who",
+    "/add-dir", "/aliases", "/browser", "/cd", "/chat", "/clear", "/compact",
+    "/delete", "/dir-add", "/exit", "/feedback", "/help", "/jobs", "/learn",
+    "/mail", "/memory", "/model", "/new", "/objective", "/plan", "/quit",
+    "/rename", "/resume", "/runs", "/session", "/tasks", "/who",
 )
 
 SLASH_HELP = f"""{BOLD}commands{RESET} {DIM}(Tab completes; prefixes work, /res = /resume):{RESET}
@@ -266,6 +270,9 @@ SLASH_HELP = f"""{BOLD}commands{RESET} {DIM}(Tab completes; prefixes work, /res 
                  forms of it, or any line), or all of them; one match opens
                  whole, what you told aish apart from what it read elsewhere.
                  Shown to you only — nothing is sent to the model
+  {CYAN}/memory [q]{RESET}    inspect active/pinned/stale memories, skills, and entities
+  {CYAN}/compact{RESET}       distill this chat's Objective, Plan, and key conclusions
+                 into a linked new chat while leaving this log untouched
   {CYAN}/runs{RESET}          recent scheduled runs, newest first — what each did or
                  why it did not happen — marking chats you have not opened
   {CYAN}/mail [n]{RESET}      the inbox assistant's shadow results, newest first (n of
@@ -1886,6 +1893,66 @@ def handle_slash(
         return "handled"
     if command == "/who":
         print(entities.who_text(task.partition(" ")[2].strip()))
+        return "handled"
+    if command == "/memory":
+        q = task.partition(" ")[2].strip()
+        try:
+            idx = context_index.ContextIndex(state_dir / "context.db")
+            idx.sync(agent.cwd)
+            rows = idx.search(q, limit=25) if q else idx.list_entries(limit=25)
+            counts = idx.summary()
+        except sqlite3.Error as exc:
+            print(f"{RED}memory index unavailable: {exc}{RESET}")
+            return "handled"
+        print(
+            f"{DIM}context index: {counts['total_active']} active "
+            f"({counts['pinned']} pinned, {counts['memory']} memory, "
+            f"{counts['skills']} skills, {counts['entities']} entities, "
+            f"{counts['stale']} stale/expiring){RESET}"
+        )
+        for row in rows:
+            flags = []
+            if row.pinned:
+                flags.append("pinned")
+            if row.stale:
+                flags.append("stale")
+            if row.expiring_soon:
+                flags.append("expiring")
+            if row.tainted:
+                flags.append("outside")
+            tag = f" [{' '.join(flags)}]" if flags else ""
+            print(f"  {CYAN}{row.key}{RESET}{tag} — {row.description[:100]}")
+        return "handled"
+    if command == "/compact":
+        max_chars = max(
+            compaction.MIN_COMPACT_CHARS,
+            int(getattr(agent, "num_ctx", 32_768)) * CHARS_PER_TOKEN_BUDGET // 4,
+        )
+        try:
+            compacted = compaction.compact_chat(
+                state_dir, logref.log.path, max_chars=max_chars
+            )
+        except compaction.CompactionError as exc:
+            print(f"{RED}cannot compact: {exc}{RESET}")
+            return "handled"
+        messages, recorded_spec, *_ = SessionLog._parse(compacted.new_path)
+        agent.reset()
+        agent.load_history(messages)
+        logref.log.close()
+        logref.log = SessionLog(compacted.new_path)
+        if recorded_spec and recorded_spec != model_spec(agent):
+            switch_model(agent, recorded_spec)
+        logref.model(model_spec(agent))
+        restored_cwd, trusted = SessionLog.restore_state(compacted.new_path)
+        agent.restore_workspace(restored_cwd, trusted)
+        agent.resume_turns(SessionLog.last_turn(compacted.new_path))
+        if chips_out is not None:
+            chips_out[:] = []
+        print(
+            f"{DIM}compacted into {compacted.new_path.name} "
+            f"(kept {compacted.kept_turns} turn(s), dropped {compacted.dropped_turns}; "
+            f"seed {compacted.seed_chars:,} chars){RESET}"
+        )
         return "handled"
     if command == "/mail":
         show_mail(task, state_dir)

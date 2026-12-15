@@ -77,6 +77,8 @@ from . import (
 from . import aliases as alias_map
 from . import atomic_write as atomic_write
 from . import automation_admin as automation_admin
+from . import compaction as compaction
+from . import context_index as context_index
 from . import export as export
 from . import mailcases as mailcases
 from . import mailcasetool as mailcasetool
@@ -3306,6 +3308,7 @@ class Agent:
         # line, keyed by (query, name), recorded AT the read like
         # `_third_party_skill_reads`: True/False as the read found it.
         self._entity_recall_reads: dict[tuple[str, str], bool] = {}
+        self._recall_archive_outside: dict[tuple[str, str], bool] = {}
         # Outside content aish delivered before the next task with no tool
         # call to raise the taint for it (`add_outside_note`, #5 S3): the next
         # task starts tainted. Survives `_reset_task_state` exactly once.
@@ -4091,6 +4094,7 @@ class Agent:
         a later save *Read somewhere*, never the other way."""
         banners = (
             web.UNTRUSTED_NOTE, skills.THIRD_PARTY_NOTE, entities.READ_SOMEWHERE_NOTE,
+            SessionLog.ARCHIVE_OUTSIDE_NOTE,
             *(kind.banner for kind in SUBAGENT_KINDS.values()),
         )
         for message in messages:
@@ -4905,6 +4909,7 @@ class Agent:
         self._taint_reads = set()
         self._third_party_skill_reads = set()
         self._entity_recall_reads = {}
+        self._recall_archive_outside = {}
         if self._outside_note_pending:
             # Delivered for THIS task by add_outside_note: it is in the context
             # the first model call sees, so the task is tainted from its start.
@@ -5022,7 +5027,8 @@ class Agent:
         paged_from_mail = False
         for name, args, cut in carried.calls:
             if self._brings_outside_content(name, args) or (
-                cut and (name in DUAL_SOURCE_TOOLS or name in ("read_file", "read_skill"))
+                cut
+                and (name in DUAL_SOURCE_TOOLS or name in ("read_file", "read_skill", "recall"))
             ):
                 self._mark_tainted(name, args)
             if name == "read_tool_output":
@@ -5041,6 +5047,16 @@ class Agent:
                 # where it came from, and silence must not read as clean.
                 if not name or self._brings_outside_content(name, None):
                     self._mark_tainted(name, None)
+        carried_banners = (
+            web.UNTRUSTED_NOTE,
+            skills.THIRD_PARTY_NOTE,
+            entities.READ_SOMEWHERE_NOTE,
+            SessionLog.ARCHIVE_OUTSIDE_NOTE,
+            *(kind.banner for kind in SUBAGENT_KINDS.values()),
+        )
+        for name, content in carried.results:
+            if isinstance(content, str) and any(b in content for b in carried_banners):
+                self._mark_tainted(name or "", None)
         # What was typed into a page. The live agent's own record is exact and
         # keyed by the page's host; the log holds the values but not reliably
         # the page each went into (a press can navigate), and a chat can be
@@ -5285,6 +5301,11 @@ class Agent:
             if self.task_from_owner
             else entities.Rail()
         )
+        fresh_map: dict[str, float] | None = None
+        if self.state_dir is not None:
+            fresh_map = context_index.ContextIndex(
+                Path(self.state_dir) / "context.db"
+            ).freshness_map(self.cwd)
         preload = skills.preflight(
             self.cwd,
             self.lessons_path,
@@ -5294,6 +5315,7 @@ class Agent:
             context=prior_user_text[-skills.PREFLIGHT_CONTEXT_CHARS :],
             forbidden_command=self._rule_forbidding,
             slots=skills.PREFLIGHT_TOP - rail.slots,
+            freshness=fresh_map,
         )
         if self.semantic is not None and self.semantic.error and not self._semantic_warned:
             self._semantic_warned = True
@@ -8641,17 +8663,13 @@ class Agent:
             entry = skills.resolve_skill(skill, self.cwd)
             return entry is None or entry.third_party
         if name == "recall":
-            # Outside content only where an entity's *Read somewhere* line was
-            # rendered — recorded at the read, which is the answer when this
-            # task made the call. A call this process did not see (a trim with
-            # its args gone, a continuation, a reopen) asks whether any such
-            # line exists at all: the wide answer, and none when no entity
-            # file holds one, which keeps every chat without them as before.
             if args is not None:
                 key = (str(args.get("query", "") or ""), str(args.get("name", "") or "").strip())
+                if self._recall_archive_outside.get(key):
+                    return True
                 if key in self._entity_recall_reads:
                     return self._entity_recall_reads[key]
-            return entities.any_read_somewhere()
+            return entities.any_read_somewhere() or any(self._recall_archive_outside.values())
         # Asked LAST, so this can only ever add. A local read used to raise
         # nothing, which is exactly how a caption track or a fetched PDF crossed
         # the fence wearing a local path (#319). The stores are on disk and
@@ -13064,6 +13082,8 @@ class Agent:
                 semantic=self.semantic.scores if self.semantic is not None else None,
                 disabled=None if disabled is None else bool(disabled),
                 on_admission=self._record_admission,
+                supersedes=str(args.get("supersedes", "") or ""),
+                verified=str(args.get("verified", "") or "") or None,
             )
             self._note(f"→ {result}")
             if result.startswith("NOT saved"):

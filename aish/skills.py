@@ -39,6 +39,7 @@ import difflib
 import os
 import re
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -244,6 +245,10 @@ class Entry:
     status: str = ""  # "disabled" retires an entry without deleting it (#178 P1-8)
     expires: date | None = None  # past this date the entry acts disabled
     pinned: bool = False  # standing rule: always indexed, own budget (#178 P1-7)
+    updated: date | None = None
+    verified: date | None = None
+    supersedes: str = ""
+    superseded_by: str = ""
 
     @property
     def third_party(self) -> bool:
@@ -520,6 +525,7 @@ def _parse_text(text: str, path: Path, kind: str = "skill") -> Entry:
     default_name = path.parent.name if path.name == "SKILL.md" else path.stem
     name, description, keywords = default_name, "", []
     status, expires, pinned = "", None, False
+    updated, verified, supersedes, superseded_by = None, None, "", ""
     front, body = split_frontmatter(text)
     for line in front.splitlines():
         key, _, value = line.partition(":")
@@ -534,6 +540,14 @@ def _parse_text(text: str, path: Path, kind: str = "skill") -> Entry:
             status = value.strip().casefold()
         elif key == "expires":
             expires = parse_expiry(value.strip(), path)
+        elif key == "updated":
+            updated = _parse_iso_date(value.strip(), path, label="updated")
+        elif key == "verified":
+            verified = _parse_iso_date(value.strip(), path, label="verified")
+        elif key == "supersedes":
+            supersedes = value.strip()
+        elif key == "superseded_by":
+            superseded_by = value.strip()
         elif key in ("pinned", "kind"):  # `kind: policy` = alias for pinned
             pinned = pinned or value.strip().casefold() in (
                 "yes", "true", "1", "on", "policy",
@@ -572,35 +586,44 @@ def _parse_text(text: str, path: Path, kind: str = "skill") -> Entry:
         status=status,
         expires=expires,
         pinned=pinned,
+        updated=updated,
+        verified=verified,
+        supersedes=supersedes,
+        superseded_by=superseded_by,
     )
 
 
-def parse_expiry(value: str, path: Path) -> date | None:
-    """Tolerant, dependency-free: a malformed date means no expiry (the entry
-    stays live — failing OPEN keeps knowledge available), with a warning so
-    the typo gets noticed."""
+def _parse_iso_date(value: str, path: Path, *, label: str = "expires") -> date | None:
+    """Tolerant, dependency-free ISO date parser for lifecycle frontmatter."""
     if not value:
         return None
     try:
         return date.fromisoformat(value)
     except ValueError:
         warnings.warn(
-            f"{path}: unparseable expires date {value!r} ignored (use YYYY-MM-DD)",
+            f"{path}: unparseable {label} date {value!r} ignored (use YYYY-MM-DD)",
             stacklevel=2,
         )
         return None
 
 
-def lifecycle_active(status: str, expires: date | None, today: date | None = None) -> bool:
-    """The retire primitives (#178 P1-8), as a predicate over the two frontmatter
-    fields alone: `status: disabled`, or a past `expires: YYYY-MM-DD` date (an
-    entry stays valid through its expiry day). Split out from `entry_active` so
-    the rules corpus (#191) inherits the SAME lifecycle rather than growing a
-    parallel one that drifts — rules are a fourth artifact class in the same
-    md+frontmatter family, differing in binding semantics, not in how they retire.
-    Expiry is evaluated at read time, never baked in at parse time, so a
-    long-running process crosses the boundary without an mtime change."""
-    if status == "disabled":
+def parse_expiry(value: str, path: Path) -> date | None:
+    """Tolerant, dependency-free: a malformed date means no expiry (the entry
+    stays live — failing OPEN keeps knowledge available), with a warning so
+    the typo gets noticed."""
+    return _parse_iso_date(value, path, label="expires")
+
+
+def lifecycle_active(
+    status: str,
+    expires: date | None,
+    today: date | None = None,
+    superseded_by: str = "",
+) -> bool:
+    """The retire primitives (#178 P1-8 + Phase 2 supersession), as a predicate
+    over lifecycle frontmatter: `status: disabled`, non-empty `superseded_by`, or
+    a past `expires: YYYY-MM-DD` date."""
+    if status == "disabled" or superseded_by.strip():
         return False
     if expires is not None and (today or date.today()) > expires:
         return False
@@ -612,7 +635,7 @@ def entry_active(entry: Entry, today: date | None = None) -> bool:
     load_entries — and with it the index, preflight, recall, and save_memory's
     duplicate checks — while load_skill names the reason instead of claiming the
     entry is missing."""
-    return lifecycle_active(entry.status, entry.expires, today)
+    return lifecycle_active(entry.status, entry.expires, today, entry.superseded_by)
 
 
 # Parsed entries keyed by path; re-parse only when the file's mtime moved.
@@ -643,7 +666,7 @@ def _dir_entries(directory: Path, kind: str) -> list[Entry]:
                 entries.append(cached[1])
                 continue
             entry = _parse(path, kind)
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         _CACHE[path] = (mtime, entry)
         entries.append(entry)
@@ -868,9 +891,10 @@ def knowledge_index(cwd: str, lessons_path=None, on_index=None) -> str:
             for e in rendered_pinned
         ]
         lines = "\n".join(f"- {e.description}" for e in rendered_pinned)
+        cut_names = ", ".join(e.name for e in cut_pinned)
         note = (
-            f"\n(…and {len(cut_pinned)} more standing rules — "
-            "search them with recall(<topic>))"
+            f"\n(…and {len(cut_pinned)} more standing rules omitted past cap: "
+            f"{cut_names} — read with recall(name=<name>))"
             if cut_pinned
             else ""
         )
@@ -1322,6 +1346,7 @@ def preflight(
     context: str = "",
     forbidden_command=None,
     slots: int = PREFLIGHT_TOP,
+    freshness: Mapping[str, float] | None = None,
 ) -> Preload:
     """Pre-flight retrieval: the top skills/memories matching a task,
     rendered as blocks the agent injects directly — the model wakes up with
@@ -1396,7 +1421,13 @@ def preflight(
                     "floor": floor,
                     "floor_kind": "keyword" if rail else "plain",
                 }))
-        ranked.sort(key=lambda t: (-t[0], -t[1]))
+        ranked.sort(
+            key=lambda t: (
+                -t[0],
+                -round(t[1], 2),
+                -(freshness.get(t[2].name, 0.5) if freshness else 0.0),
+            )
+        )
         chosen = [(entry, {"sim": round(sim, 3), "rail": rail}) for rail, sim, entry in ranked]
     else:
         mode = "lexical"
@@ -1414,7 +1445,12 @@ def preflight(
                     "score": score,
                     "threshold": PREFLIGHT_MIN_SCORE,
                 }))
-        picked.sort(key=lambda pair: -pair[0])  # stable: corpus order within a tier
+        picked.sort(
+            key=lambda pair: (
+                -pair[0],
+                -(freshness.get(pair[1].name, 0.5) if freshness else 0.0),
+            )
+        )  # stable: corpus order within a tier + freshness tiebreaker
         # The rail rides along even though lexical selection does not use it:
         # with no similarity to clear, being NAMED is the only thing that may
         # arm the read gate, and `_gate_arms` has to be able to see it.
@@ -1646,11 +1682,64 @@ def _near_duplicate(identity: str, entries: list[Entry], semantic=None) -> tuple
     return hit, best_ratio, DEDUP_LEXICAL_RATIO, "lexical"
 
 
+def _mark_superseded(path: Path, winner_slug: str) -> None:
+    """Annotate `path`'s frontmatter in-place with `superseded_by: <winner_slug>`."""
+    raw = path.read_text(encoding="utf-8")
+    winner = frontmatter_value(winner_slug)
+    lines = raw.splitlines()
+    if lines and lines[0].strip() == "---":
+        close_idx = None
+        sup_idx = None
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                close_idx = i
+                break
+            if lines[i].split(":", 1)[0].strip().casefold() == "superseded_by":
+                sup_idx = i
+        if close_idx is not None:
+            new_line = f"superseded_by: {winner}"
+            if sup_idx is not None:
+                if lines[sup_idx].strip() == new_line:
+                    _CACHE.pop(path, None)
+                    return
+                lines[sup_idx] = new_line
+            else:
+                lines.insert(close_idx, new_line)
+            trailing = "\n" if raw.endswith("\n") else ""
+            path.write_text("\n".join(lines) + trailing, encoding="utf-8")
+            _CACHE.pop(path, None)
+            return
+    entry = _parse(path, "memory")
+    if entry.superseded_by == winner:
+        _CACHE.pop(path, None)
+        return
+    front = [f"name: {entry.name}", f"description: {frontmatter_value(entry.description)}"]
+    if entry.keywords:
+        front.append(f"keywords: {', '.join(frontmatter_value(w) for w in entry.keywords)}")
+    if entry.pinned:
+        front.append("pinned: yes")
+    if entry.status:
+        front.append(f"status: {frontmatter_value(entry.status)}")
+    if entry.expires is not None:
+        front.append(f"expires: {entry.expires.isoformat()}")
+    if entry.updated is not None:
+        front.append(f"updated: {entry.updated.isoformat()}")
+    if entry.verified is not None:
+        front.append(f"verified: {entry.verified.isoformat()}")
+    if entry.supersedes:
+        front.append(f"supersedes: {frontmatter_value(entry.supersedes)}")
+    front.append(f"superseded_by: {winner}")
+    body_text = entry.body + "\n" if entry.body else ""
+    path.write_text("---\n" + "\n".join(front) + "\n---\n" + body_text, encoding="utf-8")
+    _CACHE.pop(path, None)
+
+
 def save_memory(fact: str, memory_dir, name: str = "", keywords: str = "", cwd: str = "",
                 lessons_path=None, expires: str | None = None,
                 pinned: bool | None = None, force: bool = False,
                 semantic=None, disabled: bool | None = None,
-                on_admission=None) -> str:
+                on_admission=None, supersedes: str = "",
+                verified: str | None = None) -> str:
     """Create or update one structured memory entry. Constrained to writing a
     slug-named markdown file inside the memory dir — safe to auto-approve.
 
@@ -1690,6 +1779,52 @@ def save_memory(fact: str, memory_dir, name: str = "", keywords: str = "", cwd: 
             expiry = date.fromisoformat(expires.strip())
         except ValueError:
             return f"ERROR: invalid expires date {expires!r} — use YYYY-MM-DD"
+    sup_slug = supersedes.strip()
+    sup_target: Path | None = None
+    if sup_slug:
+        if not NAME_RE.match(sup_slug) or sup_slug == slug:
+            return f"ERROR: invalid supersedes target {sup_slug!r}"
+        search_dirs = memory_dirs(cwd) if cwd else [Path(memory_dir)]
+        for d in search_dirs:
+            cand = d / f"{sup_slug}.md"
+            if cand.is_file() and cand.resolve().parent == d.resolve():
+                sup_target = cand
+                break
+        if sup_target is None:
+            return f"ERROR: no memory named {sup_slug!r} to supersede"
+        if third_party_write_refusal(sup_target):
+            return f"ERROR: NOT saved — {sup_target} cannot be modified."
+        prior_sup = _parse(sup_target, "memory")
+        if prior_sup.superseded_by and prior_sup.superseded_by != slug:
+            return (
+                f"ERROR: {sup_slug!r} was already superseded by "
+                f"{prior_sup.superseded_by!r}"
+            )
+        seen_chain = {sup_slug}
+        cur_anc = prior_sup.supersedes
+        while cur_anc and cur_anc not in seen_chain:
+            if cur_anc == slug:
+                return f"ERROR: circular supersession involving {slug!r} and {sup_slug!r}"
+            seen_chain.add(cur_anc)
+            cur_anc_entry = next(
+                (
+                    _parse(d / f"{cur_anc}.md", "memory")
+                    for d in search_dirs
+                    if (d / f"{cur_anc}.md").is_file()
+                ),
+                None,
+            )
+            cur_anc = cur_anc_entry.supersedes if cur_anc_entry else ""
+    ver_date: date | None = None
+    if verified is not None and verified.strip():
+        v_raw = verified.strip()
+        if v_raw.casefold() in ("today", "true", "yes"):
+            ver_date = date.today()
+        else:
+            try:
+                ver_date = date.fromisoformat(v_raw)
+            except ValueError:
+                return f"ERROR: invalid verified date {verified!r} — use YYYY-MM-DD"
     existing = load_entries(cwd, lessons_path) if cwd else []
     for entry in existing:
         # Same-name file entries are the update path; path-less entries are
@@ -1711,9 +1846,10 @@ def save_memory(fact: str, memory_dir, name: str = "", keywords: str = "", cwd: 
         identity = f"{slug}: {text}"
         if keyword_list:
             identity += f" (keywords: {', '.join(keyword_list)})"
-        similar, score, floor, mode = _near_duplicate(
-            identity, [e for e in existing if e.kind == "memory"], semantic
-        )
+        candidates = [
+            e for e in existing if e.kind == "memory" and (not sup_slug or e.name != sup_slug)
+        ]
+        similar, score, floor, mode = _near_duplicate(identity, candidates, semantic)
         if on_admission is not None:
             on_admission(
                 {
@@ -1737,9 +1873,13 @@ def save_memory(fact: str, memory_dir, name: str = "", keywords: str = "", cwd: 
                 "force=true." + dropped_keywords_note(dropped_kw, written=False)
             )
     body = ""
+    updated_date: date | None = None
+    superseded_by_slug = ""
     try:
         if path.is_file():  # update: keep body detail + undeclared frontmatter
             prior = _parse(path, "memory")
+            if sup_slug and prior.superseded_by == sup_slug:
+                return f"ERROR: circular supersession involving {slug!r} and {sup_slug!r}"
             body = prior.body
             keyword_list, kept_existing = keywords_after_drop(
                 keyword_list, dropped_kw, prior.keywords
@@ -1750,6 +1890,14 @@ def save_memory(fact: str, memory_dir, name: str = "", keywords: str = "", cwd: 
                 pinned = prior.pinned
             if disabled is None:
                 disabled = prior.status == "disabled"
+            if ver_date is None:
+                ver_date = prior.verified
+            if not sup_slug:
+                sup_slug = prior.supersedes
+            superseded_by_slug = prior.superseded_by
+            updated_date = date.today()
+        elif sup_slug or ver_date is not None:
+            updated_date = date.today()
         front = [f"name: {slug}", f"description: {text}"]
         if keyword_list:
             front.append(f"keywords: {', '.join(keyword_list)}")
@@ -1759,18 +1907,31 @@ def save_memory(fact: str, memory_dir, name: str = "", keywords: str = "", cwd: 
             front.append("status: disabled")
         if expiry is not None:
             front.append(f"expires: {expiry.isoformat()}")
+        if updated_date is not None:
+            front.append(f"updated: {updated_date.isoformat()}")
+        if ver_date is not None:
+            front.append(f"verified: {ver_date.isoformat()}")
+        if sup_slug:
+            front.append(f"supersedes: {frontmatter_value(sup_slug)}")
+        if superseded_by_slug:
+            front.append(f"superseded_by: {frontmatter_value(superseded_by_slug)}")
         directory.mkdir(parents=True, exist_ok=True)
         path.write_text(
             "---\n" + "\n".join(front) + "\n---\n" + (body + "\n" if body else ""),
             encoding="utf-8",
         )
+        _CACHE.pop(path, None)
+        if sup_target is not None:
+            _mark_superseded(sup_target, slug)
+            _CACHE.pop(sup_target, None)
     except OSError as exc:
         return f"ERROR: could not save memory: {exc}" + dropped_keywords_note(
             dropped_kw, written=False
         )
     state = " [disabled]" if disabled else ""
+    sup_note = f" (superseded {sup_slug})" if sup_target is not None else ""
     cut_note = pinned_cut_note(pinned_not_rendered(cwd, directory), slug) if pinned else ""
-    return f"remembered ({slug}){state}: {text}" + dropped_keywords_note(
+    return f"remembered ({slug}){state}: {text}{sup_note}" + dropped_keywords_note(
         dropped_kw, kept_existing=kept_existing
     ) + cut_note
 
@@ -1793,6 +1954,7 @@ def forget_memory(name: str, cwd: str = "") -> str:
             if path.resolve().parent != directory.resolve():
                 return f"ERROR: refusing to forget outside memory store: {slug!r}"
             path.unlink()
+            _CACHE.pop(path, None)
             return f"forgot ({slug})"
         except OSError as exc:
             return f"ERROR: could not forget memory: {exc}"

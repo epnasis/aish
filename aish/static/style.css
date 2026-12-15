@@ -4292,3 +4292,46 @@ body.console-open #backdrop { z-index: 63; }
 
 /* /who (slice 2): a file can hold long lines; wrap them rather than scroll sideways. */
 #who-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-height: 60vh; overflow-y: auto; }
+
+/* Phase 2: third-party chip distinction (#469), /compact links (#427), and read-only Memory Viewer. */
+.know-chip.third-party .know-tag { color: var(--orange); }
+.compact-link { cursor: pointer; }
+.compact-link .sysnote-label { color: var(--accent); font-weight: 500; }
+.rail-head-btn {
+  margin-left: auto; border: 1px solid var(--sep); background: var(--bg2); color: var(--fg);
+  border-radius: 999px; font-size: 12px; padding: 4px 10px; cursor: pointer;
+}
+.mem-summary {
+  padding: 6px 16px 4px; font-size: 12px; color: var(--dim);
+}
+.mem-filters {
+  display: flex; gap: 6px; padding: 6px 16px 8px; overflow-x: auto; flex: none;
+  border-bottom: 1px solid var(--sep);
+}
+.mem-pill {
+  border: 1px solid var(--sep); background: var(--bg2); color: var(--dim);
+  border-radius: 999px; font-size: 12px; padding: 4px 10px; cursor: pointer; white-space: nowrap;
+}
+.mem-pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.mem-row {
+  display: block; width: 100%; text-align: left; background: none; border: 0;
+  border-bottom: 1px solid var(--sep); padding: 10px 16px; color: var(--fg); cursor: pointer;
+}
+.mem-row-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mem-name { font-weight: 600; font-size: 14px; }
+.mem-badge {
+  font-size: 10px; text-transform: uppercase; letter-spacing: .04em;
+  padding: 1px 6px; border-radius: 999px; background: var(--bg2); color: var(--dim);
+}
+.mem-badge.stale { color: var(--orange); }
+.mem-badge.pinned { color: var(--accent); }
+.mem-desc { font-size: 13px; color: var(--dim); margin-top: 3px; }
+.mem-meta { font-size: 11px; color: var(--dim); margin-top: 4px; opacity: .85; }
+.mem-detail { padding: 10px 16px 18px; overflow-y: auto; max-height: 65vh; }
+.mem-detail-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.mem-back {
+  border: 1px solid var(--sep); background: var(--bg2); color: var(--fg);
+  border-radius: 8px; padding: 4px 10px; font-size: 13px; cursor: pointer;
+}
+.mem-detail-path { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
+.mem-detail-md { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 12px; }

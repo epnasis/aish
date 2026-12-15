@@ -535,6 +535,7 @@
   <div class="rail-head">
     <div class="rail-title-row">
       <div class="rail-title">Chats</div>
+      <button id="rail-memory-btn" type="button" class="rail-head-btn" title="Memory &amp; Context" aria-label="Memory and Context">Memory</button>
     </div>
   </div>
   <div id="sessions-list" class="sheet-list"></div>
@@ -630,6 +631,33 @@
   <div id="automations-list" class="sheet-list"></div>
 </div>
 
+<!-- /memory: read-only memory, freshness, entities, skills & context viewer -->
+<div id="memory-sheet" class="sheet" hidden>
+  <div class="grabber"></div>
+  <div class="sheet-head">
+    <input id="memory-search" type="search" placeholder="Search memory, entities, skills">
+    <button class="close" aria-label="close" data-close="memory-sheet"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor" opacity=".16"/><path d="M8.9 8.9l6.2 6.2m0-6.2l-6.2 6.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity=".65"/></svg></button>
+  </div>
+  <div id="memory-summary" class="mem-summary"></div>
+  <div id="memory-filters" class="mem-filters">
+    <button type="button" class="mem-pill active" data-filter="all">All</button>
+    <button type="button" class="mem-pill" data-filter="pinned">Pinned</button>
+    <button type="button" class="mem-pill" data-filter="memory">Memories</button>
+    <button type="button" class="mem-pill" data-filter="entities">Entities</button>
+    <button type="button" class="mem-pill" data-filter="skills">Skills</button>
+    <button type="button" class="mem-pill" data-filter="stale">Stale</button>
+    <button type="button" class="mem-pill" data-filter="retired">Retired</button>
+  </div>
+  <div id="memory-list" class="sheet-list"></div>
+  <div id="memory-detail" class="mem-detail" hidden>
+    <div class="mem-detail-head">
+      <button type="button" id="memory-detail-back" class="mem-back">← Back</button>
+      <span id="memory-detail-path" class="mem-detail-path"></span>
+    </div>
+    <pre id="memory-detail-md" class="mono mem-detail-md"></pre>
+  </div>
+</div>
+
 <!-- /who: aish's files on people, organisations, accounts and interests -->
 <div id="who-sheet" class="sheet" hidden>
   <div class="grabber"></div>
@@ -658,6 +686,10 @@
     <div class="ws-label">Trusted folders <span class="ws-note">(auto-approval allowed in these trees)</span></div>
     <div id="ws-roots" class="mono"></div>
     <div class="ws-row"><input id="root-input" placeholder="/another/tree"><button id="root-add">Add</button></div>
+  </div>
+  <div class="ws-section">
+    <div class="ws-label">Memory &amp; Context <span class="ws-note">(read-only Markdown index &amp; freshness)</span></div>
+    <div class="ws-row"><button id="ws-memory">Inspect memory…</button></div>
   </div>
   <div class="ws-section">
     <div class="ws-label">Automations <span class="ws-note">(what aish runs on a schedule)</span></div>

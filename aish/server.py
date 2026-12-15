@@ -36,6 +36,7 @@ import re
 import secrets  # stdlib — NOT aish.secrets (the Keychain store)
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -63,6 +64,8 @@ from . import (
     automation_admin,
     backends,
     browser,
+    compaction,
+    context_index,
     dir_ignore,
     entities,
     explain,
@@ -114,6 +117,7 @@ from .agent import (
 )
 from .agent import (
     CANCELLED_RESULT,
+    CHARS_PER_TOKEN_BUDGET,
     FEEDBACK_SWITCH_NOTE,
     SANDBOX_READ_ABANDONED,
     Agent,
@@ -1878,6 +1882,9 @@ class WebServer:
                 after if isinstance(after, int) else None,
                 answer if isinstance(answer, str) and answer else None,
             )
+        elif kind == "compact":
+            self._claim(client)
+            await self._compact_session(client)
         elif kind == "delete_session":
             await self._delete_session(client, str(message.get("name", "")))
         elif kind == "trash":
@@ -4247,6 +4254,72 @@ class WebServer:
         )
         await self._show(client, session)
 
+    async def _compact_session(self, client: Client) -> None:
+        """Compact & Continue (#427): distill this conversation's Objective, Plan,
+        and newest verbatim conclusions into a linked new chat, leaving the
+        original untouched."""
+        source = client.viewing
+        if source is None:
+            return
+        if source.busy:
+            await self._refuse(
+                client,
+                "can't compact while this chat is working — wait for "
+                "the current task to finish, then compact",
+            )
+            return
+        src_path = source.logref.log.path
+        num_ctx = getattr(source.agent, "num_ctx", 32_768)
+        max_chars = max(
+            compaction.MIN_COMPACT_CHARS,
+            num_ctx * CHARS_PER_TOKEN_BUDGET // 4,
+        )
+        source.busy = True
+        try:
+            res = await asyncio.to_thread(
+                compaction.compact_chat,
+                self.state_dir,
+                src_path,
+                max_chars=max_chars,
+            )
+        except compaction.CompactionError as exc:
+            await self._refuse(client, str(exc))
+            return
+        finally:
+            source.busy = False
+        source.bridge.emit(
+            {
+                "type": "compact_link",
+                "direction": "to",
+                "target": res.new_path.name,
+                "title": res.title,
+                "dropped_turns": res.dropped_turns,
+            }
+        )
+        session = await self._open_by_name(res.new_path.name)
+        if session is None:
+            await self._refuse(client, "compaction failed")
+            return
+        src_agent = source.agent
+        if (
+            getattr(src_agent, "provider", "ollama") != "claude-max"
+            and getattr(session.agent, "provider", "ollama") != "claude-max"
+        ):
+            session.agent.chat = src_agent.chat
+            session.agent.model = src_agent.model
+            session.agent.provider = getattr(src_agent, "provider", "ollama")
+            session.logref.model(model_spec(session.agent))
+        session.bridge.record(
+            {
+                "type": "echo",
+                "text": (
+                    f"✓ compacted into {res.new_path.name} "
+                    f"(kept {res.kept_turns} turn(s), dropped {res.dropped_turns})"
+                ),
+            }
+        )
+        await self._show(client, session)
+
     async def _remove_chat(self, name: str, path: Path) -> bool:
         """The delete itself, shared by the owner's own delete and a report
         that replaces unopened ones: the log to the trash, the live session
@@ -6386,6 +6459,63 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
             },
         )
 
+    async def handle_memory(self, request) -> JSONResponse:
+        """GET /memory?token=…&q=…&filter=…&session=… — read-only memory & context viewer."""
+        if not self._token_ok(request.query_params.get("token")):
+            return JSONResponse({"error": "bad token"}, status_code=403)
+        q = request.query_params.get("q", "").strip()
+        flt = request.query_params.get("filter", "all").strip() or "all"
+        session_path = self._offline_path(request)
+        cwd = self.base_cwd or str(self.state_dir)
+
+        def build() -> dict:
+            idx = context_index.ContextIndex(self.state_dir / "context.db")
+            idx.sync(cwd)
+            rows = (
+                idx.search(q, filter_mode=flt, limit=200)
+                if q
+                else idx.list_entries(filter_mode=flt, limit=200)
+            )
+            obj_data = None
+            plan_data = None
+            if session_path is not None and session_path.is_file():
+                obj_view = objective.read_view(session_path)
+                obj_data = obj_view.get("objective")
+                plan_data = checklist.read_view(session_path)
+            return {
+                "summary": idx.summary(),
+                "entries": [r.as_dict() for r in rows],
+                "objective": obj_data,
+                "plan": plan_data,
+            }
+
+        try:
+            payload = await asyncio.to_thread(build)
+        except sqlite3.Error as exc:
+            return JSONResponse({"error": f"memory index unavailable: {exc}"}, status_code=503)
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    async def handle_memory_entry(self, request) -> JSONResponse:
+        """GET /memory/entry?token=…&key=… — read canonical Markdown source for one entry."""
+        if not self._token_ok(request.query_params.get("token")):
+            return JSONResponse({"error": "bad token"}, status_code=403)
+        key = request.query_params.get("key", "").strip()
+        if not key:
+            return JSONResponse({"error": "missing key"}, status_code=400)
+        cwd = self.base_cwd or str(self.state_dir)
+        try:
+            data = await asyncio.to_thread(
+                context_index.read_entry_markdown,
+                self.state_dir / "context.db",
+                cwd,
+                key=key,
+            )
+        except sqlite3.Error as exc:
+            return JSONResponse({"error": f"memory index unavailable: {exc}"}, status_code=503)
+        if data is None:
+            return JSONResponse({"error": f"no memory entry {key!r}"}, status_code=404)
+        return JSONResponse({"entry": data}, headers={"Cache-Control": "no-store"})
+
     async def handle_offline_index(self, request) -> JSONResponse:
         """GET /offline/index — the mirror's catalogue: every session's
         identity and last-modified stamp. The client diffs it against what it
@@ -7021,6 +7151,8 @@ def create_app(
             Route("/export/answer", server.handle_export_answer, methods=["POST"]),
             Route("/export/session", server.handle_export_session, methods=["GET"]),
             Route("/dirs", server.handle_dirs, methods=["GET"]),
+            Route("/memory", server.handle_memory, methods=["GET"]),
+            Route("/memory/entry", server.handle_memory_entry, methods=["GET"]),
             Route("/explain", server.handle_explain, methods=["GET"]),
             Route("/evidence/{session}/{digest}", server.handle_evidence, methods=["GET"]),
             Route("/offline/index", server.handle_offline_index, methods=["GET"]),

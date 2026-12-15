@@ -121,7 +121,9 @@ from aish import tools
 # Raised 44,600 -> 45,300 on 2026-12-14 for ONE new tool, workspace (+~590 chars;
 # #462 Phase 1): allows cardless edits/tests inside an isolated Copy-on-Write
 # workspace clone and one consolidated diff card on apply.
-MAX_MENU_CHARS = 45_300
+# Raised 45,300 -> 45,550 on 2026-12-14 (#423/#444 Phase 2) for remember's
+# `supersedes` and `verified` lifecycle fields.
+MAX_MENU_CHARS = 45_550
 
 # One tool's description. The longest survivor of the cut (read_media) is 771;
 # a description that needs more than this is an essay wanting to be a doc.
