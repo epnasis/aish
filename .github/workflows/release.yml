@@ -33,4 +33,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "aish $GITHUB_REF_NAME" \
-            --generate-release-notes
+            --generate-notes
