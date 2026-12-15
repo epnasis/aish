@@ -1,0 +1,36 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+      - name: Verify tag matches pyproject.toml version
+        run: |
+          uv run python -c '
+          import os, tomllib
+          tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          ver = tomllib.loads(open("pyproject.toml", encoding="utf-8").read())["project"]["version"]
+          assert tag == ver, f"tag v{tag} does not match pyproject.toml version {ver}"
+          print(f"[*] Verified release tag v{tag} matches pyproject.toml")
+          '
+      - name: Build distribution artifacts
+        run: uv build
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "aish $GITHUB_REF_NAME" \
+            --generate-release-notes

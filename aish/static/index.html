@@ -535,6 +535,7 @@
   <div class="rail-head">
     <div class="rail-title-row">
       <div class="rail-title">Chats</div>
+      <button id="rail-version-btn" type="button" class="rail-ver-btn mono" title="Running build &amp; GitHub release" hidden></button>
       <button id="rail-memory-btn" type="button" class="rail-head-btn" title="Memory &amp; Context" aria-label="Memory and Context">Memory</button>
     </div>
   </div>
@@ -719,6 +720,15 @@
     <div class="ws-label">Background jobs</div>
     <pre id="ws-jobs" class="mono">—</pre>
     <button id="jobs-refresh">Refresh</button>
+  </div>
+  <div id="ws-version-section" class="ws-section">
+    <div class="ws-label">Version <span class="ws-note">(running build &amp; GitHub source)</span></div>
+    <div id="ws-version" class="mono">—</div>
+    <div id="ws-version-meta" class="ws-note"></div>
+    <div class="ws-row ws-ver-links">
+      <a id="ws-release-link" class="ws-link" target="_blank" rel="noopener noreferrer" hidden>GitHub release</a>
+      <a id="ws-commit-link" class="ws-link" target="_blank" rel="noopener noreferrer" hidden>Commit</a>
+    </div>
   </div>
   <div class="ws-section ws-about">
     aish web · commands need your approval before running · type / for

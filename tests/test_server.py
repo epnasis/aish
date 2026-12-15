@@ -12369,3 +12369,25 @@ class TestMailRouteAndBrowserTakeover:
             assert frame["action"] == "frame"
             assert frame["url"] == "https://bank.example/2fa"
         assert calls == [("", False, "chat-tab-key-42")]
+
+
+class TestVersionRouteAndHello:
+    """SemVer + build commit identity in WS hello and GET /version."""
+
+    def test_hello_and_version_route_expose_build_info(self, app_env):
+        from aish import __version__
+
+        client, _ = make_client(app_env, [])
+        with client, connected(client) as (_ws, hello, _):
+            assert hello["version"]["version"] == __version__
+            assert hello["version"]["tag"] == f"v{__version__}"
+            assert hello["version"]["release_url"].startswith(
+                "https://github.com/epnasis/aish/releases/tag/"
+            )
+            assert client.get("/version", params={"token": "wrong"}).status_code == 403
+            resp = client.get("/version")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["version"] == __version__
+            assert data["display"] == hello["version"]["display"]
+
