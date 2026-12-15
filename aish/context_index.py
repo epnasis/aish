@@ -19,7 +19,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from . import entities, paths, skills
+from . import entities, files, paths, skills
 
 FRESHNESS_HALF_LIFE_DAYS = 90.0
 STALE_AGE_DAYS = 90
@@ -639,21 +639,14 @@ class ContextIndex:
 
 
 def _allowed_markdown_roots(cwd: str) -> tuple[Path, ...]:
-    candidates = [
+    return (
         *skills.skill_dirs(cwd),
         *skills.memory_dirs(cwd),
         skills.VENDOR_SKILLS_DIR,
         entities.knowledge_root(),
         paths.config_home(),
         paths.state_home(),
-    ]
-    roots: list[Path] = []
-    for cand in candidates:
-        try:
-            roots.append(cand.resolve())
-        except OSError:
-            pass
-    return tuple(roots)
+    )
 
 
 def read_entry_markdown(
@@ -667,13 +660,11 @@ def read_entry_markdown(
     if row is None:
         return None
     entry = _row_to_entry(row)
-    target = Path(entry.path)
-    try:
-        resolved = target.resolve(strict=True)
-    except OSError:
-        return None
     allowed_roots = _allowed_markdown_roots(cwd)
-    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+    if not files.within_roots(allowed_roots, entry.path, cwd):
+        return None
+    resolved = files.resolved(entry.path, cwd)
+    if resolved is None:
         return None
     try:
         markdown = resolved.read_text(encoding="utf-8")

@@ -3913,10 +3913,7 @@ class SessionLog:
                     cname = str(fn.get("name") or "")
                     cargs = fn.get("arguments")
                     if isinstance(cargs, str):
-                        try:
-                            cargs = json.loads(cargs)
-                        except ValueError:
-                            cargs = None
+                        cargs = _record_or_none(cargs)
                     if call_is_outside(
                         cname, cargs if isinstance(cargs, dict) else None, cwd_hint
                     ):
