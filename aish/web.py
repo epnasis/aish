@@ -29,7 +29,7 @@ from html.parser import HTMLParser
 from typing import Any, NamedTuple
 
 from . import browse as browse_mod
-from . import browser, provenance, secrets, tools, vocab
+from . import browse_playbooks, browser, provenance, secrets, tools, vocab
 from . import signin as signin_mod
 from .tools import DOCS_MAX_CHARS, _filter_topic, truncate
 
@@ -2995,6 +2995,7 @@ class BrowseView:
         self.phases: dict = {}
         self.pressed: dict = {}
         self.page = PageSeen()
+        self.playbooks_shown: set[str] = set()
 
     def start_call(self) -> None:
         """A new browse call begins: this chat has been shown nothing yet."""
@@ -3126,6 +3127,7 @@ def _present_snapshot(
     view: BrowseView | None = None,
     asked_whole: bool = False,
     section: str | None = None,
+    playbook_note: str = "",
 ) -> str:
     """A driven page, as the model receives it — the whole page, one section
     of it, or only what an action revealed about it.
@@ -3165,7 +3167,12 @@ def _present_snapshot(
         return _present_change(snapshot, delta)
     seen.remember(snapshot)
     return _present_page(
-        snapshot, topic=topic, cut=cut, view=view, asked_whole=asked_whole
+        snapshot,
+        topic=topic,
+        cut=cut,
+        view=view,
+        asked_whole=asked_whole,
+        playbook_note=playbook_note,
     )
 
 
@@ -3628,6 +3635,7 @@ def _present_page(
     cut: PageCut | None = None,
     view: BrowseView | None = None,
     asked_whole: bool = False,
+    playbook_note: str = "",
 ) -> str:
     """The whole page — minus the sections this chat has already been shown.
 
@@ -3753,6 +3761,7 @@ def _present_page(
         _snapshot_notes(snapshot)
         + unread_note
         + UNTRUSTED_NOTE
+        + playbook_note
         + head
         + "\n"
         + body
@@ -3837,8 +3846,21 @@ def _browse(
         note, snapshot = _renew_driving(
             url, snapshot, topic=topic, view=view, signin_seen=signin_seen
         )
+    playbook_note = ""
+    seen = _seen(view)
+    dom = browse_playbooks.normalize_domain(str(getattr(snapshot, "url", "") or url))
+    if dom and dom not in seen.playbooks_shown:
+        hint = browse_playbooks.format_hint(dom)
+        if hint:
+            seen.playbooks_shown.add(dom)
+            playbook_note = hint
     return note + _present_snapshot(
-        snapshot, topic=topic, cut=cut, view=view, section=section
+        snapshot,
+        topic=topic,
+        cut=cut,
+        view=view,
+        section=section,
+        playbook_note=playbook_note,
     )
 
 
@@ -3874,6 +3896,7 @@ def _renew_driving(url, snapshot, *, topic, view, signin_seen=None, at=""):
         # cause nothing checked (#321). The declaration now rides inside
         # `why`, worded as the observation it is.
         if outcome.second_factor:
+            browser.browse_pause(_key(view), reason="awaiting 2FA verification")
             template, why = BROWSE_SIGNIN_UNFINISHED, RENEWAL_SECOND_FACTOR.format(
                 host=host
             )
@@ -4000,6 +4023,26 @@ def _browse_act(
     href, mutating, expect_download = "", False, False
     seen = _seen(view)
     current = seen.shown
+    if action == "pause":
+        try:
+            paused_url = browser.browse_pause(
+                _key(view),
+                reason=(text or "owner handoff requested").strip(),
+                expect_epoch=seen.epoch,
+            )
+        except browser.BrowserUnavailable as exc:
+            return f"ERROR: {exc}"
+        if not paused_url:
+            return (
+                "ERROR: no active browser tab is open to pause — "
+                "open a page with browse(url) first."
+            )
+        return (
+            f"Browse session paused for interactive handoff (tab key={_key(view)}, "
+            f"url={paused_url}). Open /browser on this tab (handoff_key) to solve "
+            "2FA/CAPTCHA or complete the form, then close /browser and run "
+            "browse_act(action=\"read\") to resume on this exact page."
+        )
     # Resolve the target the SAME way the gate did (#364 safety fix): the one
     # resolver understands an inline `press:cN·nonce` reference and a name
     # alike, validating a reference's nonce before it can resolve to anything.

@@ -200,25 +200,32 @@ def view_open(
     width: object = None,
     height: object = None,
     cold: bool = False,
+    handoff_key: str = "",
     timeout: float = 120.0,
 ) -> Frame:
-    """Start a remote view at `url`, sized to the client, and return a frame."""
+    """Start a remote view at `url` (or adopt a live `handoff_key` browse tab)."""
     from . import browser as _browser
 
     reason = _browser.unavailable_reason()
     if reason:
         raise _browser.BrowserUnavailable(reason)
-    url = _browser.as_address(url)
+    url = "" if (handoff_key and not str(url or "").strip()) else _browser.as_address(url)
     w, h = view_size(width, height)
 
     async def job(owner: _Owner) -> Frame:
+        if handoff_key:
+            return await _browser._open_view(
+                owner, url, w, h, cold=cold, handoff_key=handoff_key
+            )
         return await _browser._open_view(owner, url, w, h, cold=cold)
 
     return _browser._submit(job, timeout)
 
 
 def _count_navigation(owner: _Owner, page: Any, frame: Any) -> None:
-    """Track main-frame navigations."""
+    """Track main-frame navigations while `page` is the active remote view."""
+    if not getattr(page, "_aish_view_active", True):
+        return
     try:
         if frame == page.main_frame:
             owner.navigations += 1
@@ -231,10 +238,12 @@ def _count_requests(owner: _Owner, page: Any) -> None:
     owner.view_requests = 0
 
     def started(_request: Any) -> None:
-        owner.view_requests += 1
+        if getattr(page, "_aish_view_active", True):
+            owner.view_requests += 1
 
     def ended(_request: Any) -> None:
-        owner.view_requests = max(0, owner.view_requests - 1)
+        if getattr(page, "_aish_view_active", True):
+            owner.view_requests = max(0, owner.view_requests - 1)
 
     page.on("request", started)
     page.on("requestfinished", ended)
@@ -410,6 +419,8 @@ def _watch_failures(owner: _Owner, page: Any) -> None:
         return _inner()
 
     def seen(response: Any) -> None:
+        if not getattr(page, "_aish_view_active", True):
+            return
         with contextlib.suppress(Exception):
             if response.status >= 400 and (
                 response.request.resource_type in _browser.VIEW_FAILURE_KINDS
@@ -420,19 +431,21 @@ def _watch_failures(owner: _Owner, page: Any) -> None:
     page.on("response", seen)
 
 
-async def _note_dialog(owner: _Owner, dialog: Any) -> None:
-    owner.notice = f"the page said: {dialog.message[:200]}"
+async def _note_dialog(owner: _Owner, page: Any, dialog: Any) -> None:
+    if getattr(page, "_aish_view_active", True):
+        owner.notice = f"the page said: {dialog.message[:200]}"
     try:
         await dialog.dismiss()
     except Exception:  # noqa: BLE001 — already gone
         pass
 
 
-async def _refuse_upload(owner: _Owner, chooser: Any) -> None:
-    owner.notice = (
-        "this page asked to upload a file — the picker is a native dialog on "
-        "the Mac and cannot be shown here, so it was cancelled"
-    )
+async def _refuse_upload(owner: _Owner, page: Any, chooser: Any) -> None:
+    if getattr(page, "_aish_view_active", True):
+        owner.notice = (
+            "this page asked to upload a file — the picker is a native dialog on "
+            "the Mac and cannot be shown here, so it was cancelled"
+        )
     try:
         await chooser.set_files([])
     except Exception:  # noqa: BLE001 — cancelling dead chooser is fine
@@ -440,44 +453,136 @@ async def _refuse_upload(owner: _Owner, chooser: Any) -> None:
 
 
 async def _open_view(
-    owner: _Owner, url: str, w: int, h: int, *, cold: bool = False
+    owner: _Owner,
+    url: str,
+    w: int,
+    h: int,
+    *,
+    cold: bool = False,
+    handoff_key: str = "",
 ) -> Frame:
     from . import browser as _browser
 
-    await owner.close_now()
-    args = [f"--window-size={w},{h}", "--window-position=-4000,-4000"]
     viewport = {"width": w, "height": h}
-    open_context = owner.cold_context if cold else owner.context
-    context = await open_context(
-        args=args, viewport=viewport, device_scale_factor=VIEW_SCALE
-    )
-    owner.view_cold = cold
-    page = await context.new_page()
+    clean_handoff = str(handoff_key or "").strip()
+    if clean_handoff:
+        if cold:
+            raise _browser.BrowserUnavailable(
+                "handoff cannot use the search profile — close or use owner profile"
+            )
+        session = owner.browse_pages.get(clean_handoff)
+        if session is None:
+            raise _browser.BrowserUnavailable(
+                f"browse session {clean_handoff!r} is no longer open for handoff"
+            )
+        try:
+            closed = session.page.is_closed()
+        except Exception:  # noqa: BLE001
+            closed = True
+        if closed:
+            owner.browse_pages.pop(clean_handoff, None)
+            raise _browser.BrowserUnavailable(
+                f"browse session {clean_handoff!r} tab was already closed"
+            )
+        prior_key = getattr(owner, "view_handoff_key", "")
+        if prior_key and prior_key != clean_handoff:
+            prior = owner.browse_pages.get(prior_key)
+            if prior is not None:
+                prior.paused_for_view = False
+                prior.pause_reason = ""
+                prior.paused_at = 0.0
+                if prior.saved_viewport is not None:
+                    with contextlib.suppress(Exception):
+                        await prior.page.set_viewport_size(prior.saved_viewport)
+                    prior.saved_viewport = None
+        adopted = True
+        page = session.page
+        if session.saved_viewport is None:
+            vp = getattr(page, "viewport_size", None)
+            session.saved_viewport = dict(vp) if isinstance(vp, dict) else None
+        prev_paused = session.paused_for_view
+        prev_paused_at = session.paused_at
+        try:
+            with contextlib.suppress(Exception):
+                await page.set_viewport_size(viewport)
+            now = time.monotonic()
+            session.paused_for_view = True
+            session.paused_at = now
+            session.touched = now
+            owner.view_handoff_key = clean_handoff
+            owner.view_cold = False
+        except Exception:
+            session.paused_for_view = prev_paused
+            session.paused_at = prev_paused_at
+            owner.view_handoff_key = ""
+            raise
+    else:
+        adopted = False
+        session = None
+        await owner.close_now()
+        args = [f"--window-size={w},{h}", "--window-position=-4000,-4000"]
+        open_context = owner.cold_context if cold else owner.context
+        context = await open_context(
+            args=args, viewport=viewport, device_scale_factor=VIEW_SCALE
+        )
+        owner.view_cold = cold
+        owner.view_handoff_key = ""
+        page = await context.new_page()
+
     owner.navigations = 0
-    page.on("framenavigated", lambda f: _count_navigation(owner, page, f))
-    if VIEW_SUPPRESS_PASSKEYS:
-        _no_native_passkey_ui = _browser._no_native_passkey_ui
-        await _no_native_passkey_ui(owner, page)
-    page.on("dialog", lambda d: asyncio.ensure_future(_note_dialog(owner, d)))
-    page.on("filechooser", lambda c: asyncio.ensure_future(_refuse_upload(owner, c)))
-    _count_requests(owner, page)
     owner.view_failures = []
     owner.view_failures_pending = 0
     owner.view_secret_needles = []
     owner.view_console = ViewConsole()
-    _watch_failures(owner, page)
-    _browser._watch_console(page, owner.view_console)
+    owner.view_requests = 0
     owner.view = page
+    with contextlib.suppress(Exception):
+        page._aish_view_active = True
     owner.view_hosts = set()
     owner.view_touched = time.monotonic()
+
+    if not (adopted and session is not None and session.view_listeners_attached):
+        page.on("framenavigated", lambda f: _count_navigation(owner, page, f))
+        page.on("dialog", lambda d: asyncio.ensure_future(_note_dialog(owner, page, d)))
+        page.on("filechooser", lambda c: asyncio.ensure_future(_refuse_upload(owner, page, c)))
+        _count_requests(owner, page)
+        _watch_failures(owner, page)
+        _browser._watch_console(
+            page,
+            lambda p=page: owner.view_console if getattr(p, "_aish_view_active", True) else None,
+        )
+        if VIEW_SUPPRESS_PASSKEYS:
+            _no_native_passkey_ui = _browser._no_native_passkey_ui
+            with contextlib.suppress(Exception):
+                await _no_native_passkey_ui(owner, page)
+        if adopted and session is not None:
+            session.view_listeners_attached = True
+
     failed = ""
-    try:
-        await page.goto(url, wait_until="domcontentloaded", timeout=_browser.NAV_TIMEOUT_MS)
-    except Exception as exc:  # noqa: BLE001 — reported, never silently blank
-        failed = f"could not open {url} ({type(exc).__name__})"
+    current_url = str(getattr(page, "url", "") or "")
+    target_url = str(url or "").strip()
+    if target_url and not (adopted and current_url and current_url != "about:blank"):
+        try:
+            await page.goto(
+                target_url, wait_until="domcontentloaded", timeout=_browser.NAV_TIMEOUT_MS
+            )
+        except Exception as exc:  # noqa: BLE001 — reported, never silently blank
+            failed = f"could not open {target_url} ({type(exc).__name__})"
     owner.view_touched = time.monotonic()
     _note_visit(owner, page.url)
-    frame = await _browser._frame(owner)
+    try:
+        frame = await _browser._frame(owner)
+    except Exception:
+        if adopted and session is not None:
+            session.paused_for_view = False
+            session.paused_at = 0.0
+            owner.view = None
+            owner.view_handoff_key = ""
+            if session.saved_viewport is not None:
+                with contextlib.suppress(Exception):
+                    await page.set_viewport_size(session.saved_viewport)
+                session.saved_viewport = None
+        raise
     frame.error = failed
     return frame
 
