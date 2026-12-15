@@ -2194,6 +2194,25 @@ def show_mail(task: str, state_dir: Path, now: float | None = None) -> None:
         for line in mailprefs.list_text(state_dir).splitlines():
             print(f"{DIM}{_mail_cell(line)}{RESET}")
         return
+    if args[:1] == ["search"]:
+        query = task.split(None, 2)[2].strip() if len(task.split(None, 2)) >= 3 else ""
+        if not query:
+            print(f"{DIM}usage: /mail search <query>{RESET}")
+            return
+        styles = {"warn": YELLOW + BOLD, "head": BOLD}
+        for style, text in mailview.search_lines(state_dir, query, clean=_mail_cell):
+            print(f"{styles.get(style, DIM)}{text}{RESET}")
+        return
+    if args[:1] == ["actions"]:
+        lim = (
+            int(args[1])
+            if len(args) == 2 and args[1].isdigit() and int(args[1]) > 0
+            else mailview.MAIL_SHOWN
+        )
+        lim = min(lim, mailview.MAIL_LIMIT_MAX)
+        for _style, text in mailview.action_lines(state_dir, clean=_mail_cell, limit=lim):
+            print(f"{DIM}{text}{RESET}")
+        return
     if args[:1] == ["export"] and len(args) <= 2:
         written = mailexport.export(
             state_dir, clean=_mail_cell, run=mailexport.LIVE_RUN,

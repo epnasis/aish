@@ -347,13 +347,16 @@ def no_background_objective(monkeypatch, no_inherited_aish_env):
 
 @pytest.fixture(autouse=True)
 def no_background_paynotes(monkeypatch, no_inherited_aish_env):
-    """No server started by a test refreshes the payment notes index.
+    """No server started by a test refreshes the payment notes index or runs
+    background mailwatch / live mailbox actuation unless the test asks.
 
     The tools dir is already the suite's empty one, so a refresh would only
     write a "no tool" index — but it would write it into every test's state
     dir from a thread no test controls. Tests of the refresher clear the
     variable; see test_paynotes.py."""
     monkeypatch.setenv("AISH_PAYNOTES", "0")
+    monkeypatch.setenv("AISH_MAILWATCH_IN_WEB", "0")
+    monkeypatch.setenv("AISH_MAIL_ACTUATE", "0")
 
 
 @pytest.fixture(autouse=True)

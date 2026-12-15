@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import mailcases, mailindex, mailverdicts, mailwatch
+from . import mailactor, mailcases, maildb, mailindex, mailverdicts, mailwatch
 
 #: How many results `/mail` shows by default, and the most `/mail <n>` shows.
 MAIL_SHOWN = 20
@@ -361,3 +361,67 @@ def parse_limit(args: Iterable[str]) -> int | None:
     if len(words) == 1 and words[0].isdigit() and int(words[0]) > 0:
         return min(int(words[0]), MAIL_LIMIT_MAX)
     return None
+
+
+def search_lines(
+    state_dir: os.PathLike | str,
+    query: str,
+    *,
+    clean: Clean,
+    limit: int = MAIL_SHOWN,
+) -> list[tuple[str, str]]:
+    """FTS5 search across `<state>/mail/mail.db`, every string passed through `clean`."""
+    db = maildb.MailDB(state_dir)
+    if not db.path.is_file():
+        return [("body", "mail.db has not been built yet — run aish-mailwatch --once first")]
+    hits = db.search(query, limit=limit)
+    if not hits:
+        return [("body", f"no matching mail for {_capped(clean, query, WHY_CHARS)}")]
+    out: list[tuple[str, str]] = [
+        ("body", f"{len(hits)} match(es) in mail.db for {_capped(clean, query, WHY_CHARS)}:")
+    ]
+    for hit in hits:
+        when = _when(hit.at_ts)
+        sender = _capped(clean, hit.from_addr or "?", ADDRESS_CHARS)
+        subj = _capped(clean, hit.subject or "(no subject)", SUBJECT_CHARS)
+        box = _capped(clean, hit.mailbox or "?", WORD_CHARS)
+        out.append(("head", f"{when}  {sender} — {subj}  [{box}]"))
+        disp = _capped(clean, hit.effective_disposition or hit.disposition or "unread", WORD_CHARS)
+        want = _capped(clean, hit.wanted or "?", WORD_CHARS)
+        meaning = _capped(clean, hit.meaning or "", MEANING_CHARS)
+        detail = f"  disposition: {disp}; wants: {want}"
+        if meaning:
+            detail += f" — {meaning}"
+        out.append(("body", detail))
+    return out
+
+
+def action_lines(
+    state_dir: os.PathLike | str,
+    *,
+    clean: Clean,
+    limit: int = MAIL_SHOWN,
+) -> list[tuple[str, str]]:
+    """Zone C shadow/live actuation queue & recent records, through `clean`."""
+    mode = "LIVE ACTUATION ENABLED" if mailactor.actuation_enabled() else "shadow mode (dry-run)"
+    db = maildb.MailDB(state_dir)
+    rows = db.recent_actions(limit=limit) if db.path.is_file() else []
+    out: list[tuple[str, str]] = [("body", f"inbox actuation: {mode}")]
+    if not rows:
+        out.append(("body", "no shadow or executed mailbox actions recorded yet"))
+        return out
+    for row in rows:
+        when = _when(row.get("created_at"))
+        act = _capped(clean, str(row.get("action") or "?"), WORD_CHARS)
+        status = _capped(clean, str(row.get("status") or "?"), WORD_CHARS)
+        label = _capped(clean, str(row.get("label_name") or ""), WORD_CHARS)
+        reason = _capped(clean, str(row.get("reason") or ""), WHY_CHARS)
+        digest = _capped(clean, str(row.get("digest") or ""), 12)
+        line = f"  {when}  [{status}] {act}"
+        if label:
+            line += f" {label}"
+        line += f" ({digest})"
+        if reason:
+            line += f" — {reason}"
+        out.append(("body", line))
+    return out
