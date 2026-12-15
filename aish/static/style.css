@@ -3752,18 +3752,14 @@ body.console-open #backdrop { z-index: 63; }
   background: var(--orange); display: inline-block;
 }
 #browser-sheet.bv-watching .bv-watch-tag { display: inline-flex; }
+.bv-watch-actions { display: none; padding: 2px 0 0; }
+#browser-sheet.bv-watching .bv-watch-actions { display: flex; }
 .bv-takeover {
-  display: none; flex: 0 0 auto;
-  border: none; background: var(--blue); color: #fff;
-  border-radius: 999px; padding: 5px 11px; min-height: 30px;
-  font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  flex: 1; height: 40px; border: none; border-radius: var(--r-control);
+  background: var(--blue); color: #fff; font-size: 16px; font-weight: 600;
+  cursor: pointer;
 }
 .bv-takeover:active { opacity: 0.85; }
-#browser-sheet.bv-watching .bv-takeover { display: inline-flex; align-items: center; }
-@media (max-width: 420px) {
-  .bv-watch-tag { padding: 3px 6px; font-size: 11px; }
-  .bv-takeover { padding: 4px 9px; font-size: 12px; }
-}
 #browser-sheet.bv-watching .bv-nav,
 #browser-sheet.bv-watching #bv-url-clear { display: none; }
 #browser-sheet.bv-watching .bv-url { padding-right: 12px; color: var(--dim); }
