@@ -107,6 +107,7 @@ from . import plan as checklist
 from . import recipients as recipients
 from . import scheduler as scheduling
 from . import vault_writes as vault_writes
+from . import version as pkg_version
 from .agent import (
     ASKED_BY_IMPORT as ASKED_BY_IMPORT,
 )
@@ -1631,6 +1632,7 @@ class WebServer:
             "roots": [str(root) for root in session.agent.roots],
             "home": str(Path.home()),  # client abbreviates paths to ~
             "rev": STATIC_REV,
+            "version": pkg_version.build_info().as_dict(),
             # Where this client's roster stream starts (#204). Every
             # `session_changed` carries the next number; a gap means something
             # was missed and the client asks for a snapshot rather than going
@@ -6651,6 +6653,15 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
             return JSONResponse({"error": f"mail database unavailable: {exc}"}, status_code=503)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
+    async def handle_version(self, request) -> JSONResponse:
+        """GET /version?token=… — running SemVer, commit SHA, and GitHub release links."""
+        if not self._token_ok(request.query_params.get("token")):
+            return JSONResponse({"error": "bad token"}, status_code=403)
+        return JSONResponse(
+            pkg_version.build_info().as_dict(),
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def handle_memory_entry(self, request) -> JSONResponse:
         """GET /memory/entry?token=…&key=… — read canonical Markdown source for one entry."""
         if not self._token_ok(request.query_params.get("token")):
@@ -7310,6 +7321,7 @@ def create_app(
             Route("/memory", server.handle_memory, methods=["GET"]),
             Route("/memory/entry", server.handle_memory_entry, methods=["GET"]),
             Route("/mail", server.handle_mail, methods=["GET"]),
+            Route("/version", server.handle_version, methods=["GET"]),
             Route("/explain", server.handle_explain, methods=["GET"]),
             Route("/evidence/{session}/{digest}", server.handle_evidence, methods=["GET"]),
             Route("/offline/index", server.handle_offline_index, methods=["GET"]),
@@ -7392,7 +7404,7 @@ def main() -> int:
     # random one was generated at startup, so the printed URL is the ONLY way
     # in — hence the full URL, token included.
     web_token = app.state.server.token
-    print(f"aish-web · model {args.model} · "
+    print(f"aish-web {pkg_version.build_info().display} · model {args.model} · "
           f"http://{args.host}:{args.port}/?token={web_token}")
     if not token:
         print("access token generated for this run — set AISH_WEB_TOKEN for a "

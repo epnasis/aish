@@ -38,6 +38,7 @@ from . import (
     tools,
     turns,
     vault_writes,
+    version,
 )
 from . import plan as checklist
 from .agent import (
@@ -3264,6 +3265,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         prog="aish",
         description="Local LLM agent that runs CLI commands (with your approval).",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"aish {version.build_info().display}",
     )
     parser.add_argument("task", nargs="*", help="task to perform; omit for interactive mode")
     default_model = os.environ.get("AISH_MODEL") or config.get("model") or "qwen3.6:35b-a3b"

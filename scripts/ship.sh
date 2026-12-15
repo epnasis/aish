@@ -76,7 +76,12 @@ fi
 
 head_sha="$(git rev-parse --short HEAD)"
 head_subject="$(git log -1 --pretty=%s)"
-echo "→ shipping ${head_sha} ${head_subject}"
+pkg_ver="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -n 1)"
+if [ -n "$pkg_ver" ]; then
+    echo "→ shipping v${pkg_ver} (${head_sha}) ${head_subject}"
+else
+    echo "→ shipping ${head_sha} ${head_subject}"
+fi
 [ -n "$dirty" ] && echo "  ⚠ plus uncommitted changes (--dirty)"
 
 # A word list aish LEANED ON and that never once matched — reported here and
@@ -294,4 +299,8 @@ fi
 echo "→ loaded ${LABEL}"
 
 healthy || exit 1
-echo "✓ shipped ${head_sha}"
+if [ -n "$pkg_ver" ]; then
+    echo "✓ shipped v${pkg_ver} (${head_sha})"
+else
+    echo "✓ shipped ${head_sha}"
+fi

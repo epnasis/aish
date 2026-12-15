@@ -9823,6 +9823,7 @@ const SLASH_COMMANDS = [
   ["/mail", "inspect inbox triage, /mail actions (shadow/live queue), or /mail search <query>"],
   ["/who", "aish's files on people, organisations, accounts and interests"],
   ["/run-now", "run this chat's automation now (or /run-now <id>) — its schedule is unchanged"],
+  ["/version", "show deployed SemVer, commit SHA, and GitHub release links"],
   ["/help", "about aish web"],
 ];
 
@@ -10339,6 +10340,7 @@ function handleSlash(text) {
     case "/runs":
       showToast(`${command} is a terminal-only command — run it in aish in a terminal`);
       return true;
+    case "/version": openVersionSheet(); return true;
     case "/help": openSheet("workspace-sheet"); return true;
     case "/quit": case "/exit": showToast("just close the tab — chats persist"); return true;
     case "/debug": reportViewport("manual"); showToast("viewport state sent to server log"); return true;
@@ -20172,6 +20174,71 @@ if ($("mail-search")) {
 }
 // [MAIL-VIEW-END]
 
+// [VERSION-VIEW-START]
+function safeGithubUrl(raw) {
+  if (typeof raw !== "string") return "";
+  return /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:releases\/tag|commit)\/[A-Za-z0-9._-]+$/.test(raw)
+    ? raw
+    : "";
+}
+
+function applyVersionInfo(info) {
+  if (!info || !info.version) return;
+  const label = info.display || `v${info.version}`;
+  if ($("ws-version")) $("ws-version").textContent = label;
+  const meta = [];
+  if (info.built_at) meta.push(`built ${info.built_at}`);
+  if (info.source) meta.push(`source: ${info.source}`);
+  if ($("ws-version-meta")) $("ws-version-meta").textContent = meta.join(" · ");
+
+  const relUrl = safeGithubUrl(info.release_url);
+  if ($("ws-release-link")) {
+    if (relUrl) {
+      $("ws-release-link").href = relUrl;
+      $("ws-release-link").textContent = `GitHub release (${info.tag || "v" + info.version})`;
+      $("ws-release-link").hidden = false;
+    } else {
+      $("ws-release-link").hidden = true;
+    }
+  }
+  const commitUrl = safeGithubUrl(info.commit_url);
+  if ($("ws-commit-link")) {
+    if (commitUrl) {
+      $("ws-commit-link").href = commitUrl;
+      $("ws-commit-link").textContent = `Commit (${info.commit || ""})`;
+      $("ws-commit-link").hidden = false;
+    } else {
+      $("ws-commit-link").hidden = true;
+    }
+  }
+  if ($("rail-version-btn")) {
+    $("rail-version-btn").textContent = `v${info.version}${info.dirty ? "+dirty" : ""}`;
+    $("rail-version-btn").title = `Running ${label}`;
+    $("rail-version-btn").hidden = false;
+  }
+}
+
+async function openVersionSheet() {
+  openSheet("workspace-sheet");
+  if ($("ws-version-section") && $("ws-version-section").scrollIntoView) {
+    $("ws-version-section").scrollIntoView({ block: "nearest" });
+  }
+  try {
+    const res = await fetch(memoryApiUrl("version", {}), { cache: "no-store" });
+    if (res.ok) {
+      const info = await res.json();
+      applyVersionInfo(info);
+      if (info && info.display) showToast(`aish ${info.display}`);
+      return;
+    }
+  } catch (_) {}
+  const fallback = $("ws-version") ? $("ws-version").textContent : "";
+  if (fallback && fallback !== "—") showToast(`aish ${fallback}`);
+}
+
+if ($("rail-version-btn")) $("rail-version-btn").onclick = () => openVersionSheet();
+// [VERSION-VIEW-END]
+
 // ---- rendering the list --------------------------------------------------
 function railSection(label, sessions, current, unreadState) {
   if (!sessions.length) return;
@@ -20360,6 +20427,7 @@ function renderWorkspace(event) {
     refreshCmdPrompt(); // keep the terminal prompt's `dir $` in sync after cd
   }
   if (event.roots) $("ws-roots").textContent = event.roots.join("\n");
+  if (event.version) applyVersionInfo(event.version);
 }
 
 // ---- cwd chip + directory picker -----------------------------------------

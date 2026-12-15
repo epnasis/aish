@@ -1,4 +1,4 @@
-.PHONY: preview ship ship-check test lint
+.PHONY: preview ship ship-check test lint release
 
 # Serve this working tree as a branch preview on :8788 beside production.
 # See scripts/aish-preview.sh for the shared-state caveat and the /preview/
@@ -22,3 +22,7 @@ test:
 lint:
 	uv run ruff check .
 	uv run mypy
+
+# Bump SemVer, commit, and tag vX.Y.Z (`make release TARGET=patch`).
+release:
+	@scripts/release.sh $(TARGET)
