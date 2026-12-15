@@ -1484,6 +1484,17 @@ def main() -> int:
         help="list suspects and duplicate candidates; no model calls, no writes",
     )
     parser.add_argument(
+        "--harvest",
+        action="store_true",
+        help="mine recent session logs into quarantined proposals under ~/.config/aish/proposals/",
+    )
+    parser.add_argument(
+        "--harvest-max",
+        type=int,
+        default=10,
+        help="maximum proposals to queue per --harvest run (default: %(default)s)",
+    )
+    parser.add_argument(
         "--model",
         default=None,
         help=(
@@ -1497,6 +1508,21 @@ def main() -> int:
         # One source of truth for "where the logs are" — the reader already
         # resolves it, honouring AISH_STATE_DIR.
         print(context_report(scan_context(explain.state_dir(), days=args.days)))
+        return 0
+    if args.harvest:
+        from . import harvest
+
+        report = harvest.harvest_sessions(
+            explain.state_dir(),
+            days=args.days,
+            max_proposals=args.harvest_max,
+            dry_run=args.dry_run,
+        )
+        print(
+            f"harvest: scanned {report.scanned_sessions} session(s) / "
+            f"{report.scanned_tasks} task(s), queued {report.proposals_written} proposal(s), "
+            f"skipped {report.skipped_existing} existing / {report.skipped_secrets} secret-bearing"
+        )
         return 0
     return run_curate(dry_run=args.dry_run, model=args.model)
 

@@ -1228,13 +1228,14 @@ TOOL_SCHEMAS: list[dict] = [
                         "type": "string",
                         "enum": [
                             "click", "type", "choose", "read", "sections",
-                            "scroll",
+                            "scroll", "pause",
                         ],
                         "description": (
                             "click a link/button/checkbox, type into a field, "
                             "choose a dropdown option, read the whole page again "
-                            "(touching nothing), sections (index only), or "
-                            "scroll a region to load more of a feed or list. "
+                            "(touching nothing), sections (index only), "
+                            "scroll a region to load more of a feed or list, or "
+                            "pause the tab for interactive owner 2FA/CAPTCHA handoff. "
                             "Default: click."
                         ),
                     },

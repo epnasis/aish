@@ -549,7 +549,9 @@ def lock_holder_alive(lock_target: str) -> bool:
     return True
 
 
-def _clear_stale_lock(exc: BaseException) -> bool:
+def _clear_stale_lock(
+    exc: BaseException, target_profile: Path | None = None
+) -> bool:
     """Remove a dead Chrome's profile lock. True when something was cleared.
 
     Deliberately narrow: only for errors that NAME a lock, only the lock
@@ -559,15 +561,16 @@ def _clear_stale_lock(exc: BaseException) -> bool:
     put two Chromes on one profile, which is how a profile gets corrupted."""
     if not vocab.hit("browser._LOCK_MARKERS", _LOCK_MARKERS, str(exc).lower()):
         return False
+    root = target_profile if target_profile is not None else profile_dir()
     try:
-        holder = os.readlink(profile_dir() / "SingletonLock")
+        holder = os.readlink(root / "SingletonLock")
     except OSError:
         holder = ""
     if holder and lock_holder_alive(holder):
         return False
     cleared = False
     for name in _LOCK_FILES:
-        path = profile_dir() / name
+        path = root / name
         try:
             path.unlink()
             cleared = True
@@ -2278,7 +2281,7 @@ async def _dismiss_consent(page: Any) -> str:
     return ""
 
 
-def _watch_console(page: Any, log: browse_mod.ConsoleLog) -> None:
+def _watch_console(page: Any, log: Any) -> None:
     """Record what THIS page writes to its own console.
 
     Two Playwright events, because they are two different things and the one
@@ -2309,11 +2312,15 @@ def _watch_console(page: Any, log: browse_mod.ConsoleLog) -> None:
 
     def message(msg: Any) -> None:
         with contextlib.suppress(Exception):
-            log.note(field(msg, "type"), field(msg, "text"))
+            target = log() if callable(log) else log
+            if target is not None:
+                target.note(field(msg, "type"), field(msg, "text"))
 
     def threw(exc: Any) -> None:
         with contextlib.suppress(Exception):
-            log.note(browse_mod.CONSOLE_UNCAUGHT, str(exc))
+            target = log() if callable(log) else log
+            if target is not None:
+                target.note(browse_mod.CONSOLE_UNCAUGHT, str(exc))
 
     with contextlib.suppress(Exception):
         page.on("console", message)
@@ -2379,6 +2386,12 @@ class _Session:
         self.inflight = 0
         self.adopt(page)
         self.epoch = 0
+        self.handoff_resumed_epoch: int | None = None
+        self.paused_for_view = False
+        self.paused_at = 0.0
+        self.pause_reason = ""
+        self.saved_viewport: dict | None = None
+        self.view_listeners_attached = False
         # The reference nonce is minted PER RENDER now (see the snapshot
         # assembly), not once per session: a reference must name which render it
         # came from, and the cross-render lifetime it used to carry lives in the
@@ -2400,6 +2413,15 @@ class _Session:
         _watch_traffic(page, self)
 
     def live(self, now: float) -> bool:
+        if self.paused_for_view:
+            if self.paused_at and now - self.paused_at > VIEW_MAX_IDLE:
+                self.paused_for_view = False
+                self.pause_reason = ""
+                return False
+            try:
+                return not self.page.is_closed()
+            except Exception:  # noqa: BLE001
+                return False
         if now - self.touched > BROWSE_MAX_IDLE:
             return False
         try:
@@ -2442,6 +2464,9 @@ class _Owner:
         # because it must outlive a single job: the whole point of the view is
         # that tap, type and tap again land on the SAME page.
         self.view: Any = None
+        # Browse chat key whose tab was handed over to `self.view` for
+        # interactive 2FA/CAPTCHA solving without destroying the session.
+        self.view_handoff_key: str = ""
         # Which profile the view is driving. Outlives the view itself: the
         # owner confirms a sign-in AFTER closing it, and that confirmation has
         # to land in the right record.
@@ -2678,7 +2703,7 @@ class _Owner:
             #    stays dead for the life of this thread — the whole service —
             #    which is what one driver death did for hours
             #    (session-20260909-132410). Restart the driver and try again.
-            if _clear_stale_lock(exc):
+            if _clear_stale_lock(exc, profile):
                 context = await launch()
             elif _driver_is_dead(exc):
                 await self._restart_driver()
@@ -2751,6 +2776,10 @@ class _Owner:
 
     async def _close(self) -> None:
         self.view = None  # a closed context has no page left to drive
+        self.view_handoff_key = ""
+        self.pending_credential = {}
+        self.pending_signin = ""
+        self.pending_nav = -1
         # Every chat's page dies with the context. Each will be told
         # NOTHING_OPEN and can reopen — see `_session`.
         self.browse_pages = {}
@@ -3737,7 +3766,11 @@ async def _evict_stale(owner: _Owner) -> None:
         if not session.live(now):
             await _drop(owner, key)
     while len(owner.browse_pages) >= MAX_BROWSE_PAGES:
-        oldest = min(owner.browse_pages, key=lambda k: owner.browse_pages[k].touched)
+        unpaused = [
+            k for k, s in owner.browse_pages.items() if not s.paused_for_view
+        ]
+        pool = unpaused or list(owner.browse_pages.keys())
+        oldest = min(pool, key=lambda k: owner.browse_pages[k].touched)
         await _drop(owner, oldest)
 
 
@@ -3747,6 +3780,14 @@ async def _drop(owner: _Owner, key: str) -> None:
     session = owner.browse_pages.pop(key, None)
     if session is None:
         return
+    if owner.view_handoff_key == key or owner.view is session.page:
+        with contextlib.suppress(Exception):
+            session.page._aish_view_active = False
+        owner.view = None
+        owner.view_handoff_key = ""
+        owner.pending_credential = {}
+        owner.pending_signin = ""
+        owner.pending_nav = -1
     with contextlib.suppress(Exception):
         if not session.page.is_closed():
             await session.page.close()
@@ -4386,7 +4427,13 @@ def browse_act(
         # gate ran in the caller's thread, and another chat can navigate this
         # page in the gap between the card and here.
         if expect_epoch is not None and session.epoch != expect_epoch:
-            raise BrowserUnavailable(PAGE_TAKEN)
+            if not (
+                action in ("read", "sections")
+                and session.handoff_resumed_epoch is not None
+                and expect_epoch == session.handoff_resumed_epoch
+            ):
+                raise BrowserUnavailable(PAGE_TAKEN)
+        session.handoff_resumed_epoch = None
         # Bound once so every ending below — refusal, stuck, stale name, or the
         # act itself — describes the page the same way. An error path that
         # silently un-narrowed the list would hand back a DIFFERENT selection
@@ -4664,6 +4711,7 @@ def browse_fill(
         # page in the gap between the card and here.
         if expect_epoch is not None and session.epoch != expect_epoch:
             raise BrowserUnavailable(PAGE_TAKEN)
+        session.handoff_resumed_epoch = None
         ledger: list[str] = []
         dated = False   # a day cell was pressed: see `_stop`
         last = len(steps) - 1
@@ -5460,6 +5508,44 @@ def browse_close(key: str = "") -> None:
         _submit(job, 30.0)
 
 
+def browse_pause(
+    key: str,
+    *,
+    reason: str = "",
+    expect_epoch: int | None = None,
+    timeout: float = 15.0,
+) -> str:
+    """Pin an active browse session across idle timeouts while waiting for 2FA/CAPTCHA handoff."""
+    if _no_browser_yet():
+        return ""
+
+    async def job(owner: _Owner) -> str:
+        if owner.view is not None:
+            raise BrowserUnavailable(DRIVEN_BY_HAND)
+        session = owner.browse_pages.get(key)
+        if session is None:
+            return ""
+        try:
+            if session.page.is_closed():
+                return ""
+        except Exception:  # noqa: BLE001
+            return ""
+        if expect_epoch is not None and session.epoch != expect_epoch:
+            if not (
+                session.handoff_resumed_epoch is not None
+                and expect_epoch == session.handoff_resumed_epoch
+            ):
+                raise BrowserUnavailable(PAGE_TAKEN)
+        now = time.monotonic()
+        session.paused_for_view = True
+        session.paused_at = now
+        session.pause_reason = reason or "awaiting owner handoff"
+        session.touched = now
+        return str(session.page.url or "") or "about:blank"
+
+    return str(_submit(job, timeout) or "")
+
+
 def view_close() -> list[str]:
     """End the view. Returns the hosts it watched a sign-in happen at.
 
@@ -5475,13 +5561,42 @@ def view_close() -> list[str]:
 
     async def job(owner: _Owner) -> list[str]:
         watched = sorted(owner.signed_in_here)
+        handoff = owner.view_handoff_key
+        handoff_session = owner.browse_pages.get(handoff) if handoff else None
         owner.view = None
+        owner.view_handoff_key = ""
         owner.view_hosts = set()
         owner.password_hosts = set()
         owner.signed_in_here = set()
         owner.view_failures = []
         owner.view_secret_needles = []
         owner.view_console = ViewConsole()
+        owner.pending_credential = {}
+        owner.pending_signin = ""
+        owner.pending_nav = -1
+        if handoff:
+            if owner.view_webauthn is not None:
+                with contextlib.suppress(Exception):
+                    await owner.view_webauthn.detach()
+                owner.view_webauthn = None
+            if handoff_session is not None:
+                with contextlib.suppress(Exception):
+                    handoff_session.page._aish_view_active = False
+                handoff_session.paused_for_view = False
+                handoff_session.pause_reason = ""
+                handoff_session.paused_at = 0.0
+                handoff_session.touched = time.monotonic()
+                handoff_session.handoff_resumed_epoch = handoff_session.epoch
+                handoff_session.epoch += 1
+                if handoff_session.saved_viewport is not None:
+                    with contextlib.suppress(Exception):
+                        await handoff_session.page.set_viewport_size(
+                            handoff_session.saved_viewport
+                        )
+                    handoff_session.saved_viewport = None
+                return watched
+            if owner.browse_pages:
+                return watched
         await owner.close_now()  # next read relaunches off-screen at full size
         return watched
 

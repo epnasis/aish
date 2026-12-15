@@ -4820,7 +4820,8 @@ class WebServer:
         # performs on a reaped view is not a moment the owner chose. Watchers
         # find out for themselves, from the capture's own `hands` refusal.
         closed_pages = 0
-        if action == "open":
+        handoff_key = str(message.get("handoff_key", "") or "").strip()
+        if action == "open" and not handoff_key:
             closed_pages = await loop.run_in_executor(
                 self.worker_pool, browser.browse_tab_count
             )
@@ -4831,15 +4832,25 @@ class WebServer:
             if action == "forget_recent":
                 return browser.forget_page(str(message.get("host", "")))
             if action == "open":
+                open_url = str(message.get("url", "")).strip()
+                cold_prof = str(message.get("profile", "")) == "search"
+                if handoff_key:
+                    return browser.view_open(
+                        open_url,
+                        width=message.get("width"),
+                        height=message.get("height"),
+                        cold=cold_prof,
+                        handoff_key=handoff_key,
+                    )
                 return browser.view_open(
-                    str(message.get("url", "")).strip(),
+                    open_url,
                     width=message.get("width"),
                     height=message.get("height"),
                     # Which PROFILE this view drives. Sent by the client rather
                     # than inferred from the URL: signing the search profile in
                     # happens at accounts.google.com, the same address the owner
                     # would use for his own, so the address cannot say which.
-                    cold=str(message.get("profile", "")) == "search",
+                    cold=cold_prof,
                 )
             if action == "close":
                 return browser.view_close()

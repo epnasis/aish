@@ -72,7 +72,7 @@ This binds your own diagnoses too: a hypothesis is for designing the experiment 
 |---|---|
 | `agent.py`, `agent_workspace.py`, `context_assembler.py`, `agent_gates.py`, `agent_media.py`, `agent_actions.py`, `claude_max.py`, `approval.py`, `authorization.py`, `tools.py`, `files.py`, `web.py`, `backends.py`, `provenance.py`, `vouches.py`, `recipients.py`, `vault_writes.py`, `repetition.py` | `docs/agent-core.md` |
 | `sandbox.py`, `workspace_sandbox.py`, `processes.py`, `tools.run_command`'s `confinement`, `approval.AutoApproved`, **anything that decides how or whether a shell command runs without a card** | `docs/sandbox.md` |
-| `browser.py`, `browser_view.py`, `browser_signin.py`, `browse.py`, `browse_dates.py`, `browse_scripts.py`, `signin.py`, `_browser_read`, `_login_gate`, `_browse_gate`, anything that renders or drives a page in Chrome | `docs/browser.md` |
+| `browser.py`, `browser_view.py`, `browser_signin.py`, `browse.py`, `browse_dates.py`, `browse_scripts.py`, `browse_playbooks.py`, `signin.py`, `_browser_read`, `_login_gate`, `_browse_gate`, anything that renders or drives a page in Chrome | `docs/browser.md` |
 | `cli.py`, `prompt.py`, `aliases.py`, `dir_ignore.py`, `notify.py`, `automation_admin.py` | `docs/cli.md` |
 | `media.py`, `show_image`, anything that renders an image | `docs/media-and-images.md` |
 | `recordings.py`, `read_media`, anything that reads a video or audio file | `docs/recordings-and-video.md` |
@@ -81,7 +81,7 @@ This binds your own diagnoses too: a hypothesis is for designing the experiment 
 | `session.py` | `docs/session-log.md` |
 | `server.py`, `server_approvals.py`, `server_history.py`, `pty_session.py`, `email_poll.py`, `schedule.py`, `scheduler.py`, `schedule_task` | `docs/web-server.md` |
 | `aish/static/` (`app.js`, `style.css`, `sw.js`) | `docs/web-frontend.md` |
-| `skills.py`, `context_index.py`, `embeddings.py`, `curate.py`, `skill_import.py`, `skill_catalog.py`, `skill_outdated.py`, `skill_update.py`, `skill_runner.py`, `skill_env.py`, `skill_grants.py`, `use_skill`, `entities.py` | `docs/knowledge-layer.md` (+ `docs/sandbox.md` "Tier S" for the runner's profile) |
+| `skills.py`, `context_index.py`, `embeddings.py`, `curate.py`, `harvest.py`, `skill_import.py`, `skill_catalog.py`, `skill_outdated.py`, `skill_update.py`, `skill_runner.py`, `skill_env.py`, `skill_grants.py`, `use_skill`, `entities.py` | `docs/knowledge-layer.md` (+ `docs/sandbox.md` "Tier S" for the runner's profile) |
 | `rules.py`, `rule_compiler.py`, `seed_rules`, `_rule_gate` | `docs/rules-engine.md` |
 | `roles.py`, `aish/charters/`, `web_search`'s rendering, anything a role reads or a charter declares | `docs/roles.md` |
 | `verifier.py`, `verifier_report.py` (`aish verifier`), `_check_evidence`, the `evidence_check` record, anything that checks an answer against what the chat read | `docs/verifier.md` |
