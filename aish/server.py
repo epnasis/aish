@@ -89,10 +89,16 @@ from . import (
     files as files,
 )
 from . import (
+    mailactor as mailactor,
+)
+from . import (
     mailcases as mailcases,
 )
 from . import (
     mailprefs as mailprefs,
+)
+from . import (
+    mailview as mailview,
 )
 from . import (
     mailvouch as mailvouch,
@@ -966,6 +972,15 @@ class Session:
         # session — a session going away never touches it (issue #148 follow-up).
         self.logref.log.close()
         self.agent.close()  # best-effort scratch-workspace cleanup (issue #70)
+
+
+_MAIL_UNSAFE_RE = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def _plain_mail_text(text: str) -> str:
+    return _MAIL_UNSAFE_RE.sub("\ufffd", text.replace("\r\n", "\n"))
 
 
 class WebServer:
@@ -4821,6 +4836,27 @@ class WebServer:
         # find out for themselves, from the capture's own `hands` refusal.
         closed_pages = 0
         handoff_key = str(message.get("handoff_key", "") or "").strip()
+        if not handoff_key and message.get("use_chat_tab"):
+            sess = client.viewing
+            agent_obj = getattr(sess, "agent", None) if sess is not None else None
+            handoff_key = str(getattr(agent_obj, "browse_key", "") or "").strip()
+        if (
+            action == "open"
+            and message.get("use_chat_tab")
+            and not handoff_key
+            and not str(message.get("url", "") or "").strip()
+        ):
+            await client.ws.send_json(
+                {
+                    "type": "browser_view",
+                    "action": "error",
+                    "error": (
+                        "This chat has no active browser tab to take over — "
+                        "open a URL with /browser <url> first."
+                    ),
+                }
+            )
+            return
         if action == "open" and not handoff_key:
             closed_pages = await loop.run_in_executor(
                 self.worker_pool, browser.browse_tab_count
@@ -6573,6 +6609,48 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
             return JSONResponse({"error": f"memory index unavailable: {exc}"}, status_code=503)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
+    async def handle_mail(self, request) -> JSONResponse:
+        """GET /mail?token=…&mode=inbox|actions|search&q=…&limit=… — read-only mail view."""
+        if not self._token_ok(request.query_params.get("token")):
+            return JSONResponse({"error": "bad token"}, status_code=403)
+        mode = (request.query_params.get("mode", "inbox") or "inbox").strip().lower()
+        if mode not in ("inbox", "actions", "search"):
+            mode = "inbox"
+        q = request.query_params.get("q", "").strip()
+        raw_limit = request.query_params.get("limit", "").strip()
+        try:
+            limit = int(raw_limit) if raw_limit else mailview.MAIL_SHOWN
+        except ValueError:
+            limit = mailview.MAIL_SHOWN
+        limit = max(1, min(limit, mailview.MAIL_LIMIT_MAX))
+
+        def build() -> dict:
+            effective_mode = "search" if (mode == "search" or (q and mode != "actions")) else mode
+            if effective_mode == "actions":
+                rows = mailview.action_lines(self.state_dir, clean=_plain_mail_text, limit=limit)
+            elif effective_mode == "search":
+                if q:
+                    rows = mailview.search_lines(
+                        self.state_dir, q, clean=_plain_mail_text, limit=limit
+                    )
+                else:
+                    rows = [("body", "Type a search phrase to search mail.db.")]
+            else:
+                rows = mailview.lines(self.state_dir, clean=_plain_mail_text, limit=limit)
+            return {
+                "mode": effective_mode,
+                "query": q,
+                "actuation_enabled": mailactor.actuation_enabled(),
+                "stale_autoclose": mailactor.stale_autoclose_enabled(),
+                "lines": [{"style": style, "text": text} for style, text in rows],
+            }
+
+        try:
+            payload = await asyncio.to_thread(build)
+        except sqlite3.Error as exc:
+            return JSONResponse({"error": f"mail database unavailable: {exc}"}, status_code=503)
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
     async def handle_memory_entry(self, request) -> JSONResponse:
         """GET /memory/entry?token=…&key=… — read canonical Markdown source for one entry."""
         if not self._token_ok(request.query_params.get("token")):
@@ -7231,6 +7309,7 @@ def create_app(
             Route("/dirs", server.handle_dirs, methods=["GET"]),
             Route("/memory", server.handle_memory, methods=["GET"]),
             Route("/memory/entry", server.handle_memory_entry, methods=["GET"]),
+            Route("/mail", server.handle_mail, methods=["GET"]),
             Route("/explain", server.handle_explain, methods=["GET"]),
             Route("/evidence/{session}/{digest}", server.handle_evidence, methods=["GET"]),
             Route("/offline/index", server.handle_offline_index, methods=["GET"]),

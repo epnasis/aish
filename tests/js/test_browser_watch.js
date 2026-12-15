@@ -372,4 +372,26 @@ function world({ session = "chat-a" } = {}) {
   ok("no chat, no watch", !sent.some((m) => m.type === "browser_watch"));
 }
 
+// Take over ends watch mode cleanly and opens the driving sheet bound to this
+// chat's active browse tab (`use_chat_tab: true`).
+{
+  const { sandbox, sent, nodes } = world();
+  let handoffCall = null;
+  sandbox.openBrowserView = (url, profile, useChatTab) => {
+    handoffCall = { url, profile, useChatTab };
+  };
+  sandbox.openWatchView();
+  nodes["bv-url"].value = "https://bank.example/2fa";
+  sent.length = 0;
+  sandbox.takeoverWatchTab();
+  ok("takeover leaves watch mode", sandbox.bvWatch === "");
+  ok("takeover notifies server to stop watch stream",
+    sent.some((m) => m.type === "browser_watch" && m.action === "stop"));
+  ok("takeover removes bv-watching class and unlocks address bar",
+    !nodes["browser-sheet"].classList.contains("bv-watching")
+    && nodes["bv-url"].readOnly === false);
+  ok("takeover invokes openBrowserView with use_chat_tab=true",
+    handoffCall && handoffCall.url === "https://bank.example/2fa" && handoffCall.useChatTab === true);
+}
+
 report("test_browser_watch.js");

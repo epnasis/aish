@@ -658,6 +658,22 @@
   </div>
 </div>
 
+<!-- /mail: read-only inbox triage, /mail actions queue & mail.db search -->
+<div id="mail-sheet" class="sheet" hidden>
+  <div class="grabber"></div>
+  <div class="sheet-head">
+    <input id="mail-search" type="search" placeholder="Search mail.db (subject, sender, meaning)">
+    <button class="close" aria-label="close" data-close="mail-sheet"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor" opacity=".16"/><path d="M8.9 8.9l6.2 6.2m0-6.2l-6.2 6.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity=".65"/></svg></button>
+  </div>
+  <div id="mail-summary" class="mem-summary"></div>
+  <div id="mail-filters" class="mem-filters">
+    <button type="button" class="mem-pill active" data-mode="inbox">Inbox</button>
+    <button type="button" class="mem-pill" data-mode="actions">Actions</button>
+    <button type="button" class="mem-pill" data-mode="search">Search</button>
+  </div>
+  <div id="mail-list" class="sheet-list"></div>
+</div>
+
 <!-- /who: aish's files on people, organisations, accounts and interests -->
 <div id="who-sheet" class="sheet" hidden>
   <div class="grabber"></div>
@@ -690,6 +706,10 @@
   <div class="ws-section">
     <div class="ws-label">Memory &amp; Context <span class="ws-note">(read-only Markdown index &amp; freshness)</span></div>
     <div class="ws-row"><button id="ws-memory">Inspect memory…</button></div>
+  </div>
+  <div class="ws-section">
+    <div class="ws-label">Inbox &amp; Actions <span class="ws-note">(triage results, actuation queue &amp; search)</span></div>
+    <div class="ws-row"><button id="ws-mail">Open /mail…</button> <button id="ws-mail-actions">Mail actions…</button></div>
   </div>
   <div class="ws-section">
     <div class="ws-label">Automations <span class="ws-note">(what aish runs on a schedule)</span></div>
@@ -761,6 +781,7 @@
          clear alongside it — there is nothing to go back to and nothing to
          type, and a control that does nothing is worse than no control. -->
     <span id="bv-watch-tag" class="bv-watch-tag">watching</span>
+    <button id="bv-takeover" type="button" class="bv-takeover" title="Take over this chat's tab to drive, solve 2FA or CAPTCHA">Take over</button>
     <span class="bv-url-wrap">
       <!-- TEXT, not url, and inputmode text rather than url: this box takes a
            search phrase now, and iOS's URL keyboard trades the space bar for

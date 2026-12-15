@@ -64,7 +64,7 @@ check("/tasks with the terminal's arguments opens the sheet, never acts on the w
   assert.deepStrictEqual(calls, [{ sheet: "automations" }]);
 });
 
-for (const command of ["/runs", "/mail"]) {
+for (const command of ["/runs"]) {
   check(`${command} answers terminal-only, never "unknown command"`, () => {
     assert.strictEqual(sandbox.handleSlash(command), true);
     assert.deepStrictEqual(calls, [
@@ -92,7 +92,7 @@ check("/run-now <id> names the automation and nothing else", () => {
 check("/run-now and /tasks are offered in the composer's list, /runs is not", () => {
   assert.ok(sandbox.SLASH_COMMANDS.some(([cmd]) => cmd === "/run-now"));
   assert.ok(sandbox.SLASH_COMMANDS.some(([cmd]) => cmd === "/tasks"));
-  assert.ok(!sandbox.SLASH_COMMANDS.some(([cmd]) => ["/runs", "/mail"].includes(cmd)),
+  assert.ok(!sandbox.SLASH_COMMANDS.some(([cmd]) => cmd === "/runs"),
     "the terminal-only commands are dispatched, not advertised");
 });
 
