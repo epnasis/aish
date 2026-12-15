@@ -855,13 +855,13 @@ def browse_gate(agent_obj: Any, name: str, args: dict) -> str | None:
     refusal = agent_obj._personal_refused(name, args, host)
     if refusal is not None:
         return refusal
+    pausing = name == "browse_act" and str(args.get("action", "")) == "pause"
     reading = name == "browse" or (
-        name == "browse_act"
-        and str(args.get("action", "")) in ("read", "sections", "pause")
+        name == "browse_act" and str(args.get("action", "")) in ("read", "sections")
     )
     if name == "browse_fill":
         return agent_obj._browse_batch_gate(args, host)
-    if name == "browse_act" and not reading:
+    if name == "browse_act" and not reading and not pausing:
         current = agent_obj._browse_view.shown
         if current is None:
             return _gate_outcome(_agent.BROWSE_NO_PAGE, decision="blocked")
@@ -886,9 +886,9 @@ def browse_gate(agent_obj: Any, name: str, args: dict) -> str | None:
             )
         if refusal := agent_obj._commits_here(control, args, host):
             return refusal
-    if name == "browse_act" and reading and agent_obj._browse_view.shown is None:
+    if name == "browse_act" and (reading or pausing) and agent_obj._browse_view.shown is None:
         return _gate_outcome(_agent.BROWSE_NO_PAGE, decision="blocked")
-    if not host or reading:
+    if not host or reading or pausing:
         return None
     if agent_obj.approve_tool is None:
         return _gate_outcome(_agent.BROWSE_NO_APPROVER.format(host=host), decision="blocked")
