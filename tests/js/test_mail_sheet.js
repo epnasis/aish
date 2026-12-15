@@ -94,14 +94,16 @@ check("SLASH_COMMANDS includes /mail and /browser take and dispatches all /mail 
   assert.ok(!calls.some((c) => c[0] === "toast" && /terminal-only/.test(c[1])));
 });
 
-check("renderMailSheet groups rows safely using textContent only", () => {
+check("renderMailSheet groups rows safely using textContent and status chips", () => {
   const mailList = fakeElement("div");
   const mailSummary = fakeElement("div");
+  const railMailBtn = fakeElement("button");
   const ids = {
     "mail-search": fakeElement("input"),
     "mail-filters": fakeElement("div"),
     "mail-list": mailList,
     "mail-summary": mailSummary,
+    "rail-mail-btn": railMailBtn,
   };
   const code = surface(
     extract(SRC, "// [MEMORY-VIEW-START]", "// [MEMORY-VIEW-END]") +
@@ -122,6 +124,7 @@ check("renderMailSheet groups rows safely using textContent only", () => {
   vm.createContext(sandbox);
   vm.runInContext(code, sandbox);
 
+  assert.strictEqual(typeof railMailBtn.onclick, "function");
   sandbox.renderMailSheet({
     mode: "actions",
     actuation_enabled: true,
@@ -129,11 +132,15 @@ check("renderMailSheet groups rows safely using textContent only", () => {
     lines: [
       { style: "body", text: "inbox actuation: LIVE ACTUATION ENABLED" },
       { style: "head", text: "Today 12:00  sender@example.com — <img src=x>" },
+      { style: "body", text: "  [shadow] label aish/bill — classified as aish/bill" },
       { style: "warn", text: "  gate: blocked" },
     ],
   });
-  assert.ok(/LIVE actuation enabled/.test(mailSummary.textContent));
+  const summaryText = mailSummary.children.map((c) => c.textContent).join(" ");
+  assert.ok(/LIVE actuation enabled/.test(summaryText));
   assert.strictEqual(mailList.children.length, 2);
-  assert.strictEqual(mailList.children[1].children[0].textContent, "Today 12:00  sender@example.com — <img src=x>");
-  assert.ok(mailList.children[1].children[1].className.includes("warn"));
+  const headRow = mailList.children[1].children[0];
+  assert.strictEqual(headRow.children[0].textContent, "Today 12:00  sender@example.com — <img src=x>");
+  assert.ok(headRow.children[1].children.some((b) => b.textContent === "SHADOW"));
+  assert.ok(mailList.children[1].children[2].className.includes("warn"));
 });

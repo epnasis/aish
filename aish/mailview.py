@@ -416,11 +416,20 @@ def action_lines(
         status = _capped(clean, str(row.get("status") or "?"), WORD_CHARS)
         label = _capped(clean, str(row.get("label_name") or ""), WORD_CHARS)
         reason = _capped(clean, str(row.get("reason") or ""), WHY_CHARS)
-        digest = _capped(clean, str(row.get("digest") or ""), 12)
-        line = f"  {when}  [{status}] {act}"
+        raw_digest = str(row.get("digest") or "")
+        digest = _capped(clean, raw_digest, 12)
+        header = mailindex.load_header(state_dir, raw_digest) if raw_digest else None
+        if header is not None:
+            sender = _capped(clean, header.from_addr or "(no address)", ADDRESS_CHARS)
+            name = _capped(clean, mailindex.display_name(header.from_value), NAME_CHARS)
+            subject = _capped(clean, header.subject or "(no subject)", SUBJECT_CHARS)
+            head = f"{when}  {sender}" + (f" ({name})" if name else "") + f" — {subject}"
+        else:
+            head = f"{when}  (message {digest or '?'})"
+        out.append(("head", head))
+        line = f"  [{status}] {act}"
         if label:
             line += f" {label}"
-        line += f" ({digest})"
         if reason:
             line += f" — {reason}"
         out.append(("body", line))

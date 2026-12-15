@@ -12323,6 +12323,10 @@ class TestMailRouteAndBrowserTakeover:
             assert actions_resp.status_code == 200
             actions_data = actions_resp.json()
             assert actions_data["mode"] == "actions"
+            assert any(
+                row["style"] == "head" and "Your invoice is ready" in row["text"]
+                for row in actions_data["lines"]
+            )
             assert any("[shadow] label" in row["text"] for row in actions_data["lines"])
 
             search_resp = client.get("/mail", params={"mode": "search", "q": ""})

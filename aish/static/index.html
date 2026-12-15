@@ -534,9 +534,14 @@
 <aside id="session-rail" aria-label="Chats">
   <div class="rail-head">
     <div class="rail-title-row">
-      <div class="rail-title">Chats</div>
-      <button id="rail-version-btn" type="button" class="rail-ver-btn mono" title="Running build &amp; GitHub release" hidden></button>
-      <button id="rail-memory-btn" type="button" class="rail-head-btn" title="Memory &amp; Context" aria-label="Memory and Context">Memory</button>
+      <div class="rail-title-wrap">
+        <div class="rail-title">Chats</div>
+        <button id="rail-version-btn" type="button" class="rail-ver-btn mono" title="Running build &amp; GitHub release" hidden></button>
+      </div>
+      <div class="rail-head-actions">
+        <button id="rail-mail-btn" type="button" class="rail-head-btn" title="Inbox &amp; Actions (/mail)" aria-label="Inbox and Actions">Mail</button>
+        <button id="rail-memory-btn" type="button" class="rail-head-btn" title="Memory &amp; Context (/memory)" aria-label="Memory and Context">Memory</button>
+      </div>
     </div>
   </div>
   <div id="sessions-list" class="sheet-list"></div>
@@ -654,6 +659,7 @@
     <div class="mem-detail-head">
       <button type="button" id="memory-detail-back" class="mem-back">← Back</button>
       <span id="memory-detail-path" class="mem-detail-path"></span>
+      <button type="button" id="memory-detail-copy" class="mem-back">Copy</button>
     </div>
     <pre id="memory-detail-md" class="mono mem-detail-md"></pre>
   </div>
@@ -694,6 +700,7 @@
     <strong class="grow">Workspace</strong>
     <button class="close" aria-label="close" data-close="workspace-sheet"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor" opacity=".16"/><path d="M8.9 8.9l6.2 6.2m0-6.2l-6.2 6.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity=".65"/></svg></button>
   </div>
+  <div class="ws-scroll">
   <div class="ws-section">
     <div class="ws-label">Working directory <span class="ws-note">(re-anchors auto-approval root)</span></div>
     <div id="ws-cwd" class="mono"></div>
@@ -735,6 +742,7 @@
     commands, @ to mention project files · the persistent "always allow"
     list can only be grown from terminal aish · chats are shared with
     the terminal and keep running when you switch away
+  </div>
   </div>
 </div>
 

@@ -15540,6 +15540,10 @@ function openExplain(ref) {
 
 // ---- sheets --------------------------------------------------------------
 function openSheet(id) {
+  if (typeof railDocked === "function" && typeof closeSessionRail === "function"
+      && typeof railIsOpen === "function" && !railDocked() && railIsOpen()) {
+    closeSessionRail();
+  }
   for (const sheet of document.querySelectorAll(".sheet")) sheet.hidden = true;
   $(id).hidden = false;
   $("backdrop").hidden = false;
@@ -16026,7 +16030,7 @@ function openWatchView() {
   $("bv-url").value = "";
   $("bv-url").readOnly = true;   // an address to READ; typing one would navigate
   $("bv-empty").hidden = true;
-  $("bv-status").textContent = "watching this chat — looking for aish's page…";
+  $("bv-status").textContent = "Watching aish\u2019s tab (read-only) \u2014 tap Take over to drive or solve 2FA";
   send({ type: "browser_watch", action: "start" });
 }
 
@@ -20050,6 +20054,18 @@ if ($("memory-detail-back")) {
     $("memory-list").hidden = false;
   };
 }
+if ($("memory-detail-copy")) {
+  $("memory-detail-copy").onclick = async () => {
+    const md = $("memory-detail-md") ? $("memory-detail-md").textContent : "";
+    if (!md) return;
+    try {
+      await navigator.clipboard.writeText(md);
+      showToast("Copied Markdown");
+    } catch (_) {
+      showToast("Could not copy Markdown");
+    }
+  };
+}
 if ($("memory-filters")) {
   $("memory-filters").onclick = (e) => {
     const pill = e.target.closest(".mem-pill");
@@ -20120,11 +20136,46 @@ async function loadMailSheet() {
   }
 }
 
+function mailLineBadges(text) {
+  const badges = [];
+  const bracket = /^\s*\[([a-z0-9_-]+)\]/i.exec(text);
+  if (bracket) {
+    const tag = bracket[1].toLowerCase();
+    const cls = tag === "shadow" ? "warn" : (tag === "executed" || tag === "applied" ? "ok" : "info");
+    badges.push([tag.toUpperCase(), cls]);
+  }
+  const would = /\bwould:\s*([a-z_]+)/i.exec(text);
+  if (would) {
+    const disp = would[1].toLowerCase();
+    const cls = disp === "surface" ? "ok" : (disp === "hold" ? "warn" : (disp === "expire_after_grace" ? "bad" : ""));
+    badges.push([disp.replace(/_/g, " ").toUpperCase(), cls]);
+  }
+  if (/\[CLAMPED/i.test(text) || /\[KEEPER-CLAMPED/i.test(text)) {
+    badges.push(["CLAMPED", "warn"]);
+  }
+  return badges;
+}
+
+function makeMailChip(label, cls) {
+  const el = document.createElement("span");
+  el.className = cls;
+  el.textContent = label;
+  return el;
+}
+
 function renderMailSheet(data) {
-  const actLabel = data && data.actuation_enabled ? "LIVE actuation enabled" : "shadow dry-run";
-  const closeLabel = data && data.stale_autoclose ? "auto-close stale on" : "auto-close stale off";
-  const modeLabel = (data && data.mode) || mailMode;
-  $("mail-summary").textContent = `mode: ${modeLabel} · ${actLabel} · ${closeLabel}`;
+  const live = Boolean(data && data.actuation_enabled);
+  const autoclose = Boolean(data && data.stale_autoclose);
+  const summary = $("mail-summary");
+  summary.textContent = "";
+  summary.appendChild(makeMailChip(
+    live ? "LIVE actuation enabled" : "Shadow mode (dry-run)",
+    live ? "status-chip live" : "status-chip shadow",
+  ));
+  summary.appendChild(makeMailChip(
+    autoclose ? "Auto-close stale: on" : "Auto-close stale: off",
+    "status-chip",
+  ));
   const list = $("mail-list");
   list.textContent = "";
   const lines = (data && data.lines) || [];
@@ -20136,21 +20187,47 @@ function renderMailSheet(data) {
     return;
   }
   let currentGroup = null;
+  let currentBadges = null;
   for (const item of lines) {
     const style = (item && item.style) || "body";
     const text = (item && item.text) || "";
     if (style === "head" || !currentGroup) {
       currentGroup = document.createElement("div");
       currentGroup.className = "mail-row";
+      if (style === "head") {
+        const headRow = document.createElement("div");
+        headRow.className = "mail-head-row";
+        const headEl = document.createElement("div");
+        headEl.className = "mail-head";
+        headEl.textContent = text;
+        currentBadges = document.createElement("div");
+        currentBadges.className = "mail-badges";
+        headRow.appendChild(headEl);
+        headRow.appendChild(currentBadges);
+        currentGroup.appendChild(headRow);
+      } else {
+        currentBadges = null;
+        const lineEl = document.createElement("div");
+        lineEl.className = `mail-line ${style}`;
+        lineEl.textContent = text;
+        currentGroup.appendChild(lineEl);
+      }
       list.appendChild(currentGroup);
+      continue;
+    }
+    if (currentBadges) {
+      for (const [label, cls] of mailLineBadges(text)) {
+        currentBadges.appendChild(makeMailChip(label, "mail-badge" + (cls ? " " + cls : "")));
+      }
     }
     const lineEl = document.createElement("div");
-    lineEl.className = style === "head" ? "mail-head" : `mail-line ${style}`;
+    lineEl.className = `mail-line ${style}`;
     lineEl.textContent = text;
     currentGroup.appendChild(lineEl);
   }
 }
 
+if ($("rail-mail-btn")) $("rail-mail-btn").onclick = () => openMailSheet("inbox", "");
 if ($("ws-mail")) $("ws-mail").onclick = () => openMailSheet("inbox", "");
 if ($("ws-mail-actions")) $("ws-mail-actions").onclick = () => openMailSheet("actions", "");
 if ($("mail-filters")) {
