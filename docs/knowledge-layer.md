@@ -462,3 +462,8 @@ Each skill costs only its own row when anything about it raises ("could not be c
 - Nothing prunes the skill-runs store by age: a run's collected files and its leftover scratch stay until its chat is deleted (above).
 - The runner's `read_file` of a binary input returns it decoded as text; a PDF is read with the skill's Python instead.
 - Whether a real model follows the runner prompt and the skill to a useful result is unmeasured in this slice.
+
+## Derived SQLite index, freshness, supersession & archive taint (Phase 2)
+
+- **Derived SQLite FTS5 + freshness index (`context_index.py`):** Canonical skills, third-party skills, memories, and entity files remain plain Markdown on disk (human-readable, Obsidian-compatible), while `ContextIndex` maintains `<state>/context.db` (`0o600`) incrementally from `(path, mtime_ns, size)` signatures, auto-recovering from corruption and providing freshness decay (`freshness_score`), BM25 search, supersession tracking (`superseded_by:` / `supersedes:`), and read-only `/memory` inspection (`TestContextIndex`).
+- **Pinned rule overflow (`#442`) & recall archive taint (`#465`):** `knowledge_index` explicitly lists any standing rules omitted past `INDEX_PINNED_MAX` for `recall(name=...)` recovery; `recall` raises task taint (`TestRecallTaintPropagation`, `TestPhase2AdversarialRegressions`) whenever returned archive excerpts or inspected logs come from a session with external/untrusted content (`SessionLog.session_has_outside_content`).

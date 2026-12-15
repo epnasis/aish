@@ -962,7 +962,10 @@ The IndexedDB meta's `pinned` flag stays as the map's WRITE-THROUGH — the evic
 **L7.** A rev mismatch means this page runs older code than the server serves, and with a service worker in front of `index.html` that is one bad cache entry from a loop: reload → SW serves the same stale HTML → same stale rev → reload. Two independent guards, because a loop here bricks the app on the device it happens on: purge the cached shell first so the reload is guaranteed to re-fetch, and refuse more than `RELOAD_MAX` (3) reloads per `RELOAD_WINDOW_MS`. One revision behind is a papercut; an app that reboots forever is unusable. — `test_reload_throttle.js`
 
 ### `sw.js` — `[SW-ROUTE]`
-Navigation is **network-first** (3 s timeout, cache fallback) because the page compares its own `?v=<rev>` against `hello.rev` and a stale cached `index.html` would loop forever. `?v=`-stamped assets are cache-first-immutable (the URL names exact bytes, so new HTML can never pair with stale JS); other statics stale-while-revalidate; `/file` images get a bounded LRU. `/ws`, `/offline/*`, `/upload`, `/trigger`, `/export/*`, `/dirs` are NEVER cached. — `test_sw_routes.js`
+Navigation is **network-first** (3 s timeout, cache fallback) because the page compares its own `?v=<rev>` against `hello.rev` and a stale cached `index.html` would loop forever. `?v=`-stamped assets are cache-first-immutable (the URL names exact bytes, so new HTML can never pair with stale JS); other statics stale-while-revalidate; `/file` images get a bounded LRU. `/ws`, `/offline/*`, `/upload`, `/trigger`, `/export/*`, `/dirs`, `/memory` are NEVER cached. — `test_sw_routes.js`
+
+### `[MEMORY-VIEW]` — read-only memory & context inspector
+**L4.** `/memory` (also opened from the rail header or Workspace sheet) reads the derived SQLite freshness/search index via `GET /memory` and canonical Markdown source via `GET /memory/entry`, never mutating memory or sending sheet contents to the model. Third-party skills in trace knowledge chips are tagged `3P` separately from owner skills (`#469`), and `/compact` renders bidirectional `compact_link` navigation rows (`#427`). — `test_memory_sheet.js`, `test_knowledge_step.js`
 
 ---
 

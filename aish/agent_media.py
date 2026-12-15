@@ -77,9 +77,14 @@ def recall_marked(agent: Any, query: str, name: str | None) -> str:
 
     served = _agent.provenance.disarm_markers(agent._recall(query, name))
     key = (query, (name or "").strip())
-    read_outside = _agent.entities.READ_SOMEWHERE_NOTE in served
+    read_outside = (
+        _agent.entities.READ_SOMEWHERE_NOTE in served
+        or _agent.SessionLog.ARCHIVE_OUTSIDE_NOTE in served
+    )
     agent._entity_recall_reads[key] = (
-        agent._entity_recall_reads.get(key, False) or read_outside
+        agent._entity_recall_reads.get(key, False)
+        or read_outside
+        or agent._recall_archive_outside.get(key, False)
     )
     return served
 
@@ -171,17 +176,48 @@ def recall_knowledge(agent: Any, query: str, name: str | None) -> str:
     exclude: set = set()
     if agent.current_session is not None:
         exclude.add(Path(agent.current_session()))
-    return _agent.skills.recall_text(
+    key = (query, (name or "").strip())
+    matched_paths: list[Path] = []
+    archive_outside = False
+
+    def _detail(session: str, q: str) -> str:
+        nonlocal archive_outside
+        target = state_dir / session
+        if target.is_file() and _agent.SessionLog.session_has_outside_content(target):
+            archive_outside = True
+        return _agent.SessionLog.search_excerpts(state_dir, q, session=session)
+
+    import inspect
+
+    recall_fn = _agent.SessionLog.recall_sessions
+    try:
+        accepts_on_paths = "on_paths" in inspect.signature(recall_fn).parameters
+    except (TypeError, ValueError):
+        accepts_on_paths = False
+
+    def _sessions_search(q: str) -> str:
+        if accepts_on_paths:
+            return recall_fn(state_dir, q, exclude=exclude, on_paths=matched_paths.extend)
+        return recall_fn(state_dir, q, exclude=exclude)
+
+    result = _agent.skills.recall_text(
         agent.cwd,
         agent.lessons_path,
         query,
         name=name,
-        sessions_search=lambda q: _agent.SessionLog.recall_sessions(state_dir, q, exclude=exclude),
-        session_detail=lambda session, q: _agent.SessionLog.search_excerpts(
-            state_dir, q, session=session
-        ),
+        sessions_search=_sessions_search,
+        session_detail=_detail,
         semantic=semantic,
     )
+    if archive_outside or (
+        matched_paths
+        and any(_agent.SessionLog.session_has_outside_content(p) for p in matched_paths)
+    ):
+        agent._recall_archive_outside[key] = True
+        banner = _agent.SessionLog.ARCHIVE_OUTSIDE_NOTE
+        if banner not in result:
+            result = banner + result
+    return result
 
 
 def show_video(url: str, caption: str) -> str:

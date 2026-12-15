@@ -759,6 +759,18 @@ TOOL_SCHEMAS: list[dict] = [
                             "Polish inflections included (e.g. 'Ania, Ani, Anią')."
                         ),
                     },
+                    "supersedes": {
+                        "type": "string",
+                        "description": (
+                            "Optional slug of an outdated memory this fact replaces."
+                        ),
+                    },
+                    "verified": {
+                        "type": "string",
+                        "description": (
+                            "YYYY-MM-DD (or 'today') confirming this fact is fresh."
+                        ),
+                    },
                 },
                 "required": ["note"],
             },

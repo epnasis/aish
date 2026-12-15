@@ -341,3 +341,7 @@ never a chat or aish-web, records no admission, and refuses an `--out` inside th
 repository — the results carry his words.
 
 **The tracker's result is a row on the turn it read (2026-10-05, `docs/trace-contract.md` §3.18).** A revision, or a call that failed on a model it named, is written as an `outcome` step in the same conditional append as the records it reports, and drawn on that turn's card live and on replay — unless his next turn began while it was read, when the revision is written without a row rather than with one on the wrong turn. It is not activity, so it never marks a read chat unread. Unchanged, not admitted and no-model-to-run-on draw nothing.
+
+## Compact & Continue (`/compact`, `compaction.py`, #427)
+
+`compaction.compact_chat` distills a long chat's latest `objective`, `plan`, and newest verbatim `(user, assistant)` conclusions within `history_budget // 4` (`build_compact_seed`), creating a linked fresh `SessionLog` (`compact` records `direction: "from"` / `"to"` rendered as `compact_link` navigation rows) while leaving the source log intact and unread-clean (`TestCompaction`).
