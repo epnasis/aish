@@ -138,9 +138,11 @@ check("renderMailSheet groups rows safely using textContent and status chips", (
   });
   const summaryText = mailSummary.children.map((c) => c.textContent).join(" ");
   assert.ok(/LIVE actuation enabled/.test(summaryText));
-  assert.strictEqual(mailList.children.length, 2);
-  const headRow = mailList.children[1].children[0];
+  assert.strictEqual(mailList.children.length, 1);
+  const headRow = mailList.children[0].children[0];
   assert.strictEqual(headRow.children[0].textContent, "Today 12:00  sender@example.com — <img src=x>");
   assert.ok(headRow.children[1].children.some((b) => b.textContent === "SHADOW"));
-  assert.ok(mailList.children[1].children[2].className.includes("warn"));
+  assert.ok(/Dry-run: would label "aish\/bill"/.test(mailList.children[0].children[1].textContent));
+  assert.ok(mailList.children[0].children[2].className.includes("warn"));
+  assert.ok(/Checks: blocked/.test(mailList.children[0].children[2].textContent));
 });

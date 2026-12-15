@@ -20147,13 +20147,34 @@ function mailLineBadges(text) {
   const would = /\bwould:\s*([a-z_]+)/i.exec(text);
   if (would) {
     const disp = would[1].toLowerCase();
+    const label = disp === "expire_after_grace" ? "EXPENDABLE" : disp.replace(/_/g, " ").toUpperCase();
     const cls = disp === "surface" ? "ok" : (disp === "hold" ? "warn" : (disp === "expire_after_grace" ? "bad" : ""));
-    badges.push([disp.replace(/_/g, " ").toUpperCase(), cls]);
+    badges.push([label, cls]);
   }
   if (/\[CLAMPED/i.test(text) || /\[KEEPER-CLAMPED/i.test(text)) {
     badges.push(["CLAMPED", "warn"]);
   }
   return badges;
+}
+
+function humanizeMailLine(text) {
+  let out = String(text || "").trim();
+  const actMatch = /^\[([a-z0-9_-]+)\]\s+([a-z_]+)(?:\s+(\S+))?(?:\s+—\s*(.*))?$/i.exec(out);
+  if (actMatch) {
+    const status = actMatch[1].toLowerCase();
+    const verb = actMatch[2].toLowerCase().replace(/_/g, " ");
+    const target = actMatch[3] || "";
+    const reason = actMatch[4] || "";
+    const prefix = status === "shadow" ? "Dry-run: would" : (status === "executed" || status === "applied" ? "Applied:" : `${status}:`);
+    out = `${prefix} ${verb}${target ? ` "${target}"` : ""}${reason ? ` — ${reason}` : ""}`;
+  }
+  return out
+    .replace(/^reading:\s*/i, "Summary: ")
+    .replace(/^would:\s*/i, "Plan: ")
+    .replace(/^gate:\s*/i, "Checks: ")
+    .replace(/\bexpire_after_grace\b/g, "expendable")
+    .replace(/\bcannot_tell\b/g, "unclear")
+    .replace(/\bsurface\b/g, "keep visible");
 }
 
 function makeMailChip(label, cls) {
@@ -20178,7 +20199,8 @@ function renderMailSheet(data) {
   ));
   const list = $("mail-list");
   list.textContent = "";
-  const lines = (data && data.lines) || [];
+  const rawLines = (data && data.lines) || [];
+  const lines = rawLines.filter((item) => !/^inbox actuation:/i.test(String((item && item.text) || "").trim()));
   if (!lines.length) {
     const empty = document.createElement("div");
     empty.className = "mail-row";
@@ -20209,7 +20231,7 @@ function renderMailSheet(data) {
         currentBadges = null;
         const lineEl = document.createElement("div");
         lineEl.className = `mail-line ${style}`;
-        lineEl.textContent = text;
+        lineEl.textContent = humanizeMailLine(text);
         currentGroup.appendChild(lineEl);
       }
       list.appendChild(currentGroup);
@@ -20222,7 +20244,7 @@ function renderMailSheet(data) {
     }
     const lineEl = document.createElement("div");
     lineEl.className = `mail-line ${style}`;
-    lineEl.textContent = text;
+    lineEl.textContent = humanizeMailLine(text);
     currentGroup.appendChild(lineEl);
   }
 }
