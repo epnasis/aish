@@ -48,6 +48,7 @@ import sys
 import threading
 import time
 import tomllib
+import uuid
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -590,7 +591,7 @@ def run_once(
     sources = [as_source(m) for m in (mailboxes if mailboxes is not None else [mailbox])]
     result = Pass()
     db = maildb.MailDB(state_dir)
-    owner_id = f"pid:{os.getpid()}:{threading.get_ident()}"
+    owner_id = f"worker:{threading.get_ident()}:{uuid.uuid4().hex[:12]}"
     lease_held = False
     if use_lease:
         try:
