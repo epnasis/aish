@@ -73,6 +73,7 @@ from . import (
     learning,
     mailitems,
     mailitemtool,
+    mailwatch,
     notify,
     objective,
     owner_ua,
@@ -1035,6 +1036,7 @@ class WebServer:
         # one that can open the vault, so it exports what the bill notes say.
         self.paynotes: paynotes.Refresher | None = None
         self.paynotes_task: asyncio.Task | None = None
+        self.mailwatch_task: asyncio.Task | None = None
         self.sessions: dict[str, Session] = {}
         # Per-name in-flight cold opens (#178 P1-5): concurrent callers racing
         # on the same name await ONE build instead of each constructing a
@@ -1152,6 +1154,8 @@ class WebServer:
                 busy=lambda: any(s.busy for s in list(self.sessions.values())),
             )
             self.paynotes_task = asyncio.ensure_future(self.paynotes.run())
+        if mailwatch.web_watch_enabled():
+            self.mailwatch_task = asyncio.ensure_future(self._mailwatch_loop())
         # Enforce #455 recursive tree modes off the startup path so uvicorn binds
         # quickly and passes `make ship`'s 10s health check even on large state dirs.
         self.permission_tightener = asyncio.ensure_future(
@@ -1286,6 +1290,67 @@ class WebServer:
             print(f"[resume] {path.name}: could not report the interrupted "
                   f"scheduled run: {exc!r}", file=sys.stderr)
 
+    async def _mailwatch_loop(self) -> None:
+        """Coordinated background mailwatch inside aish-web (#161), gated by
+        `MailDB` single-leader advisory lease + `pass_lock`."""
+        while True:
+            try:
+                await asyncio.sleep(mailwatch.WEB_WATCH_INTERVAL_S)
+                account = os.environ.get("AISH_MAIL_ACCOUNT", "").strip()
+                model_spec = os.environ.get("AISH_MAIL_READER_MODEL", "").strip()
+                if not account or not model_spec:
+                    continue
+
+                def _tick(acct: str = account, mspec: str = model_spec) -> None:
+                    from . import mailactor
+
+                    env, why = mailwatch.account_env(acct)
+                    if env is None:
+                        return
+                    charter = mailwatch.load_reader()
+                    settler = mailwatch.load_settler()
+                    boxes: list[Any] = [mailwatch.GmailSource(mailwatch.GwsMailbox(env))]
+                    owners = {acct.lower()}
+                    for raw_owner in os.environ.get("AISH_MAIL_OWNERS", "").split(","):
+                        clean_owner = raw_owner.strip().lower()
+                        if clean_owner:
+                            owners.add(clean_owner)
+                    wanted_sources = {
+                        s.strip().lower()
+                        for s in os.environ.get("AISH_MAIL_SOURCES", "").split(",")
+                        if s.strip()
+                    }
+                    if "tuta" in wanted_sources:
+                        from . import mailtuta
+
+                        t_env, t_addr = mailwatch.tuta_env()
+                        if t_addr:
+                            owners.add(t_addr.lower())
+                        boxes.append(mailtuta.TutaMailbox(t_env))
+                    actor = mailactor.GwsActor(env) if mailactor.actuation_enabled() else None
+                    with mailwatch.pass_lock(self.state_dir) as held:
+                        if not held:
+                            return
+                        started = time.time()
+                        result = mailwatch.run_once(
+                            mailboxes=boxes,
+                            state_dir=self.state_dir,
+                            owner_addresses=frozenset(owners),
+                            model_spec=mspec,
+                            charter=charter,
+                            settler=settler,
+                            actor=actor,
+                            holds_lock=True,
+                        )
+                        mailwatch.record_health(self.state_dir, result, started)
+                        mailwatch.flush_counters(self.state_dir, result, started)
+
+                await asyncio.to_thread(_tick)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — background mailwatch must never crash web
+                print(f"[mailwatch] background tick failed: {exc!r}", file=sys.stderr)
+
     async def shutdown(self) -> None:
         """Unblock everything so Ctrl-C exits promptly: workers parked on an
         approval slot would otherwise wait forever and keep the interpreter
@@ -1300,6 +1365,8 @@ class WebServer:
             # A read in flight finishes on its own thread; the next start
             # re-reads whatever this run did not get to.
             self.paynotes_task.cancel()
+        if self.mailwatch_task is not None and not self.mailwatch_task.done():
+            self.mailwatch_task.cancel()
         if self.permission_tightener is not None and not self.permission_tightener.done():
             self.permission_tightener.cancel()
         for session in self.sessions.values():

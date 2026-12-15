@@ -42,9 +42,12 @@ import datetime
 import fcntl
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
+import tomllib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,8 +55,10 @@ from typing import Any
 
 from . import (
     atomic_write,
+    mailactor,
     mailbank,
     mailcases,
+    maildb,
     mailgate,
     mailindex,
     mailitems,
@@ -542,6 +547,26 @@ def _collect(
     return parsed, inbox_digests
 
 
+WEB_MAILWATCH_ENV = "AISH_MAILWATCH_IN_WEB"
+WEB_WATCH_INTERVAL_S = 900.0
+
+
+def web_watch_enabled() -> bool:
+    """Return True when `aish-web` should host a coordinated mailwatch loop."""
+    raw = os.environ.get(WEB_MAILWATCH_ENV)
+    if raw is not None:
+        return raw.strip() == "1"
+    cfg_path = paths.config_home() / "config.toml"
+    try:
+        raw_toml = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    mail_cfg = raw_toml.get("mail")
+    if isinstance(mail_cfg, dict):
+        return mail_cfg.get("watch_in_web") is True
+    return False
+
+
 def run_once(
     *,
     mailbox: Any = None,
@@ -556,78 +581,108 @@ def run_once(
     now: Callable[[], float] = time.time,
     settler: roles.Charter | None = None,
     settle_chat: Callable[..., Any] | None = None,
+    actor: mailactor.GwsActor | None = None,
+    use_lease: bool = True,
+    holds_lock: bool = False,
 ) -> Pass:
-    """One shadow pass over every source: list, fetch what is new, index,
-    assess the new inbound, record. One state tree for all of them — the
-    ledger must see every act of his, whichever inbox it is in — and digest
-    dedup absorbs a mail delivered to both.
-
-    Then, when a settlement charter is given (`settle`): the answers open
-    follow-ups rest on that nobody read are read (bounded), and the settlement
-    judge weighs the later mail tied to open items (`mailsettle.settle_pass`)."""
+    """One pass over every source: list, fetch what is new, index, assess,
+    sync `mail.db`, and plan/execute shadow-gated Zone C actions."""
     sources = [as_source(m) for m in (mailboxes if mailboxes is not None else [mailbox])]
     result = Pass()
-    index = mailindex.MailIndex(state_dir)
-    store = mailcases.CaseStore(state_dir)
-    verdicts = mailverdicts.VerdictStore(state_dir)
-    ledger = UnfetchedLedger(state_dir)
-    # Gmail's provider ids are stable, so an id the index holds is that mail.
-    by_pid = {h.provider_id: d for d, h in index.by_digest.items()
-              if h.mailbox == "gmail" and h.provider_id}
-    parsed: list[mailindex.Parsed] = []
-    inbox_digests: list[str] = []
-    for source in sources:
-        sp = result.sources.setdefault(source.name, SourcePass())
-        got, inbox = _collect(source, sp, index=index, by_pid=by_pid, ledger=ledger,
-                              owners=owner_addresses, days=days, limit=limit, now=now())
-        sp.note = source.note()
-        parsed += got
-        inbox_digests += inbox
-        result.listing_ok = result.listing_ok and sp.listing_ok
-        result.listed += sp.listed
-        result.fetched += sp.fetched
-        result.fetch_failed += sum(sp.fetch_failed.values())
-        result.unparseable += sp.unparseable
-    ledger.save()
-    observed = ingest(index, store, parsed)
-    result.new_in_index = len(observed)
-    inbox_headers = [index.get(d) for d in dict.fromkeys(inbox_digests)]
-    copies = mailitems.own_copies(index)
-    assessed: list[dict[str, Any]] = []
-    for header in sorted((h for h in inbox_headers if h is not None), key=lambda h: h.position):
-        if header.direction != "in":
-            continue
-        if header.digest in copies:
-            # His own sent mail, as delivered to his other inbox: the act is
-            # the Gmail original's, and there is nothing to read.
-            result.own_copies += 1
-            continue
-        if verdicts.has(header.digest, model_spec, charter.digest):
-            result.already_recorded += 1
-            continue
+    db = maildb.MailDB(state_dir)
+    owner_id = f"pid:{os.getpid()}:{threading.get_ident()}"
+    lease_held = False
+    if use_lease:
         try:
-            record = assess(
-                index, store, header, charter=charter, model_spec=model_spec, chat=chat,
-                state_dir=state_dir, observation=observed.get(header.digest), now=now(),
-            )
-        except Exception as exc:  # noqa: BLE001 — one mail's failure is its own record
-            record = mailverdicts.error_record(header, charter, model_spec, exc, now())
-        verdicts.write(record)
-        assessed.append(record)
-        result.assessed += 1
-        result.endings[record["ending"]] = result.endings.get(record["ending"], 0) + 1
-    # The amounts a pay-wanted mail names, recorded at ingest from the body in
-    # hand — the bank match reads these, never a body that may be purged.
-    mailbank.record_amounts(state_dir, index, assessed, now=now(), by="ingest")
-    if model_spec:
-        result.reread = reread_blind(state_dir, index=index, store=store, charter=charter,
-                                     model_spec=model_spec, chat=chat, now=now(),
-                                     limit=REREAD_PER_PASS)
-    if settler is not None:
-        settle(state_dir, index=index, store=store, charter=charter, settler=settler,
-               model_spec=model_spec, chat=chat, settle_chat=settle_chat, now=now(),
-               result=result)
-    return result
+            lease_held = db.acquire_lease("mailwatch", owner_id, ttl_s=600.0, now=now())
+        except sqlite3.DatabaseError:
+            db._reset_corrupt(holds_lock=holds_lock)
+            try:
+                lease_held = db.acquire_lease("mailwatch", owner_id, ttl_s=600.0, now=now())
+            except sqlite3.DatabaseError:
+                result.listing_ok = False
+                return result
+        if not lease_held:
+            return result
+    try:
+        index = mailindex.MailIndex(state_dir)
+        store = mailcases.CaseStore(state_dir)
+        verdicts = mailverdicts.VerdictStore(state_dir)
+        ledger = UnfetchedLedger(state_dir)
+        # Gmail's provider ids are stable, so an id the index holds is that mail.
+        by_pid = {h.provider_id: d for d, h in index.by_digest.items()
+                  if h.mailbox == "gmail" and h.provider_id}
+        parsed: list[mailindex.Parsed] = []
+        inbox_digests: list[str] = []
+        for source in sources:
+            sp = result.sources.setdefault(source.name, SourcePass())
+            got, inbox = _collect(source, sp, index=index, by_pid=by_pid, ledger=ledger,
+                                  owners=owner_addresses, days=days, limit=limit, now=now())
+            sp.note = source.note()
+            parsed += got
+            inbox_digests += inbox
+            result.listing_ok = result.listing_ok and sp.listing_ok
+            result.listed += sp.listed
+            result.fetched += sp.fetched
+            result.fetch_failed += sum(sp.fetch_failed.values())
+            result.unparseable += sp.unparseable
+        ledger.save()
+        observed = ingest(index, store, parsed)
+        result.new_in_index = len(observed)
+        inbox_headers = [index.get(d) for d in dict.fromkeys(inbox_digests)]
+        copies = mailitems.own_copies(index)
+        assessed: list[dict[str, Any]] = []
+        for header in sorted(
+            (h for h in inbox_headers if h is not None), key=lambda h: h.position
+        ):
+            if header.direction != "in":
+                continue
+            if header.digest in copies:
+                # His own sent mail, as delivered to his other inbox: the act is
+                # the Gmail original's, and there is nothing to read.
+                result.own_copies += 1
+                continue
+            if verdicts.has(header.digest, model_spec, charter.digest):
+                result.already_recorded += 1
+                continue
+            try:
+                record = assess(
+                    index, store, header, charter=charter, model_spec=model_spec, chat=chat,
+                    state_dir=state_dir, observation=observed.get(header.digest), now=now(),
+                )
+            except Exception as exc:  # noqa: BLE001 — one mail's failure is its own record
+                record = mailverdicts.error_record(header, charter, model_spec, exc, now())
+            verdicts.write(record)
+            assessed.append(record)
+            result.assessed += 1
+            result.endings[record["ending"]] = result.endings.get(record["ending"], 0) + 1
+        # The amounts a pay-wanted mail names, recorded at ingest from the body in
+        # hand — the bank match reads these, never a body that may be purged.
+        mailbank.record_amounts(state_dir, index, assessed, now=now(), by="ingest")
+        if model_spec:
+            result.reread = reread_blind(state_dir, index=index, store=store, charter=charter,
+                                         model_spec=model_spec, chat=chat, now=now(),
+                                         limit=REREAD_PER_PASS)
+        if settler is not None:
+            settle(state_dir, index=index, store=store, charter=charter, settler=settler,
+                   model_spec=model_spec, chat=chat, settle_chat=settle_chat, now=now(),
+                   result=result)
+        labels_by_digest = {item.header.digest: item.labels for item in parsed}
+        db.sync(index=index, store=store, labels_by_digest=labels_by_digest, holds_lock=holds_lock)
+        mailactor.run_actuation(
+            state_dir,
+            actor=actor,
+            index=index,
+            store=store,
+            now=now(),
+            digests=inbox_digests,
+            labels_by_digest=labels_by_digest,
+            holds_lock=holds_lock,
+        )
+        return result
+    finally:
+        if use_lease and lease_held:
+            db.release_lease("mailwatch", owner_id)
 
 
 def _reread_marker(state_dir: os.PathLike | str) -> dict[str, Any]:
@@ -1350,6 +1405,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="run one shadow pass")
     parser.add_argument("--counters", action="store_true",
                         help="print what the verdict store holds; no mail, no model")
+    parser.add_argument("--plan", action="store_true",
+                        help="print shadow-gated Zone C actions & stale cases; writes nothing")
     parser.add_argument("--backfill", type=int, metavar="DAYS", default=0,
                         help="one-time deterministic pass over INBOX and Sent for DAYS: "
                         "index and case observation only, no Reader, no verdict")
@@ -1397,6 +1454,18 @@ def main(argv: list[str] | None = None) -> int:
         print(mailverdicts.render_counters(
             mailverdicts.scan_records(mailverdicts.iter_store(state_dir))))
         return 0
+    if args.plan:
+        ts = time.time()
+        planned = mailactor.plan_actions(state_dir, now=ts, sync=False)
+        stale = mailactor.plan_stale_case_closures(state_dir, now=ts)
+        payload = {
+            "actuation_enabled": mailactor.actuation_enabled(),
+            "stale_autoclose_enabled": mailactor.stale_autoclose_enabled(),
+            "actions": [dataclasses.asdict(a) for a in planned],
+            "stale_cases": stale,
+        }
+        print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
+        return 0
     if args.recheck_tuta_auth:
         return _main_recheck(state_dir, {a.lower() for a in args.owner},
                              args.max or BACKFILL_LIMIT)
@@ -1428,12 +1497,14 @@ def main(argv: list[str] | None = None) -> int:
     wanted = list(dict.fromkeys(args.source or ["gmail"]))
     owners = {a.lower() for a in args.owner}
     mailboxes: list[Any] = []
+    gmail_env: dict[str, str] | None = None
     if "gmail" in wanted:
         env, why = account_env(args.account)
         if env is None:
             log(f"refusing to run: {why}")
             return 2
         owners.add(args.account.lower())
+        gmail_env = env
         mailboxes.append(GmailSource(GwsMailbox(env)))
     if "tuta" in wanted:
         env, address = tuta_env()
@@ -1464,6 +1535,11 @@ def main(argv: list[str] | None = None) -> int:
             log("another pass holds the lock — this one does nothing")
             return 3
         started = time.time()
+        actor = (
+            mailactor.GwsActor(gmail_env)
+            if gmail_env is not None and mailactor.actuation_enabled()
+            else None
+        )
         result = run_once(
             mailboxes=mailboxes,
             state_dir=state_dir,
@@ -1473,6 +1549,8 @@ def main(argv: list[str] | None = None) -> int:
             days=args.days,
             limit=args.max or DEFAULT_MAX,
             settler=settler,
+            actor=actor,
+            holds_lock=True,
         )
         record_health(state_dir, result, started)
         flush_counters(state_dir, result, started)
