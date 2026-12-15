@@ -39,7 +39,8 @@ assert n == 1, 'could not update [project] version in pyproject.toml'
 p.write_text(updated, encoding='utf-8')
 "
 
-git add pyproject.toml
+uv lock
+git add pyproject.toml uv.lock
 git commit -m "release: ${tag}"
 git tag -a "${tag}" -m "aish ${tag}"
 echo "[+] created commit and annotated tag ${tag}"
