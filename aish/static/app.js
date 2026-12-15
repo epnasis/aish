@@ -9810,6 +9810,7 @@ const SLASH_COMMANDS = [
   ["/jobs", "list background jobs"],
   ["/browser", "open a page — or type anything to search — in aish's own browser"],
   ["/browser anon", "the separate profile web searches are read with"],
+  ["/browser take", "take over this chat's paused browser tab to solve 2FA or CAPTCHA"],
   ["/watch", "see the page aish is on in this chat, as it works"],
   ["/chat", "show this chat's log path (copyable)"],
   ["/mic", "test speech recognition (mic diagnostic)"],
@@ -9819,6 +9820,7 @@ const SLASH_COMMANDS = [
   ["/plan", "aish's own plan for the objective — drop a task or ask for a replan"],
   ["/tasks", "your automations — pause, resume, run now or delete one"],
   ["/memory", "inspect saved memories, freshness, entities, skills, and context"],
+  ["/mail", "inspect inbox triage, /mail actions (shadow/live queue), or /mail search <query>"],
   ["/who", "aish's files on people, organisations, accounts and interests"],
   ["/run-now", "run this chat's automation now (or /run-now <id>) — its schedule is unchanged"],
   ["/help", "about aish web"],
@@ -10197,9 +10199,8 @@ function submitCommand() {
 }
 
 // "/session" is the pre-#260 name for "/chat": off the menu, still dispatched.
-// "/runs" (#5 S4) and "/mail" (#142 W5 S1.5) are dispatched only to say they
-// are terminal-only.
-const SLASH_ALL = SLASH_COMMANDS.map(([cmd]) => cmd).concat(["/clear", "/branch", "/dir-add", "/quit", "/exit", "/session", "/runs", "/mail"]);
+// "/runs" (#5 S4) is dispatched only to say it is terminal-only.
+const SLASH_ALL = SLASH_COMMANDS.map(([cmd]) => cmd).concat(["/clear", "/branch", "/dir-add", "/quit", "/exit", "/session", "/runs"]);
 
 function handleSlash(text) {
   let [command, ...rest] = text.split(/\s+/);
@@ -10272,6 +10273,11 @@ function handleSlash(text) {
         openBrowserView(anonAt, "search");
         return true;
       }
+      if (verb === "take" || verb === "handoff") {
+        const takeUrl = arg.slice(verb.length).trim();
+        openBrowserView(takeUrl, "", true);
+        return true;
+      }
       openBrowserView(arg);
       return true;
     }
@@ -10313,10 +10319,24 @@ function handleSlash(text) {
     case "/memory":
       openMemorySheet(arg);
       return true;
-    // The run history (#5 S4) and the inbox assistant's shadow results (#142
-    // W5 S1.5) are the terminal's. Said, not "unknown": the command exists,
-    // and saying where it lives is the answer.
-    case "/runs": case "/mail":
+    case "/mail": {
+      const mailTrimmed = arg.trim();
+      const mailParts = mailTrimmed ? mailTrimmed.split(/\s+/) : [];
+      const mailVerb = (mailParts[0] || "").toLowerCase();
+      if (mailVerb === "actions" || mailVerb === "action") {
+        openMailSheet("actions", "");
+      } else if (mailVerb === "search" || mailVerb === "s") {
+        openMailSheet("search", mailTrimmed.slice(mailParts[0].length).trim());
+      } else if (mailTrimmed && !/^\d+$/.test(mailTrimmed)) {
+        openMailSheet("search", mailTrimmed);
+      } else {
+        openMailSheet("inbox", "", mailTrimmed);
+      }
+      return true;
+    }
+    // The run history (#5 S4) is the terminal's. Said, not "unknown": the
+    // command exists, and saying where it lives is the answer.
+    case "/runs":
       showToast(`${command} is a terminal-only command — run it in aish in a terminal`);
       return true;
     case "/help": openSheet("workspace-sheet"); return true;
@@ -16020,6 +16040,12 @@ function bvEndWatch() {
   send({ type: "browser_watch", action: "stop" });
 }
 
+function takeoverWatchTab() {
+  const watchedUrl = ($("bv-url").value || "").trim();
+  bvEndWatch();
+  openBrowserView(watchedUrl, "", true);
+}
+
 function onBrowserWatch(event) {
   // The session firewall already dropped a frame belonging to another chat;
   // this is the other half — a frame arriving after the sheet was closed, or
@@ -16411,18 +16437,18 @@ function bvLabel(text) {
     : text;
 }
 
-function openBrowserView(url, profile) {
+function openBrowserView(url, profile, useChatTab) {
   // His own browser OUTRANKS a watch, and takes the whole Chrome with it: the
   // server counts the chats whose page this is about to close and says so on
   // the frame (`closed_pages`). Leaving the mode first is what puts the sheet
   // back in its driving shape.
   bvEndWatch();
-  bvProfile = profile === "search" ? "search" : "";
+  bvProfile = useChatTab ? "" : (profile === "search" ? "search" : "");
   openSheet("browser-sheet");
   $("bv-frame").removeAttribute("src");
   bvResetZoom();
   $("bv-url").value = url || "";
-  if (!url) {
+  if (!url && !useChatTab) {
     // An empty browser should INVITE, not present a black rectangle with a
     // line of text under it. It offered exactly ONE page — the last one — which
     // answers "carry on where you left off" and nothing else; ten pages back is
@@ -16438,9 +16464,15 @@ function openBrowserView(url, profile) {
   // on screen and mean opposite things — one carries every session the owner
   // has, the other carries none — so a sign-in typed into the wrong one is a
   // mistake nothing else would reveal.
-  $("bv-status").textContent = bvLabel(`opening ${url}…`);
-  bvSend(Object.assign({ action: "open", url, profile: bvProfile },
-                       bvViewportSize()));
+  const openLabel = useChatTab
+    ? (url ? `taking over ${url}…` : "taking over this chat's tab…")
+    : `opening ${url}…`;
+  $("bv-status").textContent = bvLabel(openLabel);
+  bvSend(Object.assign(
+    { action: "open", url: url || "", profile: bvProfile },
+    useChatTab ? { use_chat_tab: true } : {},
+    bvViewportSize(),
+  ));
 }
 
 /** The SHAPE the remote page should be laid out at: the stage we will show it
@@ -16647,6 +16679,9 @@ function wireBrowserView() {
   $("bv-refresh").addEventListener("click", () =>
     bvSend(Object.assign({ action: "refresh", url: $("bv-url").value.trim() },
                          bvViewportSize())));
+  if ($("bv-takeover")) {
+    $("bv-takeover").addEventListener("click", () => takeoverWatchTab());
+  }
   // A rotation or a keyboard changes the shape of the page we are showing, so
   // the remote page is RE-LAID-OUT rather than the frame being stretched.
   let resizeTimer = null;
@@ -20037,6 +20072,105 @@ if ($("memory-search")) {
   };
 }
 // [MEMORY-VIEW-END]
+
+// [MAIL-VIEW-START]
+let mailMode = "inbox";
+let mailLimit = "";
+let mailTimer = null;
+let mailSeq = 0;
+
+function syncMailPills(mode) {
+  if (!$("mail-filters")) return;
+  for (const pill of $("mail-filters").querySelectorAll(".mem-pill")) {
+    pill.classList.toggle("active", pill.dataset.mode === mode);
+  }
+}
+
+function openMailSheet(mode, initialQuery, limit) {
+  mailMode = mode === "actions" || mode === "search" ? mode : "inbox";
+  mailLimit = limit ? String(limit) : "";
+  $("mail-search").value = String(initialQuery || "");
+  syncMailPills(mailMode);
+  $("mail-summary").textContent = "Loading inbox view…";
+  $("mail-list").textContent = "";
+  openSheet("mail-sheet");
+  loadMailSheet();
+}
+
+async function loadMailSheet() {
+  const seq = ++mailSeq;
+  const q = $("mail-search").value.trim();
+  const mode = (q && mailMode !== "actions") ? "search" : mailMode;
+  syncMailPills(mode);
+  const list = $("mail-list");
+  try {
+    const params = { mode, q };
+    if (mailLimit) params.limit = mailLimit;
+    const res = await fetch(memoryApiUrl("mail", params), { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (seq !== mailSeq) return;
+    renderMailSheet(data);
+  } catch (err) {
+    if (seq !== mailSeq) return;
+    $("mail-summary").textContent = `Could not load /mail (${err.message || err})`;
+    list.textContent = "";
+  }
+}
+
+function renderMailSheet(data) {
+  const actLabel = data && data.actuation_enabled ? "LIVE actuation enabled" : "shadow dry-run";
+  const closeLabel = data && data.stale_autoclose ? "auto-close stale on" : "auto-close stale off";
+  const modeLabel = (data && data.mode) || mailMode;
+  $("mail-summary").textContent = `mode: ${modeLabel} · ${actLabel} · ${closeLabel}`;
+  const list = $("mail-list");
+  list.textContent = "";
+  const lines = (data && data.lines) || [];
+  if (!lines.length) {
+    const empty = document.createElement("div");
+    empty.className = "mail-row";
+    empty.textContent = "No inbox records yet.";
+    list.appendChild(empty);
+    return;
+  }
+  let currentGroup = null;
+  for (const item of lines) {
+    const style = (item && item.style) || "body";
+    const text = (item && item.text) || "";
+    if (style === "head" || !currentGroup) {
+      currentGroup = document.createElement("div");
+      currentGroup.className = "mail-row";
+      list.appendChild(currentGroup);
+    }
+    const lineEl = document.createElement("div");
+    lineEl.className = style === "head" ? "mail-head" : `mail-line ${style}`;
+    lineEl.textContent = text;
+    currentGroup.appendChild(lineEl);
+  }
+}
+
+if ($("ws-mail")) $("ws-mail").onclick = () => openMailSheet("inbox", "");
+if ($("ws-mail-actions")) $("ws-mail-actions").onclick = () => openMailSheet("actions", "");
+if ($("mail-filters")) {
+  $("mail-filters").onclick = (e) => {
+    const pill = e.target.closest(".mem-pill");
+    if (!pill || !pill.dataset.mode) return;
+    mailMode = pill.dataset.mode;
+    if (mailMode !== "search") $("mail-search").value = "";
+    syncMailPills(mailMode);
+    loadMailSheet();
+  };
+}
+if ($("mail-search")) {
+  $("mail-search").oninput = () => {
+    clearTimeout(mailTimer);
+    mailTimer = setTimeout(() => {
+      if ($("mail-search").value.trim() && mailMode === "inbox") mailMode = "search";
+      loadMailSheet();
+    }, 150);
+  };
+}
+// [MAIL-VIEW-END]
 
 // ---- rendering the list --------------------------------------------------
 function railSection(label, sessions, current, unreadState) {

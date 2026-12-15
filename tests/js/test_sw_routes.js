@@ -70,7 +70,7 @@ check("a navigation is network-first", () => {
 
 check("live data endpoints are never cached", () => {
   for (const p of ["/ws", "/offline/index", "/offline/session", "/upload", "/trigger",
-                   "/export/session", "/export/answer", "/dirs", "/memory"]) {
+                   "/export/session", "/export/answer", "/dirs", "/memory", "/mail"]) {
     assert.strictEqual(route(`https://aish.example${p}`), "pass", p);
     assert.strictEqual(route(`https://aish.example/preview${p}`, { scope: SUB }), "pass", p);
   }

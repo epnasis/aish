@@ -10742,6 +10742,7 @@ class TestBrowserView:
             return ["x.pl"]
 
         monkeypatch.setattr(browser_module, "view_open", view_open)
+        monkeypatch.setattr(browser_module, "view_close", lambda: [])
         monkeypatch.setattr(browser_module, "view_act", view_act)
         monkeypatch.setattr(browser_module, "view_close", view_close)
         # Every interaction now leaves a watcher looking for late arrivals. The
@@ -12250,3 +12251,121 @@ class TestWhoSlash:
             answer = recv_until(ws, "who_list")
             assert "From you:\n- his word" in answer["text"]
         assert chat.calls == []
+
+
+class TestMailRouteAndBrowserTakeover:
+    """Web UI /mail route and watch -> driving tab takeover (`use_chat_tab`)."""
+
+    def test_mail_route_requires_token_and_serves_modes(self, app_env, monkeypatch):
+        from aish import mailactor, maildb, mailindex, mailverdicts
+
+        client, _ = make_client(app_env, [])
+        state_dir = app_env["state_dir"]
+        digest = "a" * 64
+        header = mailindex.Header(
+            digest=digest,
+            message_id="<msg1@example.com>",
+            in_reply_to=(),
+            references=(),
+            subject="Your invoice is ready",
+            from_value="Billing <billing@example.com>",
+            from_addr="billing@example.com",
+            to=("owner@example.org",),
+            cc=(),
+            at=1_700_000_000.0,
+            at_source="provider",
+            date_header="Tue, 14 Nov 2023 22:13:20 +0000",
+            direction="in",
+        )
+        mailindex.MailIndex(state_dir).add(header, "Invoice due")
+        mailverdicts.VerdictStore(state_dir).write(
+            {
+                "kind": "mail_verdict",
+                "mail": digest,
+                "provider_id": "m1",
+                "at": 1_700_000_000.0,
+                "recorded_at": 1_700_000_100.0,
+                "model": "qwen",
+                "ending": "ok",
+                "verdict": {
+                    "kind": "bill",
+                    "meaning": "Invoice due next week",
+                    "disposition": "keep",
+                    "wanted": "pay",
+                },
+            }
+        )
+        db = maildb.MailDB(state_dir)
+        db.record_actions(
+            [
+                {
+                    "action": "label",
+                    "provider_id": "m1",
+                    "digest": digest,
+                    "status": "shadow",
+                    "reason": "would label aish/bill",
+                    "label_name": mailactor.LABEL_BILL,
+                }
+            ]
+        )
+        monkeypatch.setattr(mailactor, "actuation_enabled", lambda: False)
+
+        with client:
+            assert client.get("/mail", params={"token": "wrong"}).status_code == 403
+            inbox_resp = client.get("/mail", params={"mode": "inbox"})
+            assert inbox_resp.status_code == 200
+            inbox_data = inbox_resp.json()
+            assert inbox_data["mode"] == "inbox"
+            assert inbox_data["actuation_enabled"] is False
+            assert any("Your invoice is ready" in row["text"] for row in inbox_data["lines"])
+
+            actions_resp = client.get("/mail", params={"mode": "actions"})
+            assert actions_resp.status_code == 200
+            actions_data = actions_resp.json()
+            assert actions_data["mode"] == "actions"
+            assert any("[shadow] label" in row["text"] for row in actions_data["lines"])
+
+            search_resp = client.get("/mail", params={"mode": "search", "q": ""})
+            assert search_resp.status_code == 200
+            lines = search_resp.json()["lines"]
+            assert any("search phrase" in row["text"].lower() for row in lines)
+
+    def test_use_chat_tab_resolves_session_browse_key_or_errors_cleanly(self, app_env, monkeypatch):
+        from aish import browser as browser_module
+
+        calls = []
+
+        def view_open(url, width=None, height=None, cold=False, handoff_key=""):
+            calls.append((url, cold, handoff_key))
+            return browser_module.Frame(
+                jpeg=b"\xff\xd8jpeg",
+                url=url or "https://bank.example/2fa",
+                title="Bank 2FA",
+            )
+
+        monkeypatch.setattr(browser_module, "view_open", view_open)
+        monkeypatch.setattr(browser_module, "view_close", lambda: [])
+        monkeypatch.setattr(
+            browser_module,
+            "view_activity",
+            lambda: {"gen": -1, "nav": 0, "quiet": 9_999, "ready": True},
+        )
+        client, _ = make_client(app_env, [])
+        with client, connected(client) as (ws, hello, _):
+            sess = client.app.state.server.sessions[hello["session"]]
+            monkeypatch.setattr(sess.agent._browse_view, "key", "")
+            ws.send_json(
+                {"type": "browser_view", "action": "open", "url": "", "use_chat_tab": True}
+            )
+            err = recv_until(ws, "browser_view")
+            assert err["action"] == "error"
+            assert "no active browser tab" in err["error"].lower()
+
+            monkeypatch.setattr(sess.agent._browse_view, "key", "chat-tab-key-42")
+            ws.send_json(
+                {"type": "browser_view", "action": "open", "url": "", "use_chat_tab": True}
+            )
+            frame = recv_until(ws, "browser_view")
+            assert frame["action"] == "frame"
+            assert frame["url"] == "https://bank.example/2fa"
+        assert calls == [("", False, "chat-tab-key-42")]
