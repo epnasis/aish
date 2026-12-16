@@ -87,6 +87,14 @@ class FakePluginConfinement(FakeConfinement):
         env = sandbox.clean_env(str(self.prepared["scratch"]))
         os.makedirs(env["TMPDIR"], exist_ok=True)
         os.makedirs(env["XDG_CACHE_HOME"], exist_ok=True)
+        path_val = sandbox._augmented_plugin_path(env.get("PATH"))
+        venv_dir = self.prepared.get("venv_dir")
+        if venv_dir:
+            venv_bin = os.path.join(str(venv_dir), "bin")
+            if os.path.isdir(venv_bin):
+                path_val = os.pathsep.join([venv_bin, path_val])
+        env["PATH"] = path_val
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         if env_overrides:
             env.update(env_overrides)
         return argv_list, env
@@ -149,12 +157,18 @@ class PassThroughSandbox:
         *,
         cwd="",
         downloads_dir="",
+        state_dir="",
+        state_dir_writable=True,
         read_paths=(),
+        read_literals=(),
+        exempt_sensitive_literals=(),
         write_paths=(),
         protected=(),
         sealed=(),
         allow_network=False,
         exec_literals=(),
+        venv_dir="",
+        path_env=None,
         cache=False,
     ):
         prepared = {
@@ -162,12 +176,17 @@ class PassThroughSandbox:
             "scratch": scratch,
             "cwd": cwd,
             "downloads_dir": downloads_dir,
+            "state_dir": state_dir,
+            "state_dir_writable": state_dir_writable,
             "read_paths": list(read_paths),
+            "read_literals": list(read_literals),
+            "exempt_sensitive_literals": list(exempt_sensitive_literals),
             "write_paths": list(write_paths),
             "protected": list(protected),
             "sealed": list(sealed),
             "allow_network": allow_network,
             "exec_literals": list(exec_literals),
+            "venv_dir": venv_dir,
             "cache": cache,
         }
         self.plugin_prepared.append(prepared)

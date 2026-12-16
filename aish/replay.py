@@ -69,12 +69,13 @@ STILL_SHARED = (
 )
 #: Top-level keys, each with the keys its table may hold (empty = not checked).
 _SCENARIO_KEYS: dict[str, set[str]] = {
-    "name": set(), "kind": set(), "description": set(), "model": set(), "runs": set(),
-    "timeout_s": set(), "max_steps": set(), "num_ctx": set(), "source": set(), "turns": set(),
-    "env": set(),
+    "name": set(), "kind": set(), "origin": set(), "description": set(), "model": set(),
+    "runs": set(), "timeout_s": set(), "max_steps": set(), "num_ctx": set(), "source": set(),
+    "turns": set(), "env": set(),
     "corpus": {"tools", "overlays"}, "cards": {"approve_commands", "approve_tools", "comment"},
     "checks": {"use", "target"}, "candidate": {"overlays"},
 }
+_ORIGINS = ("user", "schedule", "email", "webhook")
 
 
 class ReplayError(Exception):
@@ -119,6 +120,7 @@ class Scenario:
     num_ctx: int | None = None
     source: dict = field(default_factory=dict)
     kind: str = "fix"
+    origin: str = "user"
     #: `[[cards.comment]]`: cards answered with the owner's comment, in order.
     comment_rules: list[dict] = field(default_factory=list)
 
@@ -254,6 +256,10 @@ def load_scenario(directory: Path) -> Scenario:
     if kind not in SCENARIO_KINDS:
         raise ReplayError(f"unknown scenario kind {kind!r}: kind is \"fix\" (the default) or "
                           "\"guard\"")
+    origin = str(data.get("origin") or "user")
+    if origin not in _ORIGINS:
+        expected = ", ".join(_ORIGINS)
+        raise ReplayError(f"unknown scenario origin {origin!r}: expected one of {expected}")
     turns = [Turn(str(t["text"]), bool(t.get("stand_in")), str(t.get("note") or ""))
              for t in data.get("turns") or []]
     if not turns:
@@ -300,7 +306,7 @@ def load_scenario(directory: Path) -> Scenario:
         env=env, checks={n: available[n] for n in names}, targets=targets,
         overlays=overlays, shared_overlays=shared,
         max_steps=data.get("max_steps"), num_ctx=data.get("num_ctx"),
-        source=dict(data.get("source") or {}), kind=kind,
+        source=dict(data.get("source") or {}), kind=kind, origin=origin,
         comment_rules=_comment_rules(cards.get("comment")),
     )
 
@@ -494,7 +500,8 @@ def _one_run(scenario: Scenario, arm: Arm, run_dir: Path, snapshot: Path,
     allow = run_dir / "allow.txt"
     allow.write_text("", encoding="utf-8")  # the card policy, not his allowlist, decides
     spec = {
-        "model": scenario.model, "turns": [t.text for t in scenario.turns],
+        "model": scenario.model, "origin": scenario.origin,
+        "turns": [t.text for t in scenario.turns],
         "approve_commands": scenario.approve_commands, "approve_tools": scenario.approve_tools,
         "comment_rules": scenario.comment_rules,
         "max_steps": scenario.max_steps, "num_ctx": scenario.num_ctx,
@@ -567,6 +574,14 @@ def read_run(run_dir: Path, arm: str, n: int, checks: dict[str, CheckFn]) -> Run
     elif not any(e.get("type") == "end" for e in events):
         problem = "driver did not finish every turn"
     sessions = sorted((run_dir / "state").glob("session-*.jsonl"))
+    session_event = next((e for e in events if e.get("type") == "session"), None)
+    if len(sessions) > 1 and session_event and session_event.get("session"):
+        name = str(session_event["session"])
+        for candidate in (name, f"{name}.jsonl"):
+            named = run_dir / "state" / candidate
+            if named.is_file():
+                sessions = [named]
+                break
     if len(sessions) != 1:
         problem = problem or f"{len(sessions)} session logs in the run's state dir"
         verdicts = [Verdict(name, None, "no single session log to read") for name in checks]

@@ -9077,9 +9077,15 @@ class Agent:
                     step["page_links"] = keys
         _scrub_page_console(step)
         if not ok and self._run_meta is None:
-            # Non-run_command failure (a read_url/web_search error, a gate
-            # refusal): carry the message so the trace can explain what broke.
-            step["error"] = result[:STEP_OUTPUT_CAP]
+            # Non-run_command failure (a read_url/web_search/plugin error): keep
+            # both head and tail when over the cap so trailing `[aish: sandbox blocked:]`
+            # notes survive in trace logs (`claude-max` carries no `role="tool"`).
+            if len(result) <= STEP_OUTPUT_CAP:
+                step["error"] = result
+            else:
+                tail = min(1500, STEP_OUTPUT_CAP // 4)
+                head = STEP_OUTPUT_CAP - tail - 7
+                step["error"] = result[:head] + "\n…\n" + result[-tail:]
         if self._run_meta is not None:  # run_command: command, decision, output
             step.update(self._run_meta)
             self._run_meta = None
@@ -10047,6 +10053,8 @@ class Agent:
             store_dir=self.tool_output_dir,
             extra_env=self.plugin_env or None,
             downloads_dir=self.tool_downloads_dir,
+            state_dir=tool_plugins.tool_state_dir(tool, self.state_dir),
+            media_dir=(Path(self.state_dir) / "media") if self.state_dir else None,
             sandbox_runner=self._sandbox(),
             scratch=self.scratch_dir,
             protected=protected,
@@ -13574,6 +13582,7 @@ class Agent:
                 self.cwd,
                 sandbox_runner=self._sandbox(),
                 scratch=self.scratch_dir,
+                state_dir=tool_plugins.tool_state_dir(tool, self.state_dir),
                 protected=protected,
                 sealed=sealed,
             )

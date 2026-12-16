@@ -336,17 +336,177 @@ def _python_install_prefixes(exec_literals: Iterable[str]) -> tuple[str, ...]:
     prefixes: list[str] = []
     for raw in exec_literals:
         p = Path(_real(raw))
-        if not p.name.startswith("python") or p.parent.name != "bin":
+        prefix = ""
+        for fw in ("Python.framework", "Python3.framework"):
+            if fw in p.parts:
+                idx = p.parts.index(fw)
+                # .../Python.framework/Versions/<ver>/...
+                if idx + 2 < len(p.parts) and p.parts[idx + 1] == "Versions":
+                    prefix = _real(Path(*p.parts[: idx + 3]))
+                    break
+        if not prefix and p.name.lower().startswith("python") and p.parent.name == "bin":
+            prefix = _real(p.parent.parent)
+        if not prefix:
             continue
-        prefix = _real(p.parent.parent)
         # Never open /, /Users, /Volumes, or $HOME itself as a readable prefix.
         if prefix in ("/", "/Users", "/Volumes") or (owner_home + "/").startswith(
             prefix.rstrip("/") + "/"
         ):
             continue
-        if (Path(prefix) / "lib").is_dir():
+        if (Path(prefix) / "lib").is_dir() or (Path(prefix) / "Headers").is_dir():
             prefixes.append(prefix)
     return tuple(dict.fromkeys(prefixes))
+
+
+_PLUGIN_FALLBACK_BIN_DIRS = (
+    os.path.join("~", ".local", "bin"),
+    "/opt/homebrew/bin",
+)
+
+
+def _augmented_plugin_path(path_env: str | None = None) -> str:
+    """Ensure `~/.local/bin` and `/opt/homebrew/bin` sit ahead of `/usr/bin`.
+
+    Entries already before `/usr/bin` keep priority; fallback dirs are inserted
+    immediately before `/usr/bin` (and moved if they sat after it) so Apple's
+    `/usr/bin/python3` xcrun stub never shadows the owner's Python.
+    """
+    base = os.environ.get("PATH", "") if path_env is None else path_env
+    existing = [p for p in base.split(os.pathsep) if p]
+    fallbacks = [
+        os.path.expanduser(raw)
+        for raw in _PLUGIN_FALLBACK_BIN_DIRS
+        if os.path.isdir(os.path.expanduser(raw))
+    ]
+    fallback_set = set(fallbacks)
+    if "/usr/bin" not in existing:
+        head = [p for p in existing if p not in fallback_set]
+        seen = set(head)
+        for cand in fallbacks:
+            if cand not in seen:
+                head.append(cand)
+                seen.add(cand)
+        return os.pathsep.join(head)
+    usr_idx = existing.index("/usr/bin")
+    before = existing[:usr_idx]
+    after = [p for p in existing[usr_idx:] if p not in fallback_set]
+    before_set = set(before)
+    inserted = [cand for cand in fallbacks if cand not in before_set]
+    return os.pathsep.join([*before, *inserted, *after])
+
+
+def _shebang_program(exe: str) -> tuple[str, bool]:
+    """Return (resolved_program, is_env_lookup) from a script's `#!` line."""
+    try:
+        with open(exe, "rb") as fh:
+            head = fh.read(512)
+    except OSError:
+        return "", False
+    if not head.startswith(b"#!"):
+        return "", False
+    first_line = head.splitlines()[0][2:].decode("utf-8", "replace").strip()
+    if not first_line:
+        return "", False
+    try:
+        tokens = shlex.split(first_line)
+    except ValueError:
+        tokens = first_line.split()
+    if not tokens:
+        return "", False
+    if os.path.basename(tokens[0]) != "env":
+        return tokens[0], False
+    for tok in tokens[1:]:
+        if tok == "-S" or tok.startswith("-"):
+            continue
+        if "=" in tok and not tok.startswith("/"):
+            continue
+        return tok, True
+    return "", False
+
+
+def resolve_plugin_runtime(
+    exec_literals: Iterable[str],
+    *,
+    venv_dir: str = "",
+    path_env: str | None = None,
+) -> tuple[
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    str,
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    """Resolve interpreter, prefix, and static venv boundaries for a plugin.
+
+    Returns ``(extra_exec, extra_read, extra_map, interpreter, extra_bin_dirs, extra_ca)``.
+    Raises ``ValueError`` when a declared ``venv_dir`` cannot be safely located.
+    """
+    from . import skill_env
+
+    search_path = _augmented_plugin_path(path_env)
+    extra_exec: list[str] = []
+    extra_read: list[str] = []
+    extra_map: list[str] = []
+    extra_bin_dirs: list[str] = []
+    extra_ca: list[str] = []
+    interpreter = ""
+
+    if venv_dir:
+        loc = skill_env.locate_venv(Path(venv_dir))
+        if loc is None:
+            raise ValueError(f"plugin venv not found at {venv_dir}")
+        if isinstance(loc, str):
+            raise ValueError(loc)
+        venv_real = _real(loc.dir)
+        venv_bin = _real(Path(loc.dir) / "bin")
+        extra_exec.append(loc.interpreter)
+        if os.path.isdir(venv_bin):
+            extra_bin_dirs.append(venv_bin)
+        extra_read.extend([venv_real, loc.prefix])
+        extra_map.extend([venv_real, loc.prefix])
+        for ca in Path(venv_real).glob("lib/python*/site-packages/certifi/cacert.pem"):
+            if ca.is_file():
+                extra_ca.append(_real(ca))
+        interpreter = loc.interpreter
+
+    py_bins: list[str] = []
+    for exe in exec_literals:
+        prog, is_env = _shebang_program(exe)
+        if not prog:
+            continue
+        if is_env and "/" not in prog:
+            found = shutil.which(prog, path=search_path)
+        elif os.path.isabs(prog):
+            found = prog
+        else:
+            continue
+        if not found or not os.path.exists(found):
+            continue
+        real_prog = _real(found)
+        if _is_privileged(real_prog):
+            continue
+        extra_exec.append(real_prog)
+        if real_prog != found:
+            extra_exec.append(found)
+        if os.path.basename(real_prog).lower().startswith("python"):
+            py_bins.append(real_prog)
+            if not interpreter:
+                interpreter = real_prog
+
+    if py_bins:
+        prefixes = _python_install_prefixes(py_bins)
+        extra_read.extend(prefixes)
+        extra_map.extend(prefixes)
+
+    return (
+        tuple(dict.fromkeys(extra_exec)),
+        tuple(dict.fromkeys(extra_read)),
+        tuple(dict.fromkeys(extra_map)),
+        interpreter,
+        tuple(dict.fromkeys(extra_bin_dirs)),
+        tuple(dict.fromkeys(extra_ca)),
+    )
 
 
 def workspace_policy(paths: WorkspacePaths, exec_list: Iterable[str]) -> SandboxPolicy:
@@ -597,13 +757,33 @@ class SandboxPolicy:
     exec_trees: tuple[str, ...] = ()
     map_trees: tuple[str, ...] = MAPPABLE
     write_trees: tuple[str, ...] = ()
+    deny_write_trees: tuple[str, ...] = ()
     read_trees: tuple[str, ...] = ()
     read_literals: tuple[str, ...] = ()
     protected_trees: tuple[str, ...] = ()
     sealed_trees: tuple[str, ...] = ()
     closed_read_trees: tuple[str, ...] = CLOSED_TO_READ
     deny_sensitive: bool = True
+    exempt_sensitive_literals: tuple[str, ...] = ()
     allow_network: bool = False
+    network_mode: str = ""
+
+
+def _normalize_network_mode(value: bool | str) -> str:
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("localhost", "loopback"):
+            return "localhost"
+        if lowered in ("yes", "true", "1"):
+            return "yes"
+        return "no"
+    return "yes" if value else "no"
+
+
+def _policy_network_mode(policy: SandboxPolicy) -> str:
+    if policy.network_mode:
+        return _normalize_network_mode(policy.network_mode)
+    return "yes" if policy.allow_network else "no"
 
 
 @runtime_checkable
@@ -648,12 +828,18 @@ class SandboxBackend(Protocol):
         *,
         cwd: os.PathLike | str = "",
         downloads_dir: os.PathLike | str = "",
+        state_dir: os.PathLike | str = "",
+        state_dir_writable: bool = True,
         read_paths: Iterable[os.PathLike | str] = (),
+        read_literals: Iterable[os.PathLike | str] = (),
+        exempt_sensitive_literals: Iterable[os.PathLike | str] = (),
         write_paths: Iterable[os.PathLike | str] = (),
         protected: Iterable[os.PathLike | str] = (),
         sealed: Iterable[os.PathLike | str] = (),
-        allow_network: bool = False,
+        allow_network: bool | str = False,
         exec_literals: Iterable[os.PathLike | str] = (),
+        venv_dir: os.PathLike | str = "",
+        path_env: str | None = None,
         cache: bool = False,
     ) -> PluginConfinement | Unavailable: ...
 
@@ -706,6 +892,35 @@ def render_policy(policy: SandboxPolicy) -> str:
         # writing escape sequences into another session (2026-10-26).
         + ' (regex #"^/dev/fd/[0-9]+$"))'
     )
+    if policy.tier == "plugin" and policy.protected_trees:
+        lines.append(
+            "(deny file-write* "
+            + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.protected_trees))
+            + f" {tag})"
+        )
+        write_inside = [
+            p
+            for p in write_trees
+            if any(p.startswith(q.rstrip("/") + "/") for q in policy.protected_trees)
+        ]
+        if write_inside:
+            lines.append(
+                "(allow file-write* "
+                + " ".join(f"(subpath {s(p)})" for p in write_inside)
+                + ")"
+            )
+    if policy.deny_write_trees:
+        lines.append(
+            "(deny file-write* "
+            + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.deny_write_trees))
+            + f" {tag})"
+        )
+    if policy.deny_sensitive and policy.tier == "plugin":
+        lines.append(
+            "(deny file-write* "
+            + " ".join(f'(regex #"{r}")' for r in sensitive_regexes())
+            + f" {tag})"
+        )
 
     lines.append(
         "(deny file-read* "
@@ -722,36 +937,56 @@ def render_policy(policy: SandboxPolicy) -> str:
             + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.protected_trees))
             + f" {tag})"
         )
-        inside = [
+        inside_trees = [
             p for p in reopened
             if any(p == q or p.startswith(q.rstrip("/") + "/") for q in policy.protected_trees)
         ]
-        if inside:
-            lines.append(
-                "(allow file-read* " + " ".join(f"(subpath {s(p)})" for p in inside) + ")"
-            )
-    if policy.sealed_trees:
-        lines.append(
-            "(deny file-read* "
-            + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.sealed_trees))
-            + f" {tag})"
-        )
+        inside_literals = [
+            p for p in dict.fromkeys(policy.read_literals)
+            if any(p == q or p.startswith(q.rstrip("/") + "/") for q in policy.protected_trees)
+        ]
+        if inside_trees or inside_literals:
+            reopen_terms = [f"(subpath {s(p)})" for p in inside_trees]
+            reopen_terms.extend(f"(literal {s(p)})" for p in inside_literals)
+            lines.append("(allow file-read* " + " ".join(reopen_terms) + ")")
     if policy.deny_sensitive:
         lines.append(
             "(deny file-read* "
             + " ".join(f'(regex #"{r}")' for r in sensitive_regexes())
             + f" {tag})"
         )
+    net_mode = _policy_network_mode(policy)
+    sensitive_exempt = list(dict.fromkeys(policy.exempt_sensitive_literals))
+    if net_mode == "yes":
+        # Public macOS root CA bundle used by Python's OpenSSL; never private keys.
+        sensitive_exempt.append("/private/etc/ssl/cert.pem")
+    if sensitive_exempt:
+        lines.append(
+            "(allow file-read* "
+            + " ".join(f"(literal {s(p)})" for p in dict.fromkeys(sensitive_exempt))
+            + ")"
+        )
+    if policy.sealed_trees:
+        lines.append(
+            "(deny file-read* "
+            + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.sealed_trees))
+            + f" {tag})"
+        )
     # stat() anywhere: getcwd and realpath walk parents, and ls -l checks size.
     lines.append("(allow file-read-metadata)")
 
-    if not policy.allow_network:
+    if net_mode == "no":
         lines.append(f"(deny network* {tag})")
+    elif net_mode == "localhost":
+        lines.append(f"(deny network* {tag})")
+        lines.append("(allow system-socket)")
+        lines.append('(allow network-outbound (remote ip "localhost:*"))')
+        lines.append('(allow network-inbound (local ip "localhost:*"))')
     lines.append(f"(deny appleevent-send {tag})")
     lines.append(f"(deny mach-lookup {tag})")
     mach = (
         (*MACH_SERVICES, *NETWORK_MACH_SERVICES)
-        if policy.allow_network
+        if net_mode == "yes"
         else MACH_SERVICES
     )
     lines.append(
@@ -1022,12 +1257,21 @@ class PluginPaths:
     scratch: str
     cwd: str = ""
     downloads_dir: str = ""
+    state_dir: str = ""
+    state_dir_writable: bool = True
     read_paths: tuple[str, ...] = ()
+    read_literals: tuple[str, ...] = ()
+    exempt_sensitive_literals: tuple[str, ...] = ()
     write_paths: tuple[str, ...] = ()
     protected: tuple[str, ...] = ()
     sealed: tuple[str, ...] = ()
     exec_literals: tuple[str, ...] = ()
-    allow_network: bool = False
+    extra_read_trees: tuple[str, ...] = ()
+    extra_map_trees: tuple[str, ...] = ()
+    extra_bin_dirs: tuple[str, ...] = ()
+    venv_dir: str = ""
+    interpreter: str = ""
+    allow_network: bool | str = False
 
 
 def plugin_paths(
@@ -1036,24 +1280,50 @@ def plugin_paths(
     *,
     cwd: os.PathLike | str = "",
     downloads_dir: os.PathLike | str = "",
+    state_dir: os.PathLike | str = "",
+    state_dir_writable: bool = True,
     read_paths: Iterable[os.PathLike | str] = (),
+    read_literals: Iterable[os.PathLike | str] = (),
+    exempt_sensitive_literals: Iterable[os.PathLike | str] = (),
     write_paths: Iterable[os.PathLike | str] = (),
     protected: Iterable[os.PathLike | str] = (),
     sealed: Iterable[os.PathLike | str] = (),
     exec_literals: Iterable[os.PathLike | str] = (),
-    allow_network: bool = False,
+    extra_read_trees: Iterable[os.PathLike | str] = (),
+    extra_map_trees: Iterable[os.PathLike | str] = (),
+    extra_bin_dirs: Iterable[os.PathLike | str] = (),
+    venv_dir: os.PathLike | str = "",
+    interpreter: str = "",
+    allow_network: bool | str = False,
 ) -> PluginPaths:
+    net: bool | str
+    if isinstance(allow_network, str):
+        mode = _normalize_network_mode(allow_network)
+        net = "localhost" if mode == "localhost" else (mode == "yes")
+    else:
+        net = bool(allow_network)
     return PluginPaths(
         tool_dir=_real(tool_dir),
         scratch=_real(scratch),
         cwd=_real(cwd) if cwd else "",
         downloads_dir=_real(downloads_dir) if downloads_dir else "",
+        state_dir=_real(state_dir) if state_dir else "",
+        state_dir_writable=bool(state_dir_writable),
         read_paths=tuple(dict.fromkeys(_real(p) for p in read_paths if p)),
+        read_literals=tuple(dict.fromkeys(_real(p) for p in read_literals if p)),
+        exempt_sensitive_literals=tuple(
+            dict.fromkeys(_real(p) for p in exempt_sensitive_literals if p)
+        ),
         write_paths=tuple(dict.fromkeys(_real(p) for p in write_paths if p)),
         protected=tuple(dict.fromkeys(_real(p) for p in protected if p)),
         sealed=tuple(dict.fromkeys(_real(p) for p in sealed if p)),
         exec_literals=tuple(dict.fromkeys(_real(p) for p in exec_literals if p)),
-        allow_network=bool(allow_network),
+        extra_read_trees=tuple(dict.fromkeys(_real(p) for p in extra_read_trees if p)),
+        extra_map_trees=tuple(dict.fromkeys(_real(p) for p in extra_map_trees if p)),
+        extra_bin_dirs=tuple(dict.fromkeys(_real(p) for p in extra_bin_dirs if p)),
+        venv_dir=_real(venv_dir) if venv_dir else "",
+        interpreter=_real(interpreter) if interpreter else "",
+        allow_network=net,
     )
 
 
@@ -1064,14 +1334,27 @@ def plugin_policy(paths: PluginPaths) -> SandboxPolicy:
         read_trees.append(paths.cwd)
     if paths.downloads_dir:
         read_trees.append(paths.downloads_dir)
+    if paths.state_dir:
+        read_trees.append(paths.state_dir)
     read_trees.extend(paths.read_paths)
     read_trees.extend(paths.write_paths)
+    read_trees.extend(paths.extra_read_trees)
     write_trees: list[str] = [paths.scratch]
     if paths.downloads_dir:
         write_trees.append(paths.downloads_dir)
+    if paths.state_dir and paths.state_dir_writable:
+        write_trees.append(paths.state_dir)
     write_trees.extend(paths.write_paths)
+    # Protected trees (state_home()) are denied BEFORE write_inside is reopened
+    # in render_policy so scratch, tool-downloads, and AISH_TOOL_STATE_DIR stay
+    # writable even though they live under state_home(); sealed subtrees and
+    # code trees remain denied afterward.
+    deny_write_trees: list[str] = [*paths.sealed, paths.tool_dir]
+    if paths.venv_dir:
+        deny_write_trees.append(paths.venv_dir)
     exec_trees = (*PLUGIN_EXEC_TREES, paths.tool_dir)
-    map_trees = (*PLUGIN_MAP_TREES, paths.tool_dir)
+    map_trees = (*PLUGIN_MAP_TREES, paths.tool_dir, *paths.extra_map_trees)
+    net_mode = _normalize_network_mode(paths.allow_network)
     return SandboxPolicy(
         tier="plugin",
         scratch=paths.scratch,
@@ -1079,10 +1362,14 @@ def plugin_policy(paths: PluginPaths) -> SandboxPolicy:
         exec_trees=exec_trees,
         map_trees=map_trees,
         write_trees=tuple(dict.fromkeys(write_trees)),
+        deny_write_trees=tuple(dict.fromkeys(deny_write_trees)),
         read_trees=tuple(dict.fromkeys(read_trees)),
+        read_literals=paths.read_literals,
         protected_trees=paths.protected,
         sealed_trees=paths.sealed,
-        allow_network=paths.allow_network,
+        exempt_sensitive_literals=paths.exempt_sensitive_literals,
+        allow_network=net_mode == "yes",
+        network_mode=net_mode,
     )
 
 
@@ -1107,13 +1394,23 @@ class PluginConfinement(Confinement):
         env = clean_env(self.plugin_paths.scratch)
         os.makedirs(env["TMPDIR"], exist_ok=True)
         os.makedirs(env["XDG_CACHE_HOME"], exist_ok=True)
+        path_val = _augmented_plugin_path(env.get("PATH"))
+        if self.plugin_paths.extra_bin_dirs:
+            path_val = os.pathsep.join([*self.plugin_paths.extra_bin_dirs, path_val])
+        env["PATH"] = path_val
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         if env_overrides:
             env.update(env_overrides)
         self.started = time.time()
         return [SANDBOX_EXEC, "-p", self.profile, *argv], env
 
     def describe(self) -> str:
-        net = "outbound network allowed" if self.plugin_paths.allow_network else "no network"
+        mode = _normalize_network_mode(self.plugin_paths.allow_network)
+        net = {
+            "yes": "outbound network allowed",
+            "localhost": "localhost network only (no external DNS)",
+            "no": "no network",
+        }[mode]
         return (
             f"plugin confined to tool dir {self.plugin_paths.tool_dir}, scratch "
             f"{self.plugin_paths.scratch}, and {net}"
@@ -1393,12 +1690,18 @@ class SeatbeltSandbox:
         *,
         cwd: os.PathLike | str = "",
         downloads_dir: os.PathLike | str = "",
+        state_dir: os.PathLike | str = "",
+        state_dir_writable: bool = True,
         read_paths: Iterable[os.PathLike | str] = (),
+        read_literals: Iterable[os.PathLike | str] = (),
+        exempt_sensitive_literals: Iterable[os.PathLike | str] = (),
         write_paths: Iterable[os.PathLike | str] = (),
         protected: Iterable[os.PathLike | str] = (),
         sealed: Iterable[os.PathLike | str] = (),
-        allow_network: bool = False,
+        allow_network: bool | str = False,
         exec_literals: Iterable[os.PathLike | str] = (),
+        venv_dir: os.PathLike | str = "",
+        path_env: str | None = None,
         cache: bool = False,
     ) -> PluginConfinement | Unavailable:
         """Build and canary-prove a confinement profile for a plugin wrapper."""
@@ -1406,23 +1709,49 @@ class SeatbeltSandbox:
         if problem:
             return Unavailable(problem)
         try:
+            raw_execs = tuple(_real(p) for p in exec_literals if p)
+            extra_exec, extra_read, extra_map, interpreter, extra_bin_dirs, extra_ca = (
+                resolve_plugin_runtime(
+                    raw_execs,
+                    venv_dir=_real(venv_dir) if venv_dir else "",
+                    path_env=path_env,
+                )
+            )
+            net_mode = _normalize_network_mode(allow_network)
+            all_exempt = list(exempt_sensitive_literals)
+            if net_mode == "yes":
+                all_exempt.extend(extra_ca)
             paths = plugin_paths(
                 tool_dir,
                 scratch,
                 cwd=cwd,
                 downloads_dir=downloads_dir,
+                state_dir=state_dir,
+                state_dir_writable=state_dir_writable,
                 read_paths=read_paths,
+                read_literals=read_literals,
+                exempt_sensitive_literals=all_exempt,
                 write_paths=write_paths,
                 protected=protected,
                 sealed=sealed,
-                exec_literals=exec_literals,
+                exec_literals=(*raw_execs, *extra_exec),
+                extra_read_trees=extra_read,
+                extra_map_trees=extra_map,
+                extra_bin_dirs=extra_bin_dirs,
+                venv_dir=_real(venv_dir) if venv_dir else "",
+                interpreter=interpreter,
                 allow_network=allow_network,
             )
             template = render_plugin_profile(paths)
         except (OSError, ValueError) as exc:
             return Unavailable(f"aish could not build the plugin sandbox profile: {exc}")
         return self._prepare_with_template(  # type: ignore[return-value]
-            template, paths, make=PluginConfinement, plugin=True, cache=cache
+            template,
+            paths,
+            make=PluginConfinement,
+            interpreter=paths.interpreter,
+            plugin=True,
+            cache=cache,
         )
 
     def prepare_workspace(
@@ -1539,8 +1868,9 @@ class SeatbeltSandbox:
             if os.path.exists(exec_leak):
                 return Unavailable("the sandbox canary started a program off its list")
             if interpreter and not os.path.exists(python_ran):
+                kind = "plugin" if plugin else "skill"
                 return Unavailable(
-                    f"the sandbox canary could not start the skill's Python {interpreter} "
+                    f"the sandbox canary could not start the {kind}'s Python {interpreter} "
                     "inside the profile"
                 )
             if git and not _nonempty(git_ran):

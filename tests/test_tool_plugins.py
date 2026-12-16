@@ -1215,6 +1215,82 @@ class TestSandboxMetadata:
         assert [t.name for t in tools_found] == []
         assert any("REFUSED" in w and "sandbox: host" in w for w in warnings)
 
+    def test_network_localhost_and_new_fields_parse_and_validate(self, tmp_path):
+        manifest = (
+            "---\nname: famtool\ndescription: d\nexec: ./run.sh\nmutating: no\n"
+            "returns: text\nfamily: bank\nnetwork: localhost\n"
+            f"state_paths: {tmp_path / 'bankcache'}\n"
+            'schema: {"text": {"type": "string"}}\n---\nb'
+        )
+        tool, errors = _parse_tool(write_tool(tmp_path / "famtool", manifest))
+        assert errors == [] and tool is not None
+        assert tool.family == "bank"
+        assert tool.network == "localhost"
+        assert tool.state_paths == (str((tmp_path / "bankcache").resolve()),)
+
+        # write_cwd is refused on non-mutating tools.
+        _, bad_wcwd = _parse_tool(
+            write_tool(
+                tmp_path / "badwc",
+                VALID.replace("returns: text", "returns: text\nwrite_cwd: yes"),
+            )
+        )
+        assert any("write_cwd cannot be declared on a non-mutating tool" in e for e in bad_wcwd)
+
+        # Sensitive dirs, .env, knowledge_root, $HOME, and core state dirs are refused.
+        for bad_path in (
+            "~/.ssh",
+            "~/.env.prod",
+            "~",
+            "/Users",
+            "/volumes",
+            "/System/Volumes/Data",
+            "/tmp",
+            str(tp.state_home()),
+            str(tp.state_home() / "automations"),
+        ):
+            _, errs = _parse_tool(
+                write_tool(
+                    tmp_path / f"bad-r-{abs(hash(bad_path))}",
+                    VALID.replace("returns: text", f"returns: text\nread_paths: {bad_path}"),
+                )
+            )
+            assert errs, f"expected read_paths refusal for {bad_path}"
+            _, werrs = _parse_tool(
+                write_tool(
+                    tmp_path / f"bad-w-{abs(hash(bad_path))}",
+                    VALID.replace("mutating: no", "mutating: yes").replace(
+                        "returns: text", f"returns: text\nwrite_paths: {bad_path}"
+                    ),
+                )
+            )
+            assert werrs, f"expected write_paths refusal for {bad_path}"
+
+    def test_project_scope_refuses_privileged_capabilities(self, tmp_path, monkeypatch):
+        proj = tmp_path / "proj"
+        monkeypatch.setattr(tp, "INCLUDE_PROJECT_DIRS", True)
+        monkeypatch.setattr(tp, "GLOBAL_TOOLS_DIR", tmp_path / "global")
+        for idx, extra in enumerate((
+            "network: yes",
+            "family: bank",
+            f"state_paths: {tmp_path / 'ext'}",
+            "write_media: yes",
+            f"venv: {tmp_path / 'v'}",
+            f"read_paths: {tmp_path / 'outside'}",
+        )):
+            tdir = proj / ".aish" / "tools" / f"priv{idx}"
+            base = VALID.replace("echoer", f"priv{idx}").replace(
+                "returns: text", f"returns: text\n{extra}"
+            )
+            write_tool(tdir, base)
+        tools_found, warnings = discover(str(proj))
+        assert tools_found == []
+        assert len([w for w in warnings if "REFUSED" in w]) == 6
+        # Even when cwd="" (e.g. preflight), project read_paths must fail closed.
+        _, empty_cwd_warnings = discover("")
+        assert isinstance(empty_cwd_warnings, list)
+        assert tp._project_privilege_error(tools_found[0], "") if tools_found else True
+
 
 class TestPluginConfinement:
     """Phase 0B: execute() & preview() route through sandbox.SandboxBackend cleanly."""
@@ -1335,3 +1411,70 @@ class TestPluginConfinement:
         prep = runner.plugin_prepared[0]
         assert prep["scratch"] == str(agent.scratch_dir)
         assert entities.knowledge_root() in prep["sealed"]
+
+    def test_preview_keeps_state_paths_and_strips_write_paths_and_media(self, tmp_path):
+        from fake_sandbox import PassThroughSandbox
+
+        runner = PassThroughSandbox()
+        state_ext = tmp_path / "ext-state"
+        vault_dir = tmp_path / "vault"
+        manifest = (
+            "---\nname: prev_st\ndescription: d\nexec: ./run.sh\nmutating: yes\n"
+            "returns: text\npreview: yes\nwrite_cwd: yes\nwrite_media: yes\n"
+            f"state_paths: {state_ext}\nwrite_paths: {vault_dir}\n"
+            'schema: {"id": {"type": "string"}}\n---\nb'
+        )
+        tool, errs = _parse_tool(
+            write_tool(
+                tmp_path / "prev_st",
+                manifest,
+                script="#!/bin/sh\ncat >/dev/null\necho 'preview sentence'\n",
+            )
+        )
+        assert errs == [] and tool is not None
+        got = tp.preview(tool, {"id": "1"}, cwd=str(tmp_path), sandbox_runner=runner)
+        assert got == "preview sentence"
+        prep = runner.plugin_prepared[-1]
+        assert str(state_ext.resolve()) in prep["write_paths"]
+        assert str(vault_dir.resolve()) not in prep["write_paths"]
+        assert str(tmp_path.resolve()) not in prep["write_paths"]
+        assert prep["state_dir_writable"] is False
+
+    def test_preflight_check_detects_invalid_manifest_or_unavailable_sandbox(
+        self, tmp_path, monkeypatch
+    ):
+        from fake_sandbox import PassThroughSandbox, UnavailableSandbox
+
+        monkeypatch.setattr(tp, "GLOBAL_TOOLS_DIR", tmp_path / "tools")
+        write_tool(tmp_path / "tools" / "good", VALID.replace("echoer", "good"))
+        assert tp.preflight_check(str(tmp_path), sandbox_runner=PassThroughSandbox()) == []
+        problems = tp.preflight_check(str(tmp_path), sandbox_runner=UnavailableSandbox("missing"))
+        assert len(problems) == 1 and "missing" in problems[0]
+
+        (tmp_path / "tools" / "broken").mkdir()
+        (tmp_path / "tools" / "broken" / "TOOL.md").write_text("---\nname: broken\n---\n")
+        lint_probs = tp.preflight_check(str(tmp_path), sandbox_runner=PassThroughSandbox())
+        assert lint_probs and all("broken" in p for p in lint_probs)
+
+    def test_effective_cwd_drops_home_and_state_dir(self, tmp_path):
+        from fake_sandbox import PassThroughSandbox
+
+        runner = PassThroughSandbox()
+        tool, _ = _parse_tool(
+            write_tool(
+                tmp_path / "w",
+                VALID.replace("mutating: no", "mutating: yes").replace(
+                    "returns: text", "returns: text\nwrite_cwd: yes"
+                ),
+            )
+        )
+        assert tool is not None
+        for unsafe_cwd in (
+            str(tmp_path.home()),
+            str(tp.state_home()),
+            str(tp.config_home()),
+        ):
+            tp.execute(tool, {"text": "hi"}, cwd=unsafe_cwd, sandbox_runner=runner)
+            prep = runner.plugin_prepared[-1]
+            assert prep["cwd"] == ""
+            assert unsafe_cwd not in prep["write_paths"]

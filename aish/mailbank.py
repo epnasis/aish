@@ -122,7 +122,7 @@ def plugin_sync(limit_s: float) -> SyncOutcome:
     if not found:
         return SyncOutcome(SYNC_NO_TOOL, f"no {SYNC_TOOL} plugin tool is installed")
     tool = dataclasses.replace(found[0], timeout=int(max(1, min(limit_s, found[0].timeout))))
-    outcome = tool_plugins.execute(tool, {}, os.getcwd())
+    outcome = tool_plugins.execute(tool, {}, str(tool.dir))
     meta = getattr(outcome, "meta", {}) or {}
     text = _failure_words(str(outcome))
     if meta.get("error") == "timeout":

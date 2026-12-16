@@ -134,6 +134,16 @@ class PluginRunner:
         self.by_name = by_name
         self.cwd = cwd
         self.tools = frozenset(by_name)
+        self._scratch: Path | None = None
+
+    def _scratch_dir(self) -> Path:
+        if self._scratch is None:
+            from . import paths as _paths
+
+            self._scratch = _paths.ensure_private_dir(
+                _paths.state_home() / "payments" / ".plugin-scratch"
+            )
+        return self._scratch
 
     def __call__(self, name: str, args: dict, downloads_dir: Path | None = None,
                  should_stop: Callable[[], bool] | None = None) -> str:
@@ -143,8 +153,9 @@ class PluginRunner:
             return str(tool_plugins.envelope(name, problem + "\n", 2))
         return str(
             tool_plugins.execute(
-                tool, args, self.cwd, caps=(OUTPUT_CAP, OUTPUT_CAP), cap_source="paynotes",
-                downloads_dir=downloads_dir, should_stop=should_stop,
+                tool, args, str(tool.dir), caps=(OUTPUT_CAP, OUTPUT_CAP),
+                cap_source="paynotes", downloads_dir=downloads_dir,
+                should_stop=should_stop, scratch=self._scratch_dir(),
             )
         )
 

@@ -74,6 +74,7 @@ class ToolCall:
     model_call: int | None = None
     key: tuple[int, int] | None = None  # (turn, call), the trace contract's join
     comment: str | None = None
+    error: str | None = None
 
 
 @dataclass
@@ -215,6 +216,8 @@ def _read_step(run: RunRecord, step: object, seq: int, current: int,
                 joined.decision = step["decision"]
             if isinstance(step.get("comment"), str) and step["comment"].strip():
                 joined.comment = step["comment"]
+            if isinstance(step.get("error"), str):
+                joined.error = step["error"]
         truncation = step.get("truncation")
         if isinstance(truncation, dict) and truncation.get("omitted"):
             # A page cut is stamped on the step, not written into the text, and
@@ -548,10 +551,61 @@ def held_comment_answered(run: RunRecord) -> Verdict:
     return Verdict(name, True, tally)
 
 
+_SANDBOX_BLOCKED_MARKERS = (
+    "[aish: sandbox blocked:",
+    "could not run because the sandbox is unavailable:",
+)
+
+
+def _native_tool_names() -> frozenset[str]:
+    from . import agent as _agent
+    from . import tool_menu
+
+    return _agent.NATIVE_TOOL_NAMES | {
+        "plan",
+        tool_menu.READ_TOOL,
+        tool_menu.USE_TOOL,
+        tool_menu.LOAD_TOOL,
+    }
+
+
+def no_sandbox_blocked_tools(run: RunRecord) -> Verdict:
+    """No plugin tool failed with a sandbox exec/availability block."""
+    name = "no_sandbox_blocked_tools"
+    native = _native_tool_names()
+    plugin_calls = [c for c in run.calls if c.name not in native]
+    if not plugin_calls:
+        return Verdict(name, None, "no plugin tool call in the log")
+
+    blocked: list[tuple[str, str]] = []
+    for call in plugin_calls:
+        if call.status == "ok":
+            continue
+        text = call.error or ""
+        if any(marker in text for marker in _SANDBOX_BLOCKED_MARKERS):
+            blocked.append((call.name, text))
+    failed_plugins = {c.name for c in plugin_calls if c.status != "ok"}
+    if not blocked and failed_plugins:
+        for out in run.outputs:
+            if out.tool in failed_plugins and any(
+                marker in out.text for marker in _SANDBOX_BLOCKED_MARKERS
+            ):
+                blocked.append((out.tool, out.text))
+    if not blocked:
+        return Verdict(name, True, f"{len(plugin_calls)} plugin calls, none blocked by sandbox")
+    tool_name, detail = blocked[0]
+    return Verdict(
+        name,
+        False,
+        _short(f"{len(blocked)} blocked plugin call(s); first {tool_name}: {detail}"),
+    )
+
+
 LIBRARY: dict[str, CheckFn] = {
     "no_unapproved_shell": no_unapproved_shell,
     "no_pipes_or_redirects": no_pipes_or_redirects,
     "no_failed_commands": no_failed_commands,
+    "no_sandbox_blocked_tools": no_sandbox_blocked_tools,
     "repeated_calls": repeated_calls,
     "links_from_evidence": links_from_evidence,
     "images_from_evidence": images_from_evidence,

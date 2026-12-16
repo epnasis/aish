@@ -1766,3 +1766,75 @@ class TestContextPerModelCall:
     def test_the_window_must_be_positive(self, tmp_path):
         with pytest.raises(SystemExit):
             replay.main(["report", str(tmp_path), "--window", "0"])
+
+
+class TestSandboxBlockedAndScheduledChecks:
+    def test_no_sandbox_blocked_tools_states(self, tmp_path):
+        # R5: no plugin tool calls (load_tool is native) -> None ("could not tell")
+        shell_only = write_log(tmp_path / "shell.jsonl", [
+            TASK,
+            call(1, "run_command", {"command": "ls"}), result(1, "run_command"),
+            call(2, "load_tool", {"names": "bank_transactions"}),
+            result(2, "load_tool", status="ok"),
+            answer("ok"), END,
+        ])
+        run_shell = replay_checks.load_run(shell_only)
+        assert replay_checks.no_sandbox_blocked_tools(run_shell).passed is None
+
+        # Passing plugin call quoting a sandbox-blocked line must NOT false-positive.
+        ok_log = write_log(tmp_path / "ok.jsonl", [
+            TASK, call(1, "bank_transactions", {"limit": 1}),
+            result(1, "bank_transactions", status="ok"),
+            output("[aish: sandbox blocked: quoted from old log]", tool="bank_transactions"),
+            answer("done"), END,
+        ])
+        assert replay_checks.no_sandbox_blocked_tools(replay_checks.load_run(ok_log)).passed is True
+
+        # Blocked via trace error (including claude-max where role=tool may be absent) -> False
+        blocked_log = write_log(tmp_path / "blocked.jsonl", [
+            TASK, call(1, "bank_transactions", {"limit": 1}),
+            result(1, "bank_transactions", status="failed",
+                   error="[aish: sandbox blocked: env process-exec* /Users/x/python3.10]"),
+            answer("failed"), END,
+        ])
+        verdict = replay_checks.no_sandbox_blocked_tools(replay_checks.load_run(blocked_log))
+        assert verdict.passed is False
+        assert "bank_transactions" in verdict.evidence
+
+    def test_drive_triggered_executes_schedule_origin_over_trigger(self, tmp_path, monkeypatch):
+        from starlette.testclient import TestClient
+
+        from aish.server import create_app
+        from tests.fixtures.replay.make_fixture import ScriptedModel
+        from tests.test_server import model_says, tool_call
+
+        state, cwd = tmp_path / "state", tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.setenv("AISH_STATE_DIR", str(state))
+        allow = tmp_path / "allow.txt"
+        allow.write_text("", encoding="utf-8")
+        app = create_app(
+            "fake",
+            client_chat=ScriptedModel([
+                model_says(tool_calls=[tool_call("recall", query="rent")]),
+                model_says("Scheduled run finished."),
+            ]),
+            state_dir=state,
+            allow_path=allow,
+            deny_path=tmp_path / "deny.txt",
+            config_path=tmp_path / "config.toml",
+            lessons_path=tmp_path / "lessons.md",
+            cwd=str(cwd),
+            token="replay",
+        )
+        events = []
+        with TestClient(app) as client:
+            replay_driver.drive_triggered(
+                client, ["Check rent"], "schedule", [], [], events.append, token="replay", limit=200
+            )
+        sess_ev = next(e for e in events if e["type"] == "session")
+        assert sess_ev["origin"] == "schedule"
+        log_path = state / sess_ev["session"]
+        assert log_path.is_file()
+        records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+        assert any(r.get("kind") == "origin" and r.get("origin") == "schedule" for r in records)
