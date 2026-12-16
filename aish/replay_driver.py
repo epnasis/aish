@@ -117,6 +117,72 @@ def card_summary(event: dict) -> str:
     return ""
 
 
+def _handle_ws_event(
+    ws: Any,
+    event: dict,
+    index: int,
+    started: float,
+    approve_commands: Sequence[str],
+    approve_tools: Sequence[str],
+    comment_rules: Sequence[dict],
+    used: list[int],
+    emit: Callable[[dict], None],
+) -> bool:
+    """Process one WS event for a turn; return True when the turn is done."""
+    kind = event.get("type")
+    if kind == "approval_request":
+        ruled = comment_rule_for(event, comment_rules, used)
+        if ruled is not None:
+            rule = comment_rules[ruled]
+            used[ruled] += 1
+            action, comment = str(rule["action"]), comment_text(rule)
+            emit({"type": "card", "turn": index, "kind": event.get("kind"),
+                  "what": card_summary(event), "approved": False,
+                  "action": action, "comment": comment, "rule": ruled + 1,
+                  "why": f"comment rule {ruled + 1}, use {used[ruled]}"})
+            ws.send_json({"type": "approval", "id": event["id"],
+                          "action": action, "comment": comment})
+            return False
+        approve, why = card_decision(event, approve_commands, approve_tools)
+        emit({"type": "card", "turn": index, "kind": event.get("kind"),
+              "what": card_summary(event), "approved": approve,
+              "action": "approve" if approve else "deny", "why": why})
+        ws.send_json({"type": "approval", "id": event["id"],
+                      "action": "approve" if approve else "deny"})
+        return False
+    if kind == "error":
+        emit({"type": "error", "turn": index,
+              "event": json.dumps(event, ensure_ascii=False)[:1000]})
+        return False
+    if kind == "done":
+        emit({"type": "done", "turn": index, "secs": round(time.time() - started, 1),
+              "result": event.get("result")})
+        return True
+    return False
+
+
+def _pump_turn(
+    ws: Any,
+    index: int,
+    started: float,
+    approve_commands: Sequence[str],
+    approve_tools: Sequence[str],
+    comment_rules: Sequence[dict],
+    used: list[int],
+    emit: Callable[[dict], None],
+    limit: int | None = None,
+) -> None:
+    seen = 0
+    while True:
+        seen += 1
+        if limit is not None and seen > limit:
+            raise RuntimeError(f"turn {index}: no done within {limit} events")
+        event = ws.receive_json()
+        if _handle_ws_event(ws, event, index, started, approve_commands, approve_tools,
+                            comment_rules, used, emit):
+            break
+
+
 def drive(ws: Any, turns: Sequence[str], approve_commands: Sequence[str],
           approve_tools: Sequence[str], emit: Callable[[dict], None],
           limit: int | None = None, comment_rules: Sequence[dict] = ()) -> None:
@@ -134,41 +200,49 @@ def drive(ws: Any, turns: Sequence[str], approve_commands: Sequence[str],
         started = time.time()
         emit({"type": "turn_start", "turn": index, "text": text})
         ws.send_json({"type": "task", "text": text})
-        seen = 0
-        while True:
-            seen += 1
-            if limit is not None and seen > limit:
-                raise RuntimeError(f"turn {index}: no done within {limit} events")
-            event = ws.receive_json()
-            kind = event.get("type")
-            if kind == "approval_request":
-                ruled = comment_rule_for(event, comment_rules, used)
-                if ruled is not None:
-                    rule = comment_rules[ruled]
-                    used[ruled] += 1
-                    action, comment = str(rule["action"]), comment_text(rule)
-                    # `approved` keeps its meaning — sent as a plain approval,
-                    # so it may run. A commented approve is held, never run.
-                    emit({"type": "card", "turn": index, "kind": event.get("kind"),
-                          "what": card_summary(event), "approved": False,
-                          "action": action, "comment": comment, "rule": ruled + 1,
-                          "why": f"comment rule {ruled + 1}, use {used[ruled]}"})
-                    ws.send_json({"type": "approval", "id": event["id"],
-                                  "action": action, "comment": comment})
-                    continue
-                approve, why = card_decision(event, approve_commands, approve_tools)
-                emit({"type": "card", "turn": index, "kind": event.get("kind"),
-                      "what": card_summary(event), "approved": approve,
-                      "action": "approve" if approve else "deny", "why": why})
-                ws.send_json({"type": "approval", "id": event["id"],
-                              "action": "approve" if approve else "deny"})
-            elif kind == "error":
-                emit({"type": "error", "turn": index,
-                      "event": json.dumps(event, ensure_ascii=False)[:1000]})
-            elif kind == "done":
-                emit({"type": "done", "turn": index, "secs": round(time.time() - started, 1),
-                      "result": event.get("result")})
-                break
+        _pump_turn(ws, index, started, approve_commands, approve_tools,
+                   comment_rules, used, emit, limit=limit)
+
+
+def drive_triggered(
+    client: Any,
+    turns: Sequence[str],
+    origin: str,
+    approve_commands: Sequence[str],
+    approve_tools: Sequence[str],
+    emit: Callable[[dict], None],
+    *,
+    token: str = "replay",
+    limit: int | None = None,
+    comment_rules: Sequence[dict] = (),
+) -> None:
+    """Launch turn 1 via POST `/trigger` (e.g. `origin="schedule"`), attach WS, and finish."""
+    used = [0] * len(comment_rules)
+    started = time.time()
+    emit({"type": "turn_start", "turn": 1, "text": turns[0], "origin": origin})
+    resp = client.post(f"/trigger?token={token}", json={"prompt": turns[0], "origin": origin})
+    if resp.status_code != 200:
+        raise RuntimeError(f"POST /trigger returned {resp.status_code}: {resp.text}")
+    session_name = resp.json()["session"]
+    with client.websocket_connect(f"/ws?token={token}&session={session_name}") as ws:
+        hello = ws.receive_json()
+        emit({"type": "session", "session": hello.get("session") or session_name,
+              "hello": hello.get("type"), "origin": origin})
+        replay_msg = ws.receive_json()
+        done_in_snapshot = any(
+            _handle_ws_event(ws, ev, 1, started, approve_commands, approve_tools,
+                             comment_rules, used, emit)
+            for ev in (replay_msg.get("events") or [])
+        )
+        if not done_in_snapshot:
+            _pump_turn(ws, 1, started, approve_commands, approve_tools,
+                       comment_rules, used, emit, limit=limit)
+        for index, text in enumerate(turns[1:], 2):
+            turn_started = time.time()
+            emit({"type": "turn_start", "turn": index, "text": text})
+            ws.send_json({"type": "task", "text": text})
+            _pump_turn(ws, index, turn_started, approve_commands, approve_tools,
+                       comment_rules, used, emit, limit=limit)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -209,9 +283,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("replay: cannot switch off the scheduler of this code root")
     server.scheduler = None
     emit({"type": "scheduler_off"})
-    with TestClient(app) as client, client.websocket_connect("/ws?token=replay") as ws:
-        drive(ws, spec["turns"], spec["approve_commands"], spec["approve_tools"], emit,
-              comment_rules=spec.get("comment_rules") or [])
+    origin = str(spec.get("origin") or "user")
+    with TestClient(app) as client:
+        if origin == "user":
+            with client.websocket_connect("/ws?token=replay") as ws:
+                drive(ws, spec["turns"], spec["approve_commands"], spec["approve_tools"], emit,
+                      comment_rules=spec.get("comment_rules") or [])
+        else:
+            drive_triggered(
+                client, spec["turns"], origin, spec["approve_commands"], spec["approve_tools"],
+                emit, token="replay", comment_rules=spec.get("comment_rules") or [],
+            )
     emit({"type": "end"})
     return 0
 

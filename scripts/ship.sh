@@ -108,6 +108,21 @@ if [ -n "$broken" ]; then
     printf '%s\n' "$broken"
 fi
 
+if [ -f "$PROJECT/aish/tool_plugins.py" ]; then
+    if ! uv run --quiet python -c '
+import os, sys
+from aish import tool_plugins
+problems = tool_plugins.preflight_check(os.getcwd())
+if problems:
+    for p in problems:
+        print(f"    {p}", file=sys.stderr)
+    sys.exit(1)
+'; then
+        echo "✗ plugin tool preflight failed — fix manifests or sandbox before shipping." >&2
+        exit 1
+    fi
+fi
+
 if [ "$check_only" -eq 1 ]; then
     echo "✓ preflight passed (--check: nothing installed)"
     exit 0

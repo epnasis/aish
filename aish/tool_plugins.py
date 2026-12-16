@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import files, provenance, sandbox
-from .paths import config_home, state_home
+from .paths import config_home, ensure_private_dir, state_home
 
 # A TOOL.md is the same md+frontmatter family as a skill, a memory and a rule,
 # so it reads its header the same way — see skills.split_frontmatter (#209).
@@ -170,9 +170,14 @@ class Tool:
     # guessing in either direction is worse than being told.
     content_from: str = ""
     sandbox: str = "confined"  # "confined" (Seatbelt default) | "host" (global opt-out)
-    network: bool = False  # outbound network denied unless explicitly declared
+    network: bool | str = False  # False ("no") | "localhost" | True ("yes")
+    family: str = ""
     read_paths: tuple[str, ...] = ()
     write_paths: tuple[str, ...] = ()
+    state_paths: tuple[str, ...] = ()
+    write_cwd: bool = False
+    write_media: bool = False
+    venv: str = ""
 
 
 def _truncate(text: str, head: int = _OUT_HEAD, tail: int = _OUT_TAIL) -> str:
@@ -394,7 +399,9 @@ def _parse_bool(value: str) -> bool | None:
     return None
 
 
-def resolve_executable(tool_dir: Path, executable: str) -> str | None:
+def resolve_executable(
+    tool_dir: Path, executable: str, *, path_env: str | None = None
+) -> str | None:
     """A bare name resolves on PATH; a path (``./x`` or containing ``/``) must
     resolve to a file INSIDE ``tool_dir`` and be executable — so a manifest can
     only ever run its own bundled wrapper, never an arbitrary absolute path."""
@@ -402,7 +409,7 @@ def resolve_executable(tool_dir: Path, executable: str) -> str | None:
     if not executable:
         return None
     if "/" not in executable:
-        return shutil.which(executable)
+        return shutil.which(executable, path=path_env)
     if os.path.isabs(executable):
         return None
     candidate = tool_dir / executable
@@ -422,6 +429,17 @@ def resolve_executable(tool_dir: Path, executable: str) -> str | None:
 # mail-link gate (#279, provenance.MAIL). Both are one-directional, so the
 # strictest reading is well defined; `exec`, `schema` and `returns` are not
 # orderable that way, which is why the refusal and not this is the fix.
+def _network_rank(value: str) -> int:
+    s = value.strip().lower()
+    if s in ("no", "false", "0", ""):
+        return 0
+    if s in ("localhost", "loopback"):
+        return 1
+    if s in ("yes", "true", "1"):
+        return 2
+    return 2
+
+
 def _restricting(key: str, first: str, later: str) -> str:
     """The occurrence that RESTRICTS, when a key is declared more than once.
     Any other key keeps the format's long-standing last-one-wins reading."""
@@ -432,7 +450,7 @@ def _restricting(key: str, first: str, later: str) -> str:
     if key == "sandbox":
         return first if first.strip().lower() == "confined" else later
     if key == "network":
-        return first if _parse_bool(first) is False else later
+        return first if _network_rank(first) <= _network_rank(later) else later
     return later
 
 
@@ -478,6 +496,110 @@ def _inject_optional_secrets(tool: Tool, env: dict, get_secret) -> None:
         env[OPTIONAL_SECRETS_UNAVAILABLE] = json.dumps(unavailable)
 
 
+_CORE_STATE_SUBTREES = frozenset(
+    {
+        "automations",
+        "browser",
+        "curate",
+        "egress-vouches.json",
+        "evidence",
+        "knowledge",
+        "logins.txt",
+        "mail",
+        "media",
+        "payments",
+        "personal-names.txt",
+        "pins",
+        "rate-limits.json",
+        "secret-names.txt",
+        "seen",
+        "sessions",
+        "skill-envs",
+        "tool-downloads",
+        "tool-output",
+        "tool-state",
+        "workspaces",
+    }
+)
+
+
+_BROAD_ROOT_PATHS = frozenset(
+    {
+        "/",
+        "/users",
+        "/volumes",
+        "/system/volumes/data",
+        "/private",
+        "/private/tmp",
+        "/tmp",
+        "/private/var/folders",
+        "/var/folders",
+    }
+)
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    return files.contains_fence(a, b) or files.contains_fence(b, a)
+
+
+def _strip_data_prefix(path: Path) -> Path:
+    stripped = files.strip_firmlink(str(path))
+    if stripped.lower() == "/system/volumes/data":
+        return Path("/")
+    return Path(stripped)
+
+
+def _validate_plugin_path(
+    manifest: Path,
+    resolved: Path,
+    tool_dir: Path,
+    field_name: str,
+) -> str | None:
+    from . import entities
+
+    norm = _strip_data_prefix(resolved)
+    norm_lower = str(norm).lower()
+    owner_home = Path.home().resolve()
+    resolved_str = str(resolved)
+    if norm_lower in _BROAD_ROOT_PATHS or files.contains_fence(norm, owner_home):
+        return f"{manifest}: {field_name} cannot open broad system or home root {resolved_str!r}"
+
+    lower_parts = {p.lower() for p in norm.parts}
+    if lower_parts & files._SENSITIVE_DIRS:
+        return f"{manifest}: {field_name} cannot target sensitive directory {resolved_str!r}"
+    leaf = norm.name.lower()
+    if leaf in files._SENSITIVE_NAMES or leaf.startswith(".env"):
+        return f"{manifest}: {field_name} cannot target sensitive file {resolved_str!r}"
+    if norm.suffix.lower() in files._SENSITIVE_SUFFIXES:
+        allow_pem_literal = (
+            field_name == "read_paths"
+            and norm.suffix.lower() == ".pem"
+            and not resolved.is_dir()
+        )
+        if not allow_pem_literal:
+            return f"{manifest}: {field_name} cannot target sensitive path {resolved_str!r}"
+
+    knowledge = Path(entities.knowledge_root()).resolve()
+    if _paths_overlap(norm, knowledge):
+        return f"{manifest}: {field_name} cannot access sealed knowledge dir {resolved_str!r}"
+
+    st = state_home().resolve()
+    if norm == st or files.contains_fence(norm, st):
+        return f"{manifest}: {field_name} cannot target root state dir {resolved_str!r}"
+    for sub in _CORE_STATE_SUBTREES:
+        if _paths_overlap(norm, st / sub):
+            return f"{manifest}: {field_name} cannot target core aish state {sub!r}"
+
+    if field_name in ("write_paths", "state_paths", "venv"):
+        cfg = config_home().resolve()
+        if _paths_overlap(norm, cfg):
+            return f"{manifest}: {field_name} cannot write inside config dir {resolved_str!r}"
+        if _paths_overlap(norm, tool_dir.resolve()):
+            return f"{manifest}: {field_name} cannot overlap tool dir {resolved_str!r}"
+
+    return None
+
+
 def _parse_path_list(
     manifest: Path, raw: str, tool_dir: Path, field_name: str
 ) -> tuple[tuple[str, ...], list[str]]:
@@ -494,7 +616,12 @@ def _parse_path_list(
             continue
         expanded = os.path.expanduser(text)
         path = expanded if os.path.isabs(expanded) else str(tool_dir / expanded)
-        resolved.append(os.path.realpath(path))
+        real_path = Path(os.path.realpath(path))
+        problem = _validate_plugin_path(manifest, real_path, tool_dir, field_name)
+        if problem:
+            errors.append(problem)
+            continue
+        resolved.append(str(real_path))
     return tuple(dict.fromkeys(resolved)), errors
 
 
@@ -583,17 +710,25 @@ def _parse_tool(manifest: Path) -> tuple[Tool | None, list[str]]:
     for s in set(secrets) & set(optional_secrets):
         errors.append(f"{manifest}: secret {s!r} is listed as both required and optional")
 
+    family = fields.get("family", "").strip()
+    if family and not NAME_RE.match(family):
+        errors.append(f"{manifest}: invalid family {family!r} (need [A-Za-z0-9_-], 1-64)")
+
     sandbox_mode = fields.get("sandbox", "confined").strip().lower() or "confined"
     if sandbox_mode not in ("confined", "host"):
         errors.append(f"{manifest}: sandbox must be 'confined' or 'host'")
 
-    network = False
+    network: bool | str = False
     if "network" in fields:
-        parsed_network = _parse_bool(fields["network"])
-        if parsed_network is None:
-            errors.append(f"{manifest}: network must be yes/no if declared")
+        raw_net = fields["network"].strip().lower()
+        if raw_net in ("localhost", "loopback"):
+            network = "localhost"
         else:
-            network = parsed_network
+            parsed_network = _parse_bool(raw_net)
+            if parsed_network is None:
+                errors.append(f"{manifest}: network must be yes/no/localhost if declared")
+            else:
+                network = parsed_network
 
     read_paths, read_errs = _parse_path_list(
         manifest, fields.get("read_paths", ""), tool_dir, "read_paths"
@@ -605,6 +740,39 @@ def _parse_tool(manifest: Path) -> tuple[Tool | None, list[str]]:
     errors.extend(write_errs)
     if write_paths and mutating is False:
         errors.append(f"{manifest}: write_paths cannot be declared on a non-mutating tool")
+
+    state_paths, state_errs = _parse_path_list(
+        manifest, fields.get("state_paths", ""), tool_dir, "state_paths"
+    )
+    errors.extend(state_errs)
+
+    write_cwd = False
+    if "write_cwd" in fields:
+        parsed_wcwd = _parse_bool(fields["write_cwd"])
+        if parsed_wcwd is None:
+            errors.append(f"{manifest}: write_cwd must be yes/no if declared")
+        else:
+            write_cwd = parsed_wcwd
+    if write_cwd and mutating is False:
+        errors.append(f"{manifest}: write_cwd cannot be declared on a non-mutating tool")
+
+    write_media = False
+    if "write_media" in fields:
+        parsed_wmedia = _parse_bool(fields["write_media"])
+        if parsed_wmedia is None:
+            errors.append(f"{manifest}: write_media must be yes/no if declared")
+        else:
+            write_media = parsed_wmedia
+
+    venv = ""
+    raw_venv = fields.get("venv", "").strip()
+    if raw_venv:
+        venv_list, venv_errs = _parse_path_list(manifest, raw_venv, tool_dir, "venv")
+        errors.extend(venv_errs)
+        if len(venv_list) > 1:
+            errors.append(f"{manifest}: venv accepts a single path")
+        elif venv_list:
+            venv = venv_list[0]
 
     if errors:
         return None, errors
@@ -629,8 +797,13 @@ def _parse_tool(manifest: Path) -> tuple[Tool | None, list[str]]:
             content_from=fields.get("content_from", "").strip().lower(),
             sandbox=sandbox_mode,
             network=network,
+            family=family,
             read_paths=read_paths,
             write_paths=write_paths,
+            state_paths=state_paths,
+            write_cwd=write_cwd,
+            write_media=write_media,
+            venv=venv,
         ),
         [],
     )
@@ -779,6 +952,104 @@ def _default_fences(protected, sealed) -> tuple[tuple[Path | str, ...], tuple[Pa
     return tuple(protected), tuple(sealed)
 
 
+def tool_state_dir(tool: Tool, base_state_dir: os.PathLike | str | None = None) -> Path:
+    """Persistent non-executable state directory for a tool or its declared family."""
+    root = Path(base_state_dir) if base_state_dir is not None else state_home()
+    return root / "tool-state" / (tool.family or tool.name)
+
+
+def _split_read_paths(paths: tuple[str, ...]) -> tuple[list[str], list[str], list[str]]:
+    """Split read_paths into (dir_trees, file_literals, exempt_pem_literals)."""
+    dirs: list[str] = []
+    literals: list[str] = []
+    exempt_pems: list[str] = []
+    for raw in paths:
+        p = Path(raw)
+        if p.is_dir():
+            dirs.append(raw)
+        else:
+            literals.append(raw)
+            if p.suffix.lower() == ".pem":
+                exempt_pems.append(raw)
+    return dirs, literals, exempt_pems
+
+
+def _effective_plugin_cwd(cwd: str) -> str:
+    """Return `cwd` only when it is a real project dir (never `$HOME`, `state_home`, or roots)."""
+    if not cwd:
+        return ""
+    resolved = _strip_data_prefix(Path(os.path.realpath(cwd)))
+    lowered = str(resolved).lower()
+    owner_home = Path.home().resolve()
+    if lowered in _BROAD_ROOT_PATHS or files.contains_fence(resolved, owner_home):
+        return ""
+    for protected_root in (state_home().resolve(), config_home().resolve()):
+        if _paths_overlap(resolved, protected_root):
+            return ""
+    return str(resolved)
+
+
+def _plugin_prepare_kwargs(
+    tool: Tool,
+    exe: str,
+    cwd: str,
+    scratch_path: str,
+    *,
+    downloads_dir=None,
+    state_path: Path | None = None,
+    media_dir=None,
+    protected=None,
+    sealed=None,
+    allow_writes: bool = True,
+    path_env: str | None = None,
+    cache: bool = False,
+) -> tuple[dict, dict[str, str]]:
+    """Single source of truth for plugin sandbox arguments across launch & preflight."""
+    prot, seal = _default_fences(protected, sealed)
+    effective_cwd = _effective_plugin_cwd(cwd)
+    read_dirs, read_literals, exempt_pems = _split_read_paths(tool.read_paths)
+    read_paths: list[os.PathLike | str] = [
+        *read_dirs,
+        *tool.state_paths,
+        *_shared_helper_dirs(tool.dir),
+    ]
+    write_paths: list[os.PathLike | str] = [*tool.state_paths]
+    extra_env: dict[str, str] = {}
+    if allow_writes:
+        write_paths.extend(tool.write_paths)
+        if tool.write_cwd and effective_cwd:
+            write_paths.append(effective_cwd)
+        if tool.write_media:
+            media_path = Path(media_dir) if media_dir is not None else (state_home() / "media")
+            ensure_private_dir(media_path)
+            extra_env["AISH_MEDIA_DIR"] = str(media_path)
+            write_paths.append(media_path)
+    dl_dir = str(downloads_dir) if (downloads_dir is not None and allow_writes) else ""
+    st_dir = str(state_path) if (state_path is not None and state_path.exists()) else ""
+    return (
+        {
+            "tool_dir": tool.dir,
+            "scratch": scratch_path,
+            "cwd": effective_cwd,
+            "downloads_dir": dl_dir,
+            "state_dir": st_dir,
+            "state_dir_writable": allow_writes,
+            "read_paths": read_paths,
+            "read_literals": read_literals,
+            "exempt_sensitive_literals": exempt_pems,
+            "write_paths": write_paths,
+            "protected": prot,
+            "sealed": seal,
+            "allow_network": tool.network,
+            "exec_literals": [exe],
+            "venv_dir": tool.venv,
+            "path_env": path_env,
+            "cache": cache,
+        },
+        extra_env,
+    )
+
+
 def _prepare_plugin_launch(
     tool: Tool,
     exe: str,
@@ -788,6 +1059,8 @@ def _prepare_plugin_launch(
     sandbox_runner=None,
     scratch=None,
     downloads_dir=None,
+    state_dir=None,
+    media_dir=None,
     protected=None,
     sealed=None,
     allow_writes: bool = True,
@@ -802,29 +1075,42 @@ def _prepare_plugin_launch(
         scratch_path = str(scratch)
         os.makedirs(scratch_path, exist_ok=True)
 
+    state_path = Path(state_dir) if state_dir is not None else tool_state_dir(tool)
+    if allow_writes:
+        ensure_private_dir(state_path)
+    if state_path.exists():
+        overrides.setdefault("AISH_TOOL_STATE_DIR", str(state_path))
+
     if tool.sandbox == "host":
         env = sandbox.clean_env(scratch_path)
         os.makedirs(env["TMPDIR"], exist_ok=True)
         os.makedirs(env["XDG_CACHE_HOME"], exist_ok=True)
+        path_val = sandbox._augmented_plugin_path(env.get("PATH"))
+        if tool.venv:
+            venv_bin = Path(tool.venv) / "bin"
+            if venv_bin.is_dir():
+                path_val = os.pathsep.join([str(venv_bin), path_val])
+        env["PATH"] = path_val
         env.update(overrides)
         return [exe], env, None, temp_scratch
 
     runner = sandbox_runner if sandbox_runner is not None else sandbox.system()
-    prot, seal = _default_fences(protected, sealed)
-    read_paths: list[os.PathLike | str] = [*tool.read_paths, *_shared_helper_dirs(tool.dir)]
-    confinement = runner.prepare_plugin(
-        tool.dir,
+    prep_kwargs, media_env = _plugin_prepare_kwargs(
+        tool,
+        exe,
+        cwd,
         scratch_path,
-        cwd=cwd,
-        downloads_dir=str(downloads_dir) if (downloads_dir is not None and allow_writes) else "",
-        read_paths=read_paths,
-        write_paths=tool.write_paths if allow_writes else (),
-        protected=prot,
-        sealed=seal,
-        allow_network=tool.network,
-        exec_literals=[exe],
+        downloads_dir=downloads_dir,
+        state_path=state_path,
+        media_dir=media_dir,
+        protected=protected,
+        sealed=sealed,
+        allow_writes=allow_writes,
         cache=cache,
     )
+    for k, v in media_env.items():
+        overrides.setdefault(k, v)
+    confinement = runner.prepare_plugin(**prep_kwargs)
     if not confinement or isinstance(confinement, sandbox.Unavailable):
         if temp_scratch is not None:
             temp_scratch.cleanup()
@@ -843,6 +1129,8 @@ def execute(
     store_dir=None,
     extra_env: dict | None = None,
     downloads_dir=None,
+    state_dir=None,
+    media_dir=None,
     should_stop: Callable[[], bool] | None = None,
     sandbox_runner=None,
     scratch=None,
@@ -935,6 +1223,8 @@ def execute(
         sandbox_runner=sandbox_runner,
         scratch=scratch,
         downloads_dir=downloads_dir,
+        state_dir=state_dir,
+        media_dir=media_dir,
         protected=protected,
         sealed=sealed,
         allow_writes=True,
@@ -1159,6 +1449,7 @@ def preview(
     get_secret=None,
     sandbox_runner=None,
     scratch=None,
+    state_dir=None,
     protected=None,
     sealed=None,
 ) -> str | None:
@@ -1196,6 +1487,7 @@ def preview(
         sandbox_runner=sandbox_runner,
         scratch=scratch,
         downloads_dir=None,
+        state_dir=state_dir,
         protected=protected,
         sealed=sealed,
         allow_writes=False,
@@ -1225,6 +1517,40 @@ def preview(
             temp_scratch.cleanup()
 
 
+def _project_privilege_error(tool: Tool, cwd: str) -> str | None:
+    """Privileged plugin capabilities are global-only and refused in project scope."""
+    if tool.sandbox == "host":
+        return f"project-scope tool {tool.name!r} cannot declare `sandbox: host`"
+    if tool.family:
+        return f"project-scope tool {tool.name!r} cannot declare `family`"
+    if tool.network is not False:
+        return f"project-scope tool {tool.name!r} cannot declare `network`"
+    if tool.write_paths:
+        return f"project-scope tool {tool.name!r} cannot declare `write_paths`"
+    if tool.state_paths:
+        return f"project-scope tool {tool.name!r} cannot declare `state_paths`"
+    if tool.write_cwd:
+        return f"project-scope tool {tool.name!r} cannot declare `write_cwd`"
+    if tool.write_media:
+        return f"project-scope tool {tool.name!r} cannot declare `write_media`"
+    if tool.venv:
+        return f"project-scope tool {tool.name!r} cannot declare `venv`"
+    if tool.read_paths:
+        if not cwd:
+            return (
+                f"project-scope tool {tool.name!r} cannot declare `read_paths` "
+                "without a project cwd"
+            )
+        root = Path(cwd).resolve()
+        for p in tool.read_paths:
+            if not files.contains_fence(root, Path(p)):
+                return (
+                    f"project-scope tool {tool.name!r} cannot declare `read_paths` "
+                    "outside the project directory"
+                )
+    return None
+
+
 def discover(cwd: str) -> tuple[list[Tool], list[str]]:
     """All valid tools (project before global, first wins on name clash) plus a
     list of warnings for skipped invalid manifests.
@@ -1250,12 +1576,11 @@ def discover(cwd: str) -> tuple[list[Tool], list[str]]:
             if errors:
                 warnings.extend(errors)
             elif tool is not None:
-                if tool.sandbox == "host" and directory != GLOBAL_TOOLS_DIR:
-                    warnings.append(
-                        f"{manifest}: REFUSED — project-scope tool {tool.name!r} "
-                        "cannot declare `sandbox: host`"
-                    )
-                    continue
+                if directory.resolve() != GLOBAL_TOOLS_DIR.resolve():
+                    reason = _project_privilege_error(tool, cwd)
+                    if reason:
+                        warnings.append(f"{manifest}: REFUSED — {reason}")
+                        continue
                 existing = tools.get(tool.name)
                 if existing is not None:
                     if tool.mutating and not existing.mutating:
@@ -1314,6 +1639,50 @@ def budget_warning(names: list[str]) -> str | None:
         f"{total} tools exposed exceeds the soft budget of {TOOL_BUDGET}; "
         f"every tool schema costs context on every turn{hint}"
     )
+
+
+def preflight_check(
+    cwd: str = "",
+    *,
+    sandbox_runner=None,
+    path_env: str | None = None,
+) -> list[str]:
+    """Validate every installed tool manifest and prove its sandbox canary.
+
+    Uses a minimal launchd-like PATH by default so missing owner toolchain
+    resolution or broken manifests fail BEFORE `make ship` restarts `aish-web`.
+    Returns a list of error strings (empty = all installed tools passed).
+    """
+    problems: list[str] = []
+    tools, warnings = discover(cwd)
+    problems.extend(warnings)
+    runner = sandbox_runner if sandbox_runner is not None else sandbox.system()
+    minimal_path = path_env if path_env is not None else "/usr/bin:/bin:/usr/sbin:/sbin"
+    resolve_path = sandbox._augmented_plugin_path(minimal_path)
+    for tool in tools:
+        exe = resolve_executable(tool.dir, tool.executable, path_env=resolve_path)
+        if exe is None:
+            problems.append(
+                f"{tool.name}: executable {tool.executable!r} could not be resolved"
+            )
+            continue
+        if tool.sandbox == "host":
+            continue
+        with tempfile.TemporaryDirectory(prefix="aish-preflight-") as scratch_path:
+            prep_kwargs, _media_env = _plugin_prepare_kwargs(
+                tool,
+                exe,
+                cwd,
+                scratch_path,
+                allow_writes=False,
+                path_env=minimal_path,
+                cache=False,
+            )
+            confinement = runner.prepare_plugin(**prep_kwargs)
+            if not confinement or isinstance(confinement, sandbox.Unavailable):
+                observed = getattr(confinement, "observed", "sandbox unavailable")
+                problems.append(f"{tool.name}: {observed}")
+    return problems
 
 
 def signature(cwd: str) -> tuple:
