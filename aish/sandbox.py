@@ -865,6 +865,29 @@ class SandboxBackend(Protocol):
     def read_refusals(self, nonce: str, since: float) -> RefusalReport: ...
 
 
+def _inside_any(path: str, roots: Iterable[str]) -> bool:
+    return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots if r)
+
+
+def _sensitive_predicates(
+    policy: SandboxPolicy, *, blocked_roots: Iterable[str] = ()
+) -> str:
+    preds = " ".join(f'(regex #"{r}")' for r in sensitive_regexes())
+    if (
+        policy.tier == "plugin"
+        and policy.scratch
+        and not _inside_any(policy.scratch, blocked_roots)
+    ):
+        # Ephemeral scratch holds tool temp files (e.g. openssl signing .pem);
+        # never owner secrets on disk. Exempt here so write/read allow lines stay
+        # single-line and sealed trees remain closed.
+        return (
+            f"(require-all (require-not (subpath {_sbpl_string(policy.scratch)}))"
+            f" (require-any {preds}))"
+        )
+    return preds
+
+
 def render_policy(policy: SandboxPolicy) -> str:
     """Compile a SandboxPolicy into a Seatbelt profile with `NONCE_SLOT`.
 
@@ -925,11 +948,10 @@ def render_policy(policy: SandboxPolicy) -> str:
             + f" {tag})"
         )
     if policy.deny_sensitive and policy.tier == "plugin":
-        lines.append(
-            "(deny file-write* "
-            + " ".join(f'(regex #"{r}")' for r in sensitive_regexes())
-            + f" {tag})"
+        sens_write = _sensitive_predicates(
+            policy, blocked_roots=(*policy.deny_write_trees, *policy.sealed_trees)
         )
+        lines.append(f"(deny file-write* {sens_write} {tag})")
 
     lines.append(
         "(deny file-read* "
@@ -946,24 +968,19 @@ def render_policy(policy: SandboxPolicy) -> str:
             + " ".join(f"(subpath {s(p)})" for p in dict.fromkeys(policy.protected_trees))
             + f" {tag})"
         )
-        inside_trees = [
-            p for p in reopened
-            if any(p == q or p.startswith(q.rstrip("/") + "/") for q in policy.protected_trees)
-        ]
+        inside_trees = [p for p in reopened if _inside_any(p, policy.protected_trees)]
         inside_literals = [
-            p for p in dict.fromkeys(policy.read_literals)
-            if any(p == q or p.startswith(q.rstrip("/") + "/") for q in policy.protected_trees)
+            p
+            for p in dict.fromkeys(policy.read_literals)
+            if _inside_any(p, policy.protected_trees)
         ]
         if inside_trees or inside_literals:
             reopen_terms = [f"(subpath {s(p)})" for p in inside_trees]
             reopen_terms.extend(f"(literal {s(p)})" for p in inside_literals)
             lines.append("(allow file-read* " + " ".join(reopen_terms) + ")")
     if policy.deny_sensitive:
-        lines.append(
-            "(deny file-read* "
-            + " ".join(f'(regex #"{r}")' for r in sensitive_regexes())
-            + f" {tag})"
-        )
+        sens_read = _sensitive_predicates(policy, blocked_roots=policy.sealed_trees)
+        lines.append(f"(deny file-read* {sens_read} {tag})")
     net_mode = _policy_network_mode(policy)
     sensitive_exempt = list(dict.fromkeys(policy.exempt_sensitive_literals))
     if net_mode == "yes":

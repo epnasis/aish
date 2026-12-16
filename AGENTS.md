@@ -22,9 +22,12 @@ uv run aish                            # run from source
 After changing code, the user's installed `aish` does NOT pick it up — uv freezes the wheel and caches it at the same version. Ship with:
 
 ```sh
-make ship          # guard → lint → tests → bootout → reinstall → bootstrap → health-check
-make ship-check    # the preflight alone: what would ship, and whether it may
+make release TARGET=patch   # Rule A: bump SemVer, update uv.lock, commit + tag vX.Y.Z on main
+make ship                   # guard (enforces Rule A tag on main) → lint → tests → bootout → reinstall → bootstrap → health-check
+make ship-check             # the preflight alone: what would ship, and whether it may
 ```
+
+**Rule A — always cut a SemVer release before shipping `main`.** After merging changes into `main`, run `make release TARGET=patch` (or `minor` / `major`) before `make ship`, then push both `main` and the new tag (`git push origin main vX.Y.Z`) so GitHub Release stays synchronized with the installed build. `scripts/ship.sh` refuses untagged `main` when `pyproject.toml` declares a `version` (`--untagged` overrides on purpose).
 
 **Never run `uv tool install` by hand.** It builds the wheel from the **WORKING TREE, not from HEAD**, so anything uncommitted — including another session's half-finished work in a checkout you did not inspect — ships silently. `make ship` refuses on a dirty tree for exactly this; `--dirty` overrides it when you mean it. On 2026-08-11 a bare install came within one command of shipping 129 uncommitted frontend lines that were also failing two doc-gate tests, and nothing about the command would have said so. `scripts/ship.sh`, `tests/test_ship_guard.py`.
 

@@ -555,6 +555,9 @@ _SANDBOX_BLOCKED_MARKERS = (
     "[aish: sandbox blocked:",
     "could not run because the sandbox is unavailable:",
 )
+_SANDBOX_HARD_OPS_RE = re.compile(
+    r"\[aish: sandbox blocked:[^\n]*(?:file-write-|process-exec)"
+)
 
 
 def _native_tool_names() -> frozenset[str]:
@@ -585,11 +588,14 @@ def no_sandbox_blocked_tools(run: RunRecord) -> Verdict:
         if any(marker in text for marker in _SANDBOX_BLOCKED_MARKERS):
             blocked.append((call.name, text))
     failed_plugins = {c.name for c in plugin_calls if c.status != "ok"}
-    if not blocked and failed_plugins:
+    called_plugins = {c.name for c in plugin_calls}
+    if not blocked:
         for out in run.outputs:
             if out.tool in failed_plugins and any(
                 marker in out.text for marker in _SANDBOX_BLOCKED_MARKERS
             ):
+                blocked.append((out.tool, out.text))
+            elif out.tool in called_plugins and _SANDBOX_HARD_OPS_RE.search(out.text):
                 blocked.append((out.tool, out.text))
     if not blocked:
         return Verdict(name, True, f"{len(plugin_calls)} plugin calls, none blocked by sandbox")
