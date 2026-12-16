@@ -146,3 +146,110 @@ check("renderMailSheet groups rows safely using textContent and status chips", (
   assert.ok(mailList.children[0].children[2].className.includes("warn"));
   assert.ok(/Checks: blocked/.test(mailList.children[0].children[2].textContent));
 });
+
+async function runAsyncChecks() {
+  const mailList = fakeElement("div");
+  const mailSummary = fakeElement("div");
+  const mailFilters = fakeElement("div");
+  const ids = {
+    "mail-search": Object.assign(fakeElement("input"), { value: "" }),
+    "mail-filters": mailFilters,
+    "mail-list": mailList,
+    "mail-summary": mailSummary,
+  };
+  const posts = [];
+  const code = surface(
+    extract(SRC, "// [MEMORY-VIEW-START]", "// [MEMORY-VIEW-END]") +
+    extract(SRC, "// [MAIL-VIEW-START]", "// [MAIL-VIEW-END]")
+  );
+  const sandbox = {
+    BASE: "/",
+    token: "tok",
+    currentSession: "s.jsonl",
+    document: { createElement: (tag) => fakeElement(tag) },
+    $: (id) => ids[id] || null,
+    openSheet: () => {},
+    fetch: (url, opts) => {
+      if (opts && opts.method === "POST") {
+        posts.push({ url, body: JSON.parse(opts.body) });
+        if (url.includes("mail/prefs/act") && opts.body.includes('"confirm":false')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ ok: true, confirm_required: true, preview: "Matches 2 mails in 90d." }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ ok: true, summary: "Done!" }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ mode: "actions", lines: [], items: { pending: [], recent: [] } }) });
+    },
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox);
+
+  sandbox.renderMailSheet({
+    mode: "actions",
+    actuation_enabled: false,
+    stale_autoclose: false,
+    lines: [],
+    items: {
+      total_pending: 1,
+      pending: [{
+        digest: "a".repeat(64),
+        sender: "promo@shop.example",
+        subject: "Sale <b>now</b>",
+        action: "trash",
+        action_label: "Move to 30-day Trash",
+        reason: "expired past 7d grace window",
+      }],
+      recent: [],
+    },
+  });
+  const pendingHead = mailList.children[0].children[0];
+  assert.strictEqual(pendingHead.children[0].textContent, "Pending Gmail cleanups (1)");
+  const batchBtn = pendingHead.children[1].children[0];
+  assert.strictEqual(batchBtn.textContent, "Run Pending Gmail Cleanups");
+  await batchBtn.onclick();
+  assert.strictEqual(posts[0].url, "/mail/actions/apply?token=tok");
+
+  sandbox.renderMailSheet({
+    mode: "inbox",
+    actuation_enabled: false,
+    stale_autoclose: false,
+    lines: [],
+    items: [{
+      digest: "b".repeat(64),
+      when: "2026-12-16 07:00",
+      sender: "billing@power.example",
+      raw_sender: "billing@power.example",
+      subject: "Bill <script>alert(1)</script>",
+      mailbox: "gmail",
+      kind: "bill",
+      meaning: "Invoice due",
+      wanted: "pay",
+      disposition: "surface",
+      disposition_label: "Keep visible",
+      cautioned: false,
+      checks: ["authenticated"],
+      open_item: true,
+      item_ref: "b".repeat(12),
+      can_done: true,
+      can_mark_needed: true,
+      can_mark_junk: true,
+      can_hide_sender: true,
+    }],
+  });
+  assert.strictEqual(mailList.children[0].textContent, "Done!");
+  const card = mailList.children[1];
+  assert.ok(card.children[0].children[0].textContent.includes("<script>alert(1)</script>"));
+  const btns = card.children[4].children.map((b) => b.textContent);
+  assert.deepStrictEqual(btns, ["Mark Done", "Not Junk", "Junk", "Hide Sender"]);
+  console.log("ok - renderMailSheet renders interactive inbox and actions buttons safely");
+}
+
+runAsyncChecks().catch((err) => {
+  console.error(`FAIL - renderMailSheet renders interactive inbox and actions buttons safely\n    ${err.stack || err.message}`);
+  process.exitCode = 1;
+});

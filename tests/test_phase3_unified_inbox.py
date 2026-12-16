@@ -718,6 +718,65 @@ class TestPhase3AdversarialHardening:
         assert h_sub.digest not in destructive
         assert destructive.get(h_tmp.digest) == "trash"
 
+    def test_backdated_date_header_cannot_bypass_trash_grace_and_overdue_reminders_stay_open(
+        self, tmp_path
+    ):
+        # 1. Non-provider mail with a backdated Date header 30 days ago but first_seen 1h ago
+        #    must NOT be planned for Trash (`TRASH_MIN_AGE_DAYS`).
+        now = T0 + 35 * DAY
+        backdated = _add_gmail_with_verdict(
+            tmp_path,
+            "backdated1",
+            frm="promo@brand.example",
+            subject="Backdated Newsletter",
+            at=T0,
+            disposition="expire_after_grace",
+        )
+        # Rewrite header as non-provider (`date_header`) and record verdict first_seen
+        # at now - 3600.
+        h_path = mailindex.header_path(tmp_path, backdated.digest)
+        raw_h = json.loads(h_path.read_text())
+        raw_h["at_source"] = "date_header"
+        h_path.write_text(json.dumps(raw_h))
+        v_path = mailverdicts.VerdictStore(tmp_path)._path(backdated.digest)
+        raw_v = json.loads(v_path.read_text())
+        for rec in raw_v["by_model"].values():
+            rec["recorded_at"] = now - 3600
+        v_path.write_text(json.dumps(raw_v))
+
+        planned = mailactor.plan_actions(tmp_path, now=now)
+        assert not any(
+            a.digest == backdated.digest and a.action == "trash" for a in planned
+        )
+
+        # 2. Case with overdue reminder OR amountless pay mail never auto-closes as stale.
+        store = mailcases.CaseStore(tmp_path)
+        c_overdue = store.act(mailcases.CREATE, {"title": "Overdue"}, by="test", now=T0)["case"]
+        store.cases[c_overdue].reminders.append(
+            {"at": T0, "due": "2020-01-01", "text": "Follow up"}
+        )
+        store._save(store.cases[c_overdue])
+
+        h_pay_no_amt = _add_gmail_with_verdict(
+            tmp_path,
+            "paynoamt",
+            frm="utility@billing.example",
+            subject="Bill ready",
+            at=T0,
+            wanted="pay",
+            disposition="surface",
+        )
+        c_pay = store.act(mailcases.CREATE, {"title": "Amountless bill"}, by="test", now=T0)["case"]
+        store.cases[c_pay].mails.append((T0, h_pay_no_amt.digest))
+        store._save(store.cases[c_pay])
+
+        cands = {
+            c["case"]
+            for c in mailactor.plan_stale_case_closures(tmp_path, now=now, stale_days=10)
+        }
+        assert c_overdue not in cands
+        assert c_pay not in cands
+
 
 def mailwatch_lock(state_dir):
     from aish import mailwatch

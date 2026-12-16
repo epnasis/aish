@@ -183,11 +183,14 @@ class GwsMailbox:
         *,
         bucket: TokenBucket | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        account: str = "",
     ) -> None:
         self.env = env
         self.runner = runner
         self.sleep = sleep
         self.bucket = bucket if bucket is not None else TokenBucket(sleep=sleep)
+        config_dir = str(env.get("GOOGLE_WORKSPACE_CLI_CONFIG_DIR") or "").strip()
+        self.account = account.strip() or (Path(config_dir).name if config_dir else "")
         self.last_failure: Failure | None = None
         self.quota_exhausted = False
         self.failures: dict[str, int] = {}
@@ -386,6 +389,7 @@ class SourcePass:
     abandoned: int = 0
     note: str = ""
     counts: dict[str, int] = field(default_factory=dict)
+    account: str = ""
 
 
 @dataclass
@@ -406,6 +410,7 @@ class Pass:
     reread: int = 0  # readings made without the body, superseded and read again
     late_read: int = 0  # answers an open follow-up rested on, read late
     settlement: dict[str, Any] = field(default_factory=dict)  # `mailsettle.SettlePass`
+    skipped_lease: bool = False
 
     def as_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -427,6 +432,8 @@ def record_health(state_dir: os.PathLike | str, result: Pass, now: float) -> dic
             raise TypeError("not a mapping")
     except (OSError, ValueError, TypeError):
         prior = {}
+    if result.skipped_lease:
+        return prior
     streak = int(prior.get("failed_listings") or 0)
     last_ok = prior.get("last_ok_at")
     if result.listing_ok:
@@ -437,7 +444,8 @@ def record_health(state_dir: os.PathLike | str, result: Pass, now: float) -> dic
     for name, sp in result.sources.items():
         held = sources.get(name)
         before: dict[str, Any] = held if isinstance(held, dict) else {}
-        entry = {
+        account = sp.account or str(before.get("account") or "")
+        entry: dict[str, Any] = {
             "failed_listings": 0 if sp.listing_ok else int(before.get("failed_listings") or 0) + 1,
             "last_ok_at": now if sp.listing_ok else before.get("last_ok_at"),
             "last_failure": sp.failure or (before.get("last_failure") if not sp.listing_ok
@@ -449,6 +457,8 @@ def record_health(state_dir: os.PathLike | str, result: Pass, now: float) -> dic
             # `last_run_at`, which `/mail` shows as not current.
             "last_run_at": now,
         }
+        if account:
+            entry["account"] = account
         sources[name] = entry
     state = {"failed_listings": streak, "last_ok_at": last_ok, "last_pass_at": now,
              "last_pass": result.as_json(), "sources": sources}
@@ -456,10 +466,18 @@ def record_health(state_dir: os.PathLike | str, result: Pass, now: float) -> dic
     return state
 
 
-def flush_counters(state_dir: os.PathLike | str, result: Pass, now: float) -> None:
+def flush_counters(
+    state_dir: os.PathLike | str,
+    result: Pass,
+    now: float,
+    *,
+    drain_vocab: bool = True,
+) -> None:
     """The pass's vocabulary tallies, in the `vocab` record shape, appended to
     a dated run log `vocab.scan` reads beside the session logs."""
-    lists = vocab.drain()
+    if result.skipped_lease:
+        return
+    lists = vocab.drain() if drain_vocab else {}
     day = datetime.datetime.fromtimestamp(now).strftime("%Y%m%d")
     path = mailindex.mail_dir(state_dir) / f"runs-{day}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -604,6 +622,7 @@ def run_once(
                 result.listing_ok = False
                 return result
         if not lease_held:
+            result.skipped_lease = True
             return result
     try:
         index = mailindex.MailIndex(state_dir)
@@ -617,6 +636,11 @@ def run_once(
         inbox_digests: list[str] = []
         for source in sources:
             sp = result.sources.setdefault(source.name, SourcePass())
+            sp.account = str(
+                getattr(source, "account", "")
+                or getattr(getattr(source, "mailbox", None), "account", "")
+                or ""
+            )
             got, inbox = _collect(source, sp, index=index, by_pid=by_pid, ledger=ledger,
                                   owners=owner_addresses, days=days, limit=limit, now=now())
             sp.note = source.note()
@@ -1506,7 +1530,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         owners.add(args.account.lower())
         gmail_env = env
-        mailboxes.append(GmailSource(GwsMailbox(env)))
+        mailboxes.append(GmailSource(GwsMailbox(env), account=args.account))
     if "tuta" in wanted:
         env, address = tuta_env()
         if address:
@@ -1554,7 +1578,8 @@ def main(argv: list[str] | None = None) -> int:
             holds_lock=True,
         )
         record_health(state_dir, result, started)
-        flush_counters(state_dir, result, started)
+        if not result.skipped_lease:
+            flush_counters(state_dir, result, started)
     print(json.dumps(result.as_json(), sort_keys=True))
     return 0 if result.listing_ok else 1
 

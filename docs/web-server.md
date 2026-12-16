@@ -612,6 +612,18 @@ CLI feedback, and web feedback carrying attachments, use the **classic flow**: t
 
 So a wire test whose SUBJECT is whether a card appears reads events into a list up to a bound and asserts on the list — `_run_to_done` in `tests/test_server.py`. It also asserts what reached the page, because "no card" and "nothing happened" are different outcomes and only one of them is the feature.
 
+## `/mail` — interactive inbox triage and background watch
+
+`GET /mail?token=…&mode=inbox|actions|search&q=…&limit=…` serves structured `items` (`mailview.inbox_triage_items` or `mailview.pending_action_items`) alongside human-readable `lines`. All three write endpoints are token-gated (`403` on bad token), execute inside `asyncio.to_thread`, return `Cache-Control: no-store`, and write strictly through canonical locked stores:
+
+- `POST /mail/actions/apply` — click-to-approve Gmail cleanup batch or single-digest run via `mailcases.store_lock` and `mailactor.run_actuation(..., execute=True, holds_lock=True)`, resolving the watched Gmail account via `mailactor.resolve_gmail_account` (`AISH_MAIL_ACCOUNT` -> `[mail].account` -> `watch_health.json` `sources.gmail.account` -> single `gws-accounts` directory).
+- `POST /mail/items/act` — resolves or restores an open item via `mailitemtool.plan`/`apply(..., carded=False)`, refusing cautioned items with `409`.
+- `POST /mail/prefs/act` — saves `correction` (`needed_action` / `junk`) immediately or previews `hide` rules (`confirm: false` returns the 90-day impact count before `confirm: true` writes via `mailprefs.apply` and syncs `mail.db`).
+
+Background `_mailwatch_loop` runs on a dedicated single-thread `_mailwatch_pool` (`L3`), yields whenever any `Session.busy` is True, passes `drain_vocab=False` to `mailwatch.flush_counters`, and skips health/counter writes when `result.skipped_lease` is set. `TestMailRouteAndBrowserTakeover`.
+
+---
+
 ## Not here
 
 - **Anything in `aish/static/`** — the rail, the transcript, the trace card, gesture handling, the console UI, the offline client, PWA reconnect, voice, approval-card accents: `docs/web-frontend.md`.

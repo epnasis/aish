@@ -201,3 +201,109 @@ class TestWiring:
         assert "no pass recorded" in printed(capsys)
         assert cli.handle_slash("/ma", agent, logref, tmp_path) == "handled"
         assert "no shadow results recorded yet" in printed(capsys)
+
+    def test_structured_triage_and_pending_action_items(self, tmp_path):
+        import time
+
+        from aish import maildb, mailprefs
+
+        recent_at = time.time() - 3600
+        old_at = recent_at - 10 * DAY
+        header = mailindex.Header(
+            digest="a" * 64,
+            provider_id="m-open",
+            mailbox="gmail",
+            message_id="m-open@msg.example",
+            in_reply_to=(),
+            references=(),
+            from_value="Power Co <billing@power.example>",
+            from_addr="billing@power.example",
+            to=("owner@example.org",),
+            cc=(),
+            at=recent_at,
+            at_source="provider",
+            date_header="",
+            direction="in",
+            subject="Electricity invoice",
+        )
+        junk_h = mailindex.Header(
+            digest="b" * 64,
+            provider_id="m-junk",
+            mailbox="gmail",
+            message_id="m-junk@msg.example",
+            in_reply_to=(),
+            references=(),
+            from_value="Promo <ads@promo.example>",
+            from_addr="ads@promo.example",
+            to=("owner@example.org",),
+            cc=(),
+            at=old_at,
+            at_source="provider",
+            date_header="",
+            direction="in",
+            subject="Old deal",
+        )
+        idx = mailindex.MailIndex(tmp_path)
+        idx.add(header, "Please pay 100 PLN")
+        idx.add(junk_h, "Promo offer")
+        vstore = mailverdicts.VerdictStore(tmp_path)
+        vstore.write({
+            "kind": "mail_verdict",
+            "mail": header.digest,
+            "provider_id": "m-open",
+            "at": header.at,
+            "recorded_at": header.at + 5,
+            "model": "qwen",
+            "ending": "ok",
+            "gate": {"auth": {"authenticated": True}},
+            "verdict": {
+                "kind": "bill",
+                "meaning": "Electricity invoice due",
+                "disposition": "surface",
+                "wanted": "pay",
+            },
+        })
+        vstore.write({
+            "kind": "mail_verdict",
+            "mail": junk_h.digest,
+            "provider_id": "m-junk",
+            "at": junk_h.at,
+            "recorded_at": junk_h.at + 5,
+            "model": "qwen",
+            "ending": "ok",
+            "gate": {"auth": {"authenticated": True}},
+            "verdict": {
+                "kind": "promo",
+                "meaning": "Sale promo",
+                "disposition": "expire_after_grace",
+                "wanted": "nothing",
+            },
+        })
+        maildb.MailDB(tmp_path).sync(
+            index=idx,
+            labels_by_digest={header.digest: ("INBOX",), junk_h.digest: ("INBOX",)},
+        )
+        inbox = mailview.inbox_triage_items(tmp_path, clean=_identity)
+        by_digest = {item["digest"]: item for item in inbox}
+        assert by_digest[header.digest]["can_done"] is True
+        assert by_digest[header.digest]["disposition_label"] == "Keep visible"
+        assert by_digest[junk_h.digest]["disposition_label"] == "Expendable"
+
+        actions = mailview.pending_action_items(tmp_path, clean=_identity)
+        assert actions["total_pending"] >= 1
+        assert any(a["action_label"] == "Move to 30-day Trash" for a in actions["pending"])
+
+        pref = mailprefs.plan(
+            tmp_path,
+            {
+                "action": "add",
+                "kind": "correction",
+                "mail": junk_h.digest,
+                "label": "needed_action",
+            },
+        )
+        assert mailprefs.apply(tmp_path, pref, source={"surface": "test"}, now=NOW).ok
+        inbox_after = {
+            i["digest"]: i for i in mailview.inbox_triage_items(tmp_path, clean=_identity)
+        }
+        assert inbox_after[junk_h.digest]["can_mark_needed"] is False

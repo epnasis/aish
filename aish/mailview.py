@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import mailactor, mailcases, maildb, mailindex, mailverdicts, mailwatch
+from . import mailactor, mailcases, maildb, mailindex, mailprefs, mailverdicts, mailwatch
 
 #: How many results `/mail` shows by default, and the most `/mail <n>` shows.
 MAIL_SHOWN = 20
@@ -433,4 +433,182 @@ def action_lines(
         if reason:
             line += f" — {reason}"
         out.append(("body", line))
+    return out
+
+
+_DISPOSITION_LABELS = {
+    "surface": "Keep visible",
+    "hold": "Hold for review",
+    "archive": "Archive",
+    "expire_after_grace": "Expendable",
+}
+
+_STATUS_LABELS = {
+    "shadow": "Dry-run preview",
+    "executed": "Applied",
+    "error": "Failed",
+    "aborted_live_guard": "Skipped (labels changed)",
+}
+
+
+def human_action_label(action: str, label_name: str = "") -> str:
+    act = (action or "").strip().lower()
+    if act == "trash":
+        return "Move to 30-day Trash"
+    if act == "archive":
+        return "Archive from Inbox"
+    if act == "label":
+        return f"Add label {label_name}".strip() if label_name else "Add label"
+    return act.replace("_", " ").capitalize() or "Action"
+
+
+def pending_action_items(
+    state_dir: os.PathLike | str,
+    *,
+    clean: Clean,
+    limit: int = MAIL_SHOWN,
+) -> dict[str, Any]:
+    """Structured pending Gmail cleanups + recent action history for interactive `/mail`."""
+    planned = mailactor.plan_actions(state_dir, sync=False)
+    db = maildb.MailDB(state_dir)
+    has_db = db.path.is_file()
+    pending: list[dict[str, Any]] = []
+    for act in reversed(planned):
+        if has_db and db.already_acted(act.digest, act.action, act.label_name):
+            continue
+        label_clean = _capped(clean, act.label_name, WORD_CHARS) if act.label_name else ""
+        pending.append({
+            "digest": act.digest,
+            "sender": _capped(clean, act.from_addr or "(no address)", ADDRESS_CHARS),
+            "subject": _capped(clean, act.subject or "(no subject)", SUBJECT_CHARS),
+            "action": act.action,
+            "label_name": label_clean,
+            "action_label": human_action_label(act.action, label_clean),
+            "reason": _capped(clean, act.reason, WHY_CHARS),
+            "confidence": round(float(act.confidence or 0.0), 2),
+        })
+        if len(pending) >= limit:
+            break
+
+    recent_rows = db.recent_actions(limit=limit) if has_db else []
+    recent: list[dict[str, Any]] = []
+    for row in recent_rows:
+        raw_digest = str(row.get("digest") or "")
+        header = mailindex.load_header(state_dir, raw_digest) if raw_digest else None
+        if header is not None:
+            sender = _capped(clean, header.from_addr or "(no address)", ADDRESS_CHARS)
+            subject = _capped(clean, header.subject or "(no subject)", SUBJECT_CHARS)
+        else:
+            sender = _capped(clean, raw_digest or "?", 16)
+            subject = "(message unavailable)"
+        act_name = str(row.get("action") or "")
+        label_clean = _capped(clean, str(row.get("label_name") or ""), WORD_CHARS)
+        status = str(row.get("status") or "")
+        recent.append({
+            "digest": raw_digest,
+            "when": _when(row.get("created_at")),
+            "sender": sender,
+            "subject": subject,
+            "action": _capped(clean, act_name, WORD_CHARS),
+            "label_name": label_clean,
+            "action_label": human_action_label(act_name, label_clean),
+            "status": _capped(clean, status, WORD_CHARS),
+            "status_label": _STATUS_LABELS.get(status, status or "Recorded"),
+            "reason": _capped(clean, str(row.get("detail") or row.get("reason") or ""), WHY_CHARS),
+        })
+
+    return {
+        "total_pending": len(pending),
+        "pending": pending,
+        "recent": recent,
+    }
+
+
+def inbox_triage_items(
+    state_dir: os.PathLike | str,
+    *,
+    clean: Clean,
+    limit: int = MAIL_SHOWN,
+) -> list[dict[str, Any]]:
+    """Structured inbox triage rows for `/mail` with safe capability flags."""
+    from . import mailitems
+
+    view = collect(state_dir, limit=limit)
+    idx = mailindex.MailIndex(state_dir)
+    ctx = mailitems.Context(state_dir, index=idx, now=time.time())
+    derived = ctx.derive()
+    open_by_anchor: dict[str, tuple[str, str]] = {}
+    for item in derived.items():
+        state = ctx.state_of(item)
+        if state.state != mailitems.SETTLED and not state.by_owner:
+            open_by_anchor.setdefault(item.anchor, (item.key, item.kind))
+    corrections = mailprefs.corrections(state_dir)
+
+    out: list[dict[str, Any]] = []
+    for row in view.rows:
+        record = row.record
+        header = row.header
+        digest = str(record.get("mail") or "")
+        if header is not None:
+            raw_sender = _capped(clean, header.from_addr or "", ADDRESS_CHARS)
+            name = _capped(clean, mailindex.display_name(header.from_value), NAME_CHARS)
+            sender = (raw_sender or "(no address)") + (f" ({name})" if name else "")
+            subject = _capped(clean, header.subject or "(no subject)", SUBJECT_CHARS)
+            mailbox = _capped(clean, getattr(header, "mailbox", "") or "", WORD_CHARS)
+        else:
+            raw_sender = ""
+            pid = _capped(clean, record.get("provider_id") or "?", ADDRESS_CHARS)
+            sender = f"(not in index: {pid})"
+            subject = "(message unavailable)"
+            mailbox = ""
+
+        verdict = record.get("verdict") if isinstance(record.get("verdict"), dict) else None
+        ending = _capped(clean, record.get("ending") or "?", WORD_CHARS)
+        cautioned = mailactor.is_cautioned(record)
+        raw_effective = (
+            mailverdicts.effective_disposition(record, closure=row.closure)
+            if verdict is not None
+            else ""
+        )
+        effective = str(raw_effective or "")
+        disp_label = (
+            _DISPOSITION_LABELS.get(effective, effective.replace("_", " ").capitalize())
+            if effective
+            else ""
+        )
+        kind = _capped(clean, verdict.get("kind") or "?", KIND_CHARS) if verdict else ""
+        meaning = _capped(clean, verdict.get("meaning") or "", MEANING_CHARS) if verdict else ""
+        wanted = _capped(clean, verdict.get("wanted") or "", WORD_CHARS) if verdict else ""
+        deadline = _capped(clean, verdict.get("deadline") or "", WORD_CHARS) if verdict else ""
+        why = _capped(clean, record.get("why") or "", WHY_CHARS) if verdict is None else ""
+        open_info = open_by_anchor.get(digest)
+        correction = corrections.get(digest, "")
+        has_valid_sender = bool(raw_sender and "@" in raw_sender)
+
+        out.append({
+            "digest": digest,
+            "when": _when(row.sort_at),
+            "sender": sender,
+            "raw_sender": raw_sender,
+            "subject": subject,
+            "mailbox": mailbox,
+            "kind": kind,
+            "meaning": meaning,
+            "ending": ending,
+            "why": why,
+            "wanted": wanted,
+            "deadline": "" if deadline == "none" else deadline,
+            "disposition": effective,
+            "disposition_label": disp_label,
+            "cautioned": cautioned,
+            "checks": gate_words(record, clean),
+            "open_item": open_info is not None,
+            "open_item_kind": open_info[1] if open_info is not None else "",
+            "item_ref": digest[:12] if digest else "",
+            "correction": correction,
+            "can_done": bool(open_info is not None and not cautioned and digest),
+            "can_mark_needed": bool(digest and correction != "needed_action"),
+            "can_mark_junk": bool(digest and correction != "junk"),
+            "can_hide_sender": bool(has_valid_sender and not cautioned),
+        })
     return out

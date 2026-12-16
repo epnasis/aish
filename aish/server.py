@@ -95,7 +95,16 @@ from . import (
     mailcases as mailcases,
 )
 from . import (
+    maildb as maildb,
+)
+from . import (
+    mailindex as mailindex,
+)
+from . import (
     mailprefs as mailprefs,
+)
+from . import (
+    mailverdicts as mailverdicts,
 )
 from . import (
     mailview as mailview,
@@ -1053,6 +1062,12 @@ class WebServer:
         self.paynotes: paynotes.Refresher | None = None
         self.paynotes_task: asyncio.Task | None = None
         self.mailwatch_task: asyncio.Task | None = None
+        # Dedicated worker pool for `_mailwatch_loop` so slow gws/LLM calls never
+        # contend with the default executor (`docs/web-server.md` L3).
+        self._mailwatch_pool = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="aish-mailwatch"
+        )
+        self.mail_actor_factory: Any = None
         self.sessions: dict[str, Session] = {}
         # Per-name in-flight cold opens (#178 P1-5): concurrent callers racing
         # on the same name await ONE build instead of each constructing a
@@ -1309,23 +1324,29 @@ class WebServer:
     async def _mailwatch_loop(self) -> None:
         """Coordinated background mailwatch inside aish-web (#161), gated by
         `MailDB` single-leader advisory lease + `pass_lock`."""
+        from . import mailactor
+
         while True:
             try:
                 await asyncio.sleep(mailwatch.WEB_WATCH_INTERVAL_S)
-                account = os.environ.get("AISH_MAIL_ACCOUNT", "").strip()
+                if any(s.busy for s in list(self.sessions.values())):
+                    continue
+                account = mailactor.resolve_gmail_account(self.state_dir)
                 model_spec = os.environ.get("AISH_MAIL_READER_MODEL", "").strip()
                 if not account or not model_spec:
                     continue
 
                 def _tick(acct: str = account, mspec: str = model_spec) -> None:
-                    from . import mailactor
-
-                    env, why = mailwatch.account_env(acct)
+                    if any(s.busy for s in list(self.sessions.values())):
+                        return
+                    env, _why = mailwatch.account_env(acct)
                     if env is None:
                         return
                     charter = mailwatch.load_reader()
                     settler = mailwatch.load_settler()
-                    boxes: list[Any] = [mailwatch.GmailSource(mailwatch.GwsMailbox(env))]
+                    boxes: list[Any] = [
+                        mailwatch.GmailSource(mailwatch.GwsMailbox(env), account=acct)
+                    ]
                     owners = {acct.lower()}
                     for raw_owner in os.environ.get("AISH_MAIL_OWNERS", "").split(","):
                         clean_owner = raw_owner.strip().lower()
@@ -1358,10 +1379,15 @@ class WebServer:
                             actor=actor,
                             holds_lock=True,
                         )
-                        mailwatch.record_health(self.state_dir, result, started)
-                        mailwatch.flush_counters(self.state_dir, result, started)
+                        if not result.skipped_lease:
+                            mailwatch.record_health(self.state_dir, result, started)
+                            # Never steal `vocab.drain()` from an active chat turn.
+                            mailwatch.flush_counters(
+                                self.state_dir, result, started, drain_vocab=False,
+                            )
 
-                await asyncio.to_thread(_tick)
+                loop = asyncio.get_running_loop()
+                await loop.run_in_executor(self._mailwatch_pool, _tick)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — background mailwatch must never crash web
@@ -1383,6 +1409,7 @@ class WebServer:
             self.paynotes_task.cancel()
         if self.mailwatch_task is not None and not self.mailwatch_task.done():
             self.mailwatch_task.cancel()
+        self._mailwatch_pool.shutdown(wait=False, cancel_futures=True)
         if self.permission_tightener is not None and not self.permission_tightener.done():
             self.permission_tightener.cancel()
         for session in self.sessions.values():
@@ -6628,8 +6655,12 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
 
         def build() -> dict:
             effective_mode = "search" if (mode == "search" or (q and mode != "actions")) else mode
+            items: Any = []
             if effective_mode == "actions":
                 rows = mailview.action_lines(self.state_dir, clean=_plain_mail_text, limit=limit)
+                items = mailview.pending_action_items(
+                    self.state_dir, clean=_plain_mail_text, limit=limit
+                )
             elif effective_mode == "search":
                 if q:
                     rows = mailview.search_lines(
@@ -6639,12 +6670,16 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
                     rows = [("body", "Type a search phrase to search mail.db.")]
             else:
                 rows = mailview.lines(self.state_dir, clean=_plain_mail_text, limit=limit)
+                items = mailview.inbox_triage_items(
+                    self.state_dir, clean=_plain_mail_text, limit=limit
+                )
             return {
                 "mode": effective_mode,
                 "query": q,
                 "actuation_enabled": mailactor.actuation_enabled(),
                 "stale_autoclose": mailactor.stale_autoclose_enabled(),
                 "lines": [{"style": style, "text": text} for style, text in rows],
+                "items": items,
             }
 
         try:
@@ -6652,6 +6687,187 @@ except Exception as ex:  # noqa: BLE001 - report any listing failure as 500
         except sqlite3.Error as exc:
             return JSONResponse({"error": f"mail database unavailable: {exc}"}, status_code=503)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    async def _mail_post_body(self, request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+        token = request.query_params.get("token") or request.headers.get("x-aish-token")
+        if not self._token_ok(token):
+            return None, JSONResponse({"error": "bad token"}, status_code=403)
+        raw = await request.body()
+        if len(raw) > 65_536:
+            return None, JSONResponse({"error": "request too large"}, status_code=413)
+        if not raw.strip():
+            return {}, None
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None, JSONResponse({"error": "invalid JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return None, JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+        return body, None
+
+    async def handle_mail_actions_apply(self, request) -> JSONResponse:
+        """POST /mail/actions/apply — click-to-approve Gmail cleanup batch or item."""
+        body, err = await self._mail_post_body(request)
+        if err is not None or body is None:
+            return err or JSONResponse({"error": "invalid request"}, status_code=400)
+        raw_digests = body.get("digests")
+        digests: list[str] | None = None
+        if raw_digests is not None:
+            if not isinstance(raw_digests, list) or not all(
+                isinstance(d, str) and d.strip() for d in raw_digests
+            ):
+                return JSONResponse(
+                    {"error": "digests must be a list of non-empty strings"}, status_code=400
+                )
+            digests = [d.strip() for d in raw_digests]
+
+        def run_apply() -> tuple[int, dict[str, Any]]:
+            if self.mail_actor_factory is not None:
+                actor = self.mail_actor_factory()
+            else:
+                account = mailactor.resolve_gmail_account(self.state_dir)
+                env, why = mailwatch.account_env(account)
+                if env is None:
+                    return 400, {"error": f"Gmail account not configured: {why}"}
+                actor = mailactor.GwsActor(env)
+            with mailcases.store_lock(self.state_dir) as held:
+                if not held:
+                    return 409, {
+                        "error": "Another mail run holds the store lock; try again shortly."
+                    }
+                res = mailactor.run_actuation(
+                    self.state_dir,
+                    actor=actor,
+                    digests=digests,
+                    execute=True,
+                    holds_lock=True,
+                )
+            summary = f"Applied {res.executed} Gmail action(s)"
+            if res.skipped:
+                summary += f", {res.skipped} skipped"
+            if res.errors:
+                summary += f", {res.errors} failed"
+            return 200, {
+                "ok": res.errors == 0,
+                "planned": res.planned,
+                "executed": res.executed,
+                "skipped": res.skipped,
+                "errors": res.errors,
+                "actions": res.actions,
+                "summary": summary,
+            }
+
+        try:
+            status, payload = await asyncio.to_thread(run_apply)
+        except sqlite3.Error as exc:
+            return JSONResponse({"error": f"mail database unavailable: {exc}"}, status_code=503)
+        return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+    async def handle_mail_items_act(self, request) -> JSONResponse:
+        """POST /mail/items/act — mark an open inbox item done or kept open."""
+        body, err = await self._mail_post_body(request)
+        if err is not None or body is None:
+            return err or JSONResponse({"error": "invalid request"}, status_code=400)
+        action = str(body.get("action") or "").strip().lower()
+        ref = str(body.get("ref") or "").strip()
+        if action not in (mailitems.RESOLVE, mailitems.RESTORE):
+            return JSONResponse({"error": "action must be resolve or restore"}, status_code=400)
+        if not ref:
+            return JSONResponse({"error": "ref is required"}, status_code=400)
+
+        def run_item() -> tuple[int, dict[str, Any]]:
+            try:
+                planned = mailitemtool.plan(self.state_dir, {"action": action, "ref": ref})
+            except mailitemtool.ItemError as exc:
+                return 400, {"error": str(exc)}
+            v_store = mailverdicts.VerdictStore(self.state_dir)
+            raw_v = v_store.read(planned.anchor)
+            by_model = raw_v.get("by_model") if isinstance(raw_v, dict) else None
+            actor_cautioned = isinstance(by_model, dict) and any(
+                mailactor.is_cautioned(rec) for rec in by_model.values() if isinstance(rec, dict)
+            )
+            if planned.cautioned or actor_cautioned:
+                return 409, {
+                    "error": (
+                        "This item carries a security or caution mark — review it in a "
+                        "chat approval card instead."
+                    )
+                }
+            applied = mailitemtool.apply(
+                self.state_dir,
+                planned,
+                source={"surface": "mail_ui"},
+                now=time.time(),
+                carded=False,
+            )
+            return (200 if applied.ok else 409), {"ok": applied.ok, "text": applied.text}
+
+        status, payload = await asyncio.to_thread(run_item)
+        return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+    async def handle_mail_prefs_act(self, request) -> JSONResponse:
+        """POST /mail/prefs/act — label correction (`needed_action`/`junk`) or sender hide rule."""
+        body, err = await self._mail_post_body(request)
+        if err is not None or body is None:
+            return err or JSONResponse({"error": "invalid request"}, status_code=400)
+        kind = str(body.get("kind") or "").strip().lower()
+        if kind == mailprefs.CORRECTION:
+            args: dict[str, Any] = {
+                "action": "add",
+                "kind": mailprefs.CORRECTION,
+                "mail": str(body.get("digest") or "").strip(),
+                "label": str(body.get("label") or "").strip().lower(),
+            }
+        elif kind == mailprefs.HIDE:
+            args = {
+                "action": "add",
+                "kind": mailprefs.HIDE,
+                "sender": str(body.get("sender") or "").strip(),
+            }
+        else:
+            return JSONResponse({"error": "kind must be correction or hide"}, status_code=400)
+        confirm = bool(body.get("confirm", False))
+
+        def run_pref() -> tuple[int, dict[str, Any]]:
+            try:
+                planned = mailprefs.plan(self.state_dir, args)
+            except mailprefs.PrefError as exc:
+                return 400, {"error": str(exc)}
+            if kind == mailprefs.HIDE and not confirm:
+                return 200, {
+                    "ok": True,
+                    "confirm_required": True,
+                    "preview": planned.card,
+                    "sentence": planned.sentence,
+                }
+            applied = mailprefs.apply(
+                self.state_dir,
+                planned,
+                source={"surface": "mail_ui"},
+                now=time.time(),
+            )
+            if not applied.ok:
+                return 409, {"ok": False, "error": applied.text}
+            with mailcases.store_lock(self.state_dir) as held:
+                if held:
+                    maildb.MailDB(self.state_dir).sync(
+                        index=mailindex.MailIndex(self.state_dir),
+                        store=mailcases.CaseStore(self.state_dir),
+                        holds_lock=True,
+                    )
+            return 200, {
+                "ok": True,
+                "saved": True,
+                "pref_id": applied.pref_id,
+                "text": applied.text,
+                "sentence": planned.sentence,
+            }
+
+        try:
+            status, payload = await asyncio.to_thread(run_pref)
+        except sqlite3.Error as exc:
+            return JSONResponse({"error": f"mail database unavailable: {exc}"}, status_code=503)
+        return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
 
     async def handle_version(self, request) -> JSONResponse:
         """GET /version?token=… — running SemVer, commit SHA, and GitHub release links."""
@@ -7321,6 +7537,9 @@ def create_app(
             Route("/memory", server.handle_memory, methods=["GET"]),
             Route("/memory/entry", server.handle_memory_entry, methods=["GET"]),
             Route("/mail", server.handle_mail, methods=["GET"]),
+            Route("/mail/actions/apply", server.handle_mail_actions_apply, methods=["POST"]),
+            Route("/mail/items/act", server.handle_mail_items_act, methods=["POST"]),
+            Route("/mail/prefs/act", server.handle_mail_prefs_act, methods=["POST"]),
             Route("/version", server.handle_version, methods=["GET"]),
             Route("/explain", server.handle_explain, methods=["GET"]),
             Route("/evidence/{session}/{digest}", server.handle_evidence, methods=["GET"]),

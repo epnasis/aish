@@ -21,7 +21,7 @@ import time
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from pathlib import Path
 from typing import Any
 
 from . import (
@@ -88,6 +88,42 @@ def _read_mail_config() -> dict[str, Any]:
         return {}
     mail_cfg = raw.get("mail")
     return dict(mail_cfg) if isinstance(mail_cfg, dict) else {}
+
+
+def resolve_gmail_account(state_dir: os.PathLike | str) -> str:
+    """Resolve the Gmail account without guessing when multiple accounts exist.
+
+    Order: `AISH_MAIL_ACCOUNT`, `[mail].account` in `config.toml`,
+    `watch_health.json` (`sources.gmail.account`), or single directory fallback
+    under `~/.config/gws-accounts`.
+    """
+    env_acct = os.environ.get("AISH_MAIL_ACCOUNT", "").strip()
+    if env_acct:
+        return env_acct
+    cfg_acct = str(_read_mail_config().get("account") or "").strip()
+    if cfg_acct:
+        return cfg_acct
+    health_file = mailindex.mail_dir(state_dir) / "watch_health.json"
+    try:
+        health = json.loads(health_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        health = {}
+    if isinstance(health, dict):
+        sources = health.get("sources")
+        gmail = sources.get("gmail") if isinstance(sources, dict) else None
+        if isinstance(gmail, dict):
+            acct = str(gmail.get("account") or "").strip()
+            if acct:
+                return acct
+    root = Path(os.environ.get("GWS_ACCOUNTS_ROOT") or Path.home() / ".config" / "gws-accounts")
+    if root.is_dir():
+        candidates = [
+            p.name for p in sorted(root.iterdir())
+            if p.is_dir() and "@" in p.name
+        ]
+        if len(candidates) == 1:
+            return candidates[0]
+    return ""
 
 
 def actuation_enabled() -> bool:
@@ -320,6 +356,13 @@ def _is_cautioned(record: dict[str, Any]) -> bool:
     )
 
 
+def is_cautioned(record: Mapping[str, Any] | None) -> bool:
+    """Public alias for checking whether a verdict record carries a caution flag."""
+    if not isinstance(record, Mapping):
+        return False
+    return _is_cautioned(dict(record))
+
+
 def plan_actions(
     state_dir: os.PathLike | str,
     *,
@@ -461,7 +504,17 @@ def plan_actions(
             continue
 
         eff = mailverdicts.effective_disposition(record, closure=closure)
-        age_s = max(0.0, ts - float(header.at or ts))
+        # Non-provider clocks (e.g. Tuta's sender-written Date header) can be
+        # backdated before arrival, so clamp up to aish's first-read clock.
+        header_at = float(header.at or ts)
+        if header.at_source == "provider":
+            received_at = header_at
+        else:
+            first_seen = ctx.first_read(digest)
+            if first_seen == float("inf"):
+                first_seen = ts
+            received_at = max(header_at, first_seen)
+        age_s = max(0.0, ts - received_at)
         att_raw = record.get("attachments")
         att_d: dict[str, Any] = att_raw if isinstance(att_raw, dict) else {}
         attach_count = int(att_d.get("count") or 0)
@@ -534,7 +587,6 @@ def plan_stale_case_closures(
         for p in pref_store.of(mailprefs.REMIND)
         if p.fields.get("case")
     }
-    today_iso = date.fromtimestamp(ts).isoformat()
     cutoff = ts - max(1, stale_days) * 86_400
 
     candidates: list[dict[str, Any]] = []
@@ -548,15 +600,21 @@ def plan_stale_case_closures(
             continue
         if any(d in busy_digests for _at, d in case.mails):
             continue
-        # Never auto-close a case holding recorded amounts unless all pay items resolved.
+        # Never auto-close a case with recorded amounts OR a pay-wanted mail unless
+        # all derived items resolved.
         case_digests = {d for _a, d in case.mails}
-        if case.amounts:
+        has_pay_mail = any(
+            (r := ctx.readings.get(d)) is not None
+            and str(r.verdict.get("wanted") or "") == "pay"
+            for d in case_digests
+        )
+        if case.amounts or has_pay_mail:
             case_items = [item for item in derived.items() if item.anchor in case_digests]
             if not case_items or not all(
                 ctx.state_of(item).state == mailitems.SETTLED for item in case_items
             ):
                 continue
-        if any(str(r.get("due") or "") >= today_iso for r in case.reminders if isinstance(r, dict)):
+        if any(isinstance(r, dict) and (r.get("due") or r.get("text")) for r in case.reminders):
             continue
         candidates.append({
             "case": cid,
@@ -676,23 +734,6 @@ def run_actuation(
 
         # Refresh live Gmail labels immediately prior to destructive Inbox/Trash acts.
         cur_labels = set(known_labels.get(act.digest, ()))
-        if act.action in ("archive", "trash"):
-            live_lbls = actor.live_labels(act.provider_id)
-            if live_lbls is not None:
-                cur_labels = live_lbls
-                db.update_labels(act.digest, cur_labels, checked_at=ts)
-                if "STARRED" in cur_labels or "INBOX" not in cur_labels:
-                    result.skipped += 1
-                    result.actions.append({
-                        **asdict(act),
-                        "created_at": ts,
-                        "executed": False,
-                        "dry_run": False,
-                        "status": "aborted_live_guard",
-                        "detail": "live Gmail labels changed (STARRED or removed from INBOX)",
-                    })
-                    continue
-
         rec = {
             **asdict(act),
             "created_at": ts,
@@ -702,6 +743,22 @@ def run_actuation(
             "detail": "",
         }
         try:
+            if act.action in ("archive", "trash"):
+                live_lbls = actor.live_labels(act.provider_id)
+                if live_lbls is not None:
+                    cur_labels = live_lbls
+                    db.update_labels(act.digest, cur_labels, checked_at=ts)
+                    if "STARRED" in cur_labels or "INBOX" not in cur_labels:
+                        result.skipped += 1
+                        result.actions.append({
+                            **asdict(act),
+                            "created_at": ts,
+                            "executed": False,
+                            "dry_run": False,
+                            "status": "aborted_live_guard",
+                            "detail": "live Gmail labels changed (STARRED or removed from INBOX)",
+                        })
+                        continue
             if act.action == "label":
                 actor.add_label(act.provider_id, act.label_name)
                 cur_labels.add(act.label_name)
@@ -725,12 +782,13 @@ def run_actuation(
         _persist_action_record(state_dir, db, rec)
         result.actions.append(rec)
 
-    stale_closed, stale_cands = close_stale_cases(
-        state_dir,
-        now=ts,
-        apply=live and stale_autoclose_enabled(),
-        holds_lock=holds_lock,
-    )
-    result.stale_closed = stale_closed
-    result.stale_shadow = 0 if stale_closed else len(stale_cands)
+    if digests is None:
+        stale_closed, stale_cands = close_stale_cases(
+            state_dir,
+            now=ts,
+            apply=live and stale_autoclose_enabled(),
+            holds_lock=holds_lock,
+        )
+        result.stale_closed = stale_closed
+        result.stale_shadow = 0 if stale_closed else len(stale_cands)
     return result

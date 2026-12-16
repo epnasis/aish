@@ -12374,6 +12374,223 @@ class TestMailRouteAndBrowserTakeover:
             assert frame["url"] == "https://bank.example/2fa"
         assert calls == [("", False, "chat-tab-key-42")]
 
+    def test_mail_interactive_post_routes_and_watch_pool(self, app_env, monkeypatch):
+        from aish import (
+            mailactor,
+            maildb,
+            mailindex,
+            mailitems,
+            mailprefs,
+            mailverdicts,
+        )
+
+        client, _ = make_client(app_env, [])
+        state_dir = client.app.state.server.state_dir
+
+        now_ts = time.time()
+        open_at = now_ts - 3600
+        junk_at = now_ts - 14 * 86_400
+        caution_at = now_ts - 1800
+        open_digest = "c" * 64
+        junk_digest = "d" * 64
+        caution_digest = "e" * 64
+        idx = mailindex.MailIndex(state_dir)
+        for d, pid, frm, subj, ts in (
+            (open_digest, "m-open", "bill@vendor.example", "Invoice 42", open_at),
+            (junk_digest, "m-junk", "ads@promo.example", "Flash sale", junk_at),
+            (caution_digest, "m-caut", "alert@weird.example", "Urgent reset", caution_at),
+        ):
+            idx.add(
+                mailindex.Header(
+                    digest=d,
+                    provider_id=pid,
+                    mailbox="gmail",
+                    message_id=f"{pid}@msg.example",
+                    in_reply_to=(),
+                    references=(),
+                    from_value=frm,
+                    from_addr=frm,
+                    to=("owner@example.org",),
+                    cc=(),
+                    at=ts,
+                    at_source="provider",
+                    date_header="",
+                    direction="in",
+                    subject=subj,
+                ),
+                f"Body for {subj}",
+            )
+        vstore = mailverdicts.VerdictStore(state_dir)
+        vstore.write({
+            "kind": "mail_verdict",
+            "mail": open_digest,
+            "provider_id": "m-open",
+            "at": open_at,
+            "recorded_at": open_at + 10,
+            "model": "qwen",
+            "ending": "ok",
+            "gate": {"auth": {"authenticated": True}},
+            "verdict": {
+                "kind": "bill",
+                "meaning": "Invoice due",
+                "disposition": "surface",
+                "wanted": "pay",
+            },
+        })
+        vstore.write({
+            "kind": "mail_verdict",
+            "mail": junk_digest,
+            "provider_id": "m-junk",
+            "at": junk_at,
+            "recorded_at": junk_at + 10,
+            "model": "qwen",
+            "ending": "ok",
+            "gate": {"auth": {"authenticated": True}},
+            "verdict": {
+                "kind": "promo",
+                "meaning": "Promo",
+                "disposition": "expire_after_grace",
+                "wanted": "nothing",
+            },
+        })
+        vstore.write({
+            "kind": "mail_verdict",
+            "mail": caution_digest,
+            "provider_id": "m-caut",
+            "at": caution_at,
+            "recorded_at": caution_at + 10,
+            "model": "qwen",
+            "ending": "ok",
+            "gate": {
+                "auth": {"authenticated": False, "why": "dmarc=fail"},
+                "flags": [{"what": "spoof", "detail": "domain mismatch"}],
+            },
+            "verdict": {
+                "kind": "alert",
+                "meaning": "Reset link",
+                "disposition": "surface",
+                "wanted": "decide",
+            },
+        })
+        maildb.MailDB(state_dir).sync(
+            index=idx,
+            labels_by_digest={
+                open_digest: ("INBOX",),
+                junk_digest: ("INBOX",),
+                caution_digest: ("INBOX",),
+            },
+        )
+
+        gws_calls: list[list[str]] = []
+
+        def fake_actor_runner(args, _env):
+            gws_calls.append(list(args))
+            if "get" in args:
+                return {"id": "m-junk", "labelIds": ["INBOX"]}
+            if "labels" in args and "list" in args:
+                return {"labels": [{"id": "lbl1", "name": mailactor.LABEL_BILL}]}
+            if "labels" in args and "create" in args:
+                return {"id": "lbl-new", "name": args[-1]}
+            return {"ok": True}
+
+        monkeypatch.setattr(mailactor, "actuation_enabled", lambda: False)
+        client.app.state.server.mail_actor_factory = lambda: mailactor.GwsActor(
+            {}, runner=fake_actor_runner
+        )
+
+        with client:
+            # 1. Token gate enforced on every POST route.
+            assert client.post(
+                "/mail/actions/apply", params={"token": "wrong"}, json={}
+            ).status_code == 403
+            assert client.post(
+                "/mail/items/act",
+                params={"token": "wrong"},
+                json={"action": "resolve", "ref": open_digest},
+            ).status_code == 403
+            assert client.post(
+                "/mail/prefs/act",
+                params={"token": "wrong"},
+                json={"kind": "correction", "digest": junk_digest, "label": "needed_action"},
+            ).status_code == 403
+
+            # 2. GET /mail exposes structured items for interactive UI.
+            inbox = client.get("/mail", params={"mode": "inbox"}).json()
+            assert len(inbox["items"]) == 3
+            actions_before = client.get("/mail", params={"mode": "actions"}).json()
+            assert actions_before["items"]["total_pending"] >= 1
+
+            # 3. POST /mail/actions/apply runs cleanups live even in click-to-approve mode.
+            applied = client.post(
+                "/mail/actions/apply", json={"digests": [junk_digest]}
+            )
+            assert applied.status_code == 200
+            applied_data = applied.json()
+            assert applied_data["executed"] >= 1
+            assert any("trash" in call for call in gws_calls)
+
+            # 4. POST /mail/items/act resolves open items and blocks cautioned items cleanly.
+            res_ok = client.post(
+                "/mail/items/act", json={"action": mailitems.RESOLVE, "ref": open_digest[:12]}
+            )
+            assert res_ok.status_code == 200 and res_ok.json()["ok"] is True
+            res_caution = client.post(
+                "/mail/items/act", json={"action": mailitems.RESOLVE, "ref": caution_digest[:12]}
+            )
+            assert res_caution.status_code == 409
+
+            # 5. POST /mail/prefs/act previews hide before saving, then saves + syncs on confirm.
+            preview = client.post(
+                "/mail/prefs/act",
+                json={"kind": "hide", "sender": "ads@promo.example", "confirm": False},
+            )
+            assert preview.status_code == 200
+            assert preview.json()["confirm_required"] is True
+            assert len(mailprefs.Store.load(state_dir).entries) == 0
+
+            saved = client.post(
+                "/mail/prefs/act",
+                json={"kind": "hide", "sender": "ads@promo.example", "confirm": True},
+            )
+            assert saved.status_code == 200 and saved.json()["saved"] is True
+            assert len(mailprefs.Store.load(state_dir).of(mailprefs.HIDE)) == 1
+
+            corr = client.post(
+                "/mail/prefs/act",
+                json={"kind": "correction", "digest": open_digest, "label": "needed_action"},
+            )
+            assert corr.status_code == 200 and corr.json()["saved"] is True
+            assert maildb.MailDB(state_dir).sender_feedback("bill@vendor.example").protected is True
+
+            # 6. Dedicated single-thread pool and busy-session skip in `_mailwatch_loop`.
+            import asyncio
+
+            from aish import mailwatch
+
+            srv = client.app.state.server
+            assert srv._mailwatch_pool._max_workers == 1
+            called: list[str] = []
+            monkeypatch.setattr(
+                mailactor, "resolve_gmail_account",
+                lambda _sd: (called.append("resolved") or ""),
+            )
+            list(srv.sessions.values())[0].busy = True
+            sleep_n = 0
+
+            async def fake_sleep(_s: float) -> None:
+                nonlocal sleep_n
+                sleep_n += 1
+                if sleep_n > 1:
+                    raise asyncio.CancelledError
+
+            monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+            try:
+                asyncio.run(srv._mailwatch_loop())
+            except asyncio.CancelledError:
+                pass
+            assert called == []
+            assert mailwatch.health_path(state_dir).exists() is False
+
 
 class TestVersionRouteAndHello:
     """SemVer + build commit identity in WS hello and GET /version."""

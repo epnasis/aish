@@ -1096,6 +1096,48 @@ class TestTheBrief:
         # A first-contact sender, only the Reader's word: its own section, once.
         assert entry["brief"]["first_contact"] == [h.digest]
 
+    def test_due_recurring_bills_from_paysig_surface_without_leaking_account(self, tmp_path):
+        from aish import paysig
+
+        fresh_health(tmp_path)
+        bills_file = paysig.bills_path(tmp_path)
+        bills_file.parent.mkdir(parents=True, exist_ok=True)
+        bills_file.write_text(json.dumps({
+            "schema": 1,
+            "written_at": "2026-12-16T07:00:00",
+            "checked_to": "2026-12-16",
+            "by": "bank_sync",
+            "bills": {
+                "bill:secret-id-999": {
+                    "id": "bill:secret-id-999",
+                    "account": "PL61109010140000071219812874",
+                    "names": [
+                        {"name": "City Water Works", "first": "2026-01-05", "last": "2026-11-05"}
+                    ],
+                    "cadence": "monthly",
+                }
+            },
+            "findings": [{
+                "bill": "bill:secret-id-999",
+                "finding": paysig.EXPECTED_NOT_SEEN,
+                "days_late": 4,
+                "expected_by": "2026-12-12",
+            }],
+        }))
+
+        post = FakePost([ok()])
+        run(tmp_path, post)
+        payload = post.calls[0][1]
+        for body in (payload["brief"], payload["report"]):
+            assert "Due recurring bills" in body
+            assert "City Water Works" in body
+            assert "monthly" in body
+            assert "2026-12-12" in body
+            assert "4d late" in body
+            assert "PL61109010140000071219812874" not in body
+            assert "secret-id-999" not in body
+        assert "Nothing needs you." not in payload["brief"]
+
 
 def dated(state, gid: str, *, wanted: str, deadline: str = "none", at_days: float = 3,
           now: float = NOW, listed: bool = True, frm: str = "", **verdict) -> mailindex.Header:

@@ -296,8 +296,9 @@ class GmailSource:
     name = "gmail"
     stable_ids = True
 
-    def __init__(self, mailbox: Any) -> None:
+    def __init__(self, mailbox: Any, *, account: str = "") -> None:
         self.mailbox = mailbox
+        self.account = account.strip() or str(getattr(mailbox, "account", "") or "")
         self.last_failure: Failure | None = None
         self.counts: dict[str, int] = {}
 

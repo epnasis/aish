@@ -562,6 +562,7 @@ class Report:
     bank_new_pairs: dict[str, Any] = field(default_factory=dict)
     bank_counts: dict[str, int] = field(default_factory=dict)
     has_pay: bool = False
+    bill_alerts: list[str] = field(default_factory=list)
 
     def brief_sections(self) -> dict[str, list[str]]:
         """Which digests the brief listed, per section, and which it counted —
@@ -1068,8 +1069,47 @@ def build(
     report.recent_trusts = recent_trusts(store, report.since_acts_from)
     report.missed = misses(ctx, ledger)
     _bank(report, ctx, bank_sync)
+    report.bill_alerts = _bill_alerts(state_dir, clean)
     brief_plan(report, ctx, ledger_digests(ledger, "followups"))
     return report
+
+
+def _bill_alerts(state_dir: os.PathLike | str, clean: Clean) -> list[str]:
+    """Human-readable recurring-bill alerts from `paysig.read_bills`; never exposes
+    payee account strings or internal bill hashes (`docs/payments.md`)."""
+    from . import paysig
+
+    data = paysig.read_bills(state_dir)
+    findings = data.get("findings")
+    bills = data.get("bills")
+    if not isinstance(findings, list) or not isinstance(bills, dict):
+        return []
+    lines: list[str] = []
+    for item in findings:
+        if not isinstance(item, dict) or item.get("finding") != paysig.EXPECTED_NOT_SEEN:
+            continue
+        bill_id = str(item.get("bill") or "")
+        raw_bill = bills.get(bill_id)
+        bill: dict[str, Any] = raw_bill if isinstance(raw_bill, dict) else {}
+        raw_names = bill.get("names")
+        names: list[Any] = raw_names if isinstance(raw_names, list) else []
+        raw_name = ""
+        for entry in names:
+            if isinstance(entry, dict) and entry.get("name"):
+                raw_name = str(entry["name"])
+                break
+        payee = safe(clean, raw_name or "Unnamed biller", SUBJECT_CHARS)
+        cadence = safe(clean, str(bill.get("cadence") or "recurring"), WORD_CHARS)
+        expected_by = safe(clean, str(item.get("expected_by") or ""), WORD_CHARS)
+        days_late = int(item.get("days_late") or 0)
+        if expected_by and days_late > 0:
+            due_note = f" (expected by {expected_by}, {days_late}d late)"
+        elif expected_by:
+            due_note = f" (expected by {expected_by})"
+        else:
+            due_note = ""
+        lines.append(f"- {payee} — {cadence} payment not seen yet{due_note}")
+    return lines
 
 
 def _bank(report: Report, ctx: Any, sync: Any) -> None:
@@ -1913,6 +1953,8 @@ def render(report: Report, *, clean: Clean, account: str = "") -> str:
         notes=counted_lines(report),
     )
     lines += _follow_section(report, clean, account)
+    if report.bill_alerts:
+        lines += _section("Due recurring bills", report.bill_alerts, len(report.bill_alerts), "")
     excluded = report.excluded
     body = lines
     lines = ["", "---"]  # the footer: what was NOT shown, and why — never cut by the cap
@@ -2338,6 +2380,7 @@ def render_brief(report: Report, *, clean: Clean, account: str = "") -> str:
             lines.extend(["", f"**{title}**", *rows])
 
     section("Reminders", [f"- {d.text}" for d in report.reminders])
+    section("Due recurring bills", report.bill_alerts)
     section("New", [brief_line(i, clean, account, now) for i in report.brief_new]
             + [brief_followup_line(f, clean, account, now) for f in report.brief_yours_new])
     section("Still open",
@@ -2350,8 +2393,8 @@ def render_brief(report: Report, *, clean: Clean, account: str = "") -> str:
     section("Waiting on others",
             [brief_followup_line(f, clean, account, now) for f in report.brief_waiting])
     section("Senders on your cases", _brief_trust(report, clean))
-    if not any((report.reminders, report.brief_new, report.brief_open, report.brief_grouped,
-                report.brief_first_contact, report.brief_yours_new,
+    if not any((report.reminders, report.bill_alerts, report.brief_new, report.brief_open,
+                report.brief_grouped, report.brief_first_contact, report.brief_yours_new,
                 report.brief_yours_open, report.brief_waiting, report.brief_trust_drawn)):
         lines += ["", "Nothing needs you."]
     lines.append("")
@@ -2697,6 +2740,8 @@ def run(
     # After the sync and the mail bills' pairs: the bill notes' signatures and
     # pairs, which read both (docs/payments.md §Matching bills to payments).
     signatures = None if dry_run else _learn_payment_signatures(state_dir, now)
+    if signatures is not None:
+        report.bill_alerts = _bill_alerts(state_dir, clean)
     text = render(report, clean=clean, account=account)
     brief_failed = ""
     try:

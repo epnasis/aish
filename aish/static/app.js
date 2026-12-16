@@ -20096,6 +20096,9 @@ let mailMode = "inbox";
 let mailLimit = "";
 let mailTimer = null;
 let mailSeq = 0;
+let mailNotice = null;
+let mailHidePreview = null;
+let mailBusy = false;
 
 function syncMailPills(mode) {
   if (!$("mail-filters")) return;
@@ -20107,6 +20110,8 @@ function syncMailPills(mode) {
 function openMailSheet(mode, initialQuery, limit) {
   mailMode = mode === "actions" || mode === "search" ? mode : "inbox";
   mailLimit = limit ? String(limit) : "";
+  mailNotice = null;
+  mailHidePreview = null;
   $("mail-search").value = String(initialQuery || "");
   syncMailPills(mailMode);
   $("mail-summary").textContent = "Loading inbox view…";
@@ -20117,7 +20122,8 @@ function openMailSheet(mode, initialQuery, limit) {
 
 async function loadMailSheet() {
   const seq = ++mailSeq;
-  const q = $("mail-search").value.trim();
+  const searchEl = $("mail-search");
+  const q = ((searchEl && searchEl.value) || "").trim();
   const mode = (q && mailMode !== "actions") ? "search" : mailMode;
   syncMailPills(mode);
   const list = $("mail-list");
@@ -20133,6 +20139,309 @@ async function loadMailSheet() {
     if (seq !== mailSeq) return;
     $("mail-summary").textContent = `Could not load /mail (${err.message || err})`;
     list.textContent = "";
+  }
+}
+
+async function postMailAction(endpoint, payload, okFallback) {
+  if (mailBusy) return null;
+  mailBusy = true;
+  try {
+    const res = await fetch(memoryApiUrl(endpoint, {}), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+      cache: "no-store",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || data.text || `HTTP ${res.status}`);
+    }
+    if (data.confirm_required) {
+      return data;
+    }
+    mailHidePreview = null;
+    mailNotice = {
+      kind: "ok",
+      text: data.summary || data.text || okFallback || "Saved.",
+    };
+    await loadMailSheet();
+    return data;
+  } catch (err) {
+    mailNotice = { kind: "err", text: String((err && err.message) || err || "Action failed") };
+    await loadMailSheet();
+    return null;
+  } finally {
+    mailBusy = false;
+  }
+}
+
+function makeMailButton(label, cls, onClick) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "mail-act-btn" + (cls ? " " + cls : "");
+  btn.textContent = label;
+  btn.onclick = onClick;
+  return btn;
+}
+
+function appendMailNotice(list) {
+  if (!mailNotice || !mailNotice.text) return;
+  const el = document.createElement("div");
+  el.className = `mail-feedback ${mailNotice.kind === "err" ? "err" : "ok"}`;
+  el.textContent = mailNotice.text;
+  list.appendChild(el);
+}
+
+function renderMailActionsItems(list, items, live) {
+  const pending = items.pending || [];
+  const recent = items.recent || [];
+
+  const intro = document.createElement("div");
+  intro.className = "mail-row mail-section-head";
+  const headRow = document.createElement("div");
+  headRow.className = "mail-head-row";
+  const title = document.createElement("div");
+  title.className = "mail-head";
+  title.textContent = `Pending Gmail cleanups (${pending.length})`;
+  headRow.appendChild(title);
+  if (pending.length) {
+    const acts = document.createElement("div");
+    acts.className = "mail-actions";
+    acts.appendChild(
+      makeMailButton("Run Pending Gmail Cleanups", "primary", () =>
+        postMailAction("mail/actions/apply", {}, "Applied pending Gmail cleanups."),
+      ),
+    );
+    headRow.appendChild(acts);
+  }
+  intro.appendChild(headRow);
+  const sub = document.createElement("div");
+  sub.className = "mail-line";
+  sub.textContent = live
+    ? "Automatic cleanup is enabled, or click Run to apply specific cleanups immediately."
+    : "Automatic schedule is off — click Run on an item (or Run Pending Gmail Cleanups) to apply in Gmail.";
+  intro.appendChild(sub);
+  list.appendChild(intro);
+
+  if (!pending.length) {
+    const empty = document.createElement("div");
+    empty.className = "mail-row";
+    empty.textContent = "No pending Gmail cleanups right now.";
+    list.appendChild(empty);
+  } else {
+    for (const act of pending) {
+      const row = document.createElement("div");
+      row.className = "mail-row";
+      const top = document.createElement("div");
+      top.className = "mail-head-row";
+      const head = document.createElement("div");
+      head.className = "mail-head";
+      head.textContent = `${act.sender || "?"} — ${act.subject || "(no subject)"}`;
+      const badges = document.createElement("div");
+      badges.className = "mail-badges";
+      badges.appendChild(makeMailChip(
+        act.action_label || act.action || "Action",
+        act.action === "trash" ? "mail-badge bad" : "mail-badge info",
+      ));
+      top.appendChild(head);
+      top.appendChild(badges);
+      row.appendChild(top);
+      if (act.reason) {
+        const line = document.createElement("div");
+        line.className = "mail-line";
+        line.textContent = act.reason;
+        row.appendChild(line);
+      }
+      const actions = document.createElement("div");
+      actions.className = "mail-actions";
+      actions.appendChild(
+        makeMailButton("Run", "primary", () =>
+          postMailAction(
+            "mail/actions/apply",
+            { digests: [act.digest] },
+            `Applied ${act.action_label || "cleanup"}.`,
+          ),
+        ),
+      );
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
+  }
+
+  const histHead = document.createElement("div");
+  histHead.className = "mail-row mail-section-head";
+  const hTitle = document.createElement("div");
+  hTitle.className = "mail-head";
+  hTitle.textContent = `Recent activity (${recent.length})`;
+  histHead.appendChild(hTitle);
+  list.appendChild(histHead);
+
+  if (!recent.length) {
+    const emptyHist = document.createElement("div");
+    emptyHist.className = "mail-row";
+    emptyHist.textContent = "No recent Gmail cleanups recorded yet.";
+    list.appendChild(emptyHist);
+    return;
+  }
+  for (const entry of recent) {
+    const row = document.createElement("div");
+    row.className = "mail-row";
+    const top = document.createElement("div");
+    top.className = "mail-head-row";
+    const head = document.createElement("div");
+    head.className = "mail-head";
+    head.textContent = `${entry.when || ""}  ${entry.sender || "?"} — ${entry.subject || "(no subject)"}`;
+    const badges = document.createElement("div");
+    badges.className = "mail-badges";
+    const cls = entry.status === "executed" ? "ok" : (entry.status === "error" ? "bad" : "warn");
+    badges.appendChild(makeMailChip(entry.status_label || entry.status || "Recorded", `mail-badge ${cls}`));
+    top.appendChild(head);
+    top.appendChild(badges);
+    row.appendChild(top);
+    const detail = document.createElement("div");
+    detail.className = "mail-line";
+    detail.textContent = `${entry.action_label || entry.action}${entry.reason ? ` — ${entry.reason}` : ""}`;
+    row.appendChild(detail);
+    list.appendChild(row);
+  }
+}
+
+function renderMailInboxItems(list, data, rawLines, items) {
+  const healthLines = (rawLines || []).filter((l) => /^watcher:/i.test(String((l && l.text) || "").trim()));
+  if (healthLines.length) {
+    const healthRow = document.createElement("div");
+    healthRow.className = "mail-row";
+    for (const h of healthLines) {
+      const el = document.createElement("div");
+      el.className = `mail-line ${h.style || "body"}`;
+      el.textContent = h.text || "";
+      healthRow.appendChild(el);
+    }
+    list.appendChild(healthRow);
+  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "mail-row";
+    const top = document.createElement("div");
+    top.className = "mail-head-row";
+    const head = document.createElement("div");
+    head.className = "mail-head";
+    const box = item.mailbox ? `  [${item.mailbox}]` : "";
+    head.textContent = `${item.when || ""}  ${item.sender || "?"} — ${item.subject || "(no subject)"}${box}`;
+    const badges = document.createElement("div");
+    badges.className = "mail-badges";
+    if (item.disposition) {
+      const cls = item.disposition === "surface"
+        ? "ok"
+        : (item.disposition === "hold" ? "warn" : (item.disposition === "expire_after_grace" ? "bad" : ""));
+      badges.appendChild(makeMailChip(
+        (item.disposition_label || item.disposition).toUpperCase(),
+        "mail-badge" + (cls ? " " + cls : ""),
+      ));
+    }
+    if (item.open_item) badges.appendChild(makeMailChip("OPEN ITEM", "mail-badge info"));
+    if (item.cautioned) badges.appendChild(makeMailChip("CAUTION", "mail-badge warn"));
+    if (item.correction === "needed_action") badges.appendChild(makeMailChip("NOT JUNK", "mail-badge ok"));
+    if (item.correction === "junk") badges.appendChild(makeMailChip("MARKED JUNK", "mail-badge bad"));
+    top.appendChild(head);
+    top.appendChild(badges);
+    row.appendChild(top);
+
+    if (item.kind || item.meaning) {
+      const summaryLine = document.createElement("div");
+      summaryLine.className = "mail-line";
+      summaryLine.textContent = `Summary: ${item.kind || ""}${item.meaning ? ` — ${item.meaning}` : ""}`;
+      row.appendChild(summaryLine);
+    } else if (item.ending) {
+      const endingLine = document.createElement("div");
+      endingLine.className = "mail-line";
+      endingLine.textContent = `Status: ${item.ending}${item.why ? ` — ${item.why}` : ""}`;
+      row.appendChild(endingLine);
+    }
+    if (item.wanted || item.disposition_label) {
+      const planLine = document.createElement("div");
+      planLine.className = "mail-line";
+      let planTxt = `Plan: ${item.disposition_label || "pending"}`;
+      if (item.wanted) planTxt += `; needs of you: ${item.wanted}`;
+      if (item.deadline) planTxt += ` by ${item.deadline}`;
+      planLine.textContent = planTxt;
+      row.appendChild(planLine);
+    }
+    if (Array.isArray(item.checks) && item.checks.length) {
+      const checksLine = document.createElement("div");
+      checksLine.className = "mail-line gate";
+      checksLine.textContent = `Checks: ${item.checks.join(" · ")}`;
+      row.appendChild(checksLine);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "mail-actions";
+    if (item.can_done) {
+      actions.appendChild(makeMailButton("Mark Done", "primary", () =>
+        postMailAction("mail/items/act", { action: "resolve", ref: item.item_ref || item.digest }, "Marked done."),
+      ));
+    }
+    if (item.can_mark_needed) {
+      actions.appendChild(makeMailButton("Not Junk", "", () =>
+        postMailAction(
+          "mail/prefs/act",
+          { kind: "correction", digest: item.digest, label: "needed_action" },
+          "Saved correction: needs your action.",
+        ),
+      ));
+    }
+    if (item.can_mark_junk) {
+      actions.appendChild(makeMailButton("Junk", "danger", () =>
+        postMailAction(
+          "mail/prefs/act",
+          { kind: "correction", digest: item.digest, label: "junk" },
+          "Marked as junk.",
+        ),
+      ));
+    }
+    if (item.can_hide_sender) {
+      actions.appendChild(makeMailButton("Hide Sender", "", async () => {
+        const preview = await postMailAction(
+          "mail/prefs/act",
+          { kind: "hide", sender: item.raw_sender, confirm: false },
+          "",
+        );
+        if (preview && preview.confirm_required) {
+          mailHidePreview = {
+            digest: item.digest,
+            sender: item.raw_sender,
+            preview: preview.preview || preview.sentence || `Hide ${item.raw_sender}`,
+          };
+          renderMailSheet({ ...data, lines: rawLines, items });
+        }
+      }));
+    }
+    if (actions.childElementCount) row.appendChild(actions);
+
+    if (mailHidePreview && mailHidePreview.digest === item.digest && mailHidePreview.sender === item.raw_sender) {
+      const box = document.createElement("div");
+      box.className = "mail-confirm";
+      const previewTxt = document.createElement("div");
+      previewTxt.className = "mail-line";
+      previewTxt.textContent = mailHidePreview.preview;
+      const confirmActs = document.createElement("div");
+      confirmActs.className = "mail-actions";
+      confirmActs.appendChild(makeMailButton("Confirm Hide", "primary", () =>
+        postMailAction(
+          "mail/prefs/act",
+          { kind: "hide", sender: item.raw_sender, confirm: true },
+          `Now hiding future emails from ${item.raw_sender}.`,
+        ),
+      ));
+      confirmActs.appendChild(makeMailButton("Cancel", "", () => {
+        mailHidePreview = null;
+        renderMailSheet({ ...data, lines: rawLines, items });
+      }));
+      box.appendChild(previewTxt);
+      box.appendChild(confirmActs);
+      row.appendChild(box);
+    }
+    list.appendChild(row);
   }
 }
 
@@ -20188,7 +20497,8 @@ function renderMailSheet(data) {
   const live = Boolean(data && data.actuation_enabled);
   const autoclose = Boolean(data && data.stale_autoclose);
   const summary = $("mail-summary");
-  summary.textContent = "";
+  if (summary.replaceChildren) summary.replaceChildren();
+  else summary.textContent = "";
   summary.appendChild(makeMailChip(
     live ? "LIVE actuation enabled" : "Shadow mode (dry-run)",
     live ? "status-chip live" : "status-chip shadow",
@@ -20198,8 +20508,19 @@ function renderMailSheet(data) {
     "status-chip",
   ));
   const list = $("mail-list");
-  list.textContent = "";
+  if (list.replaceChildren) list.replaceChildren();
+  else list.textContent = "";
+  appendMailNotice(list);
   const rawLines = (data && data.lines) || [];
+  const mode = (data && data.mode) || mailMode;
+  if (mode === "actions" && data && data.items && !Array.isArray(data.items) && Array.isArray(data.items.pending)) {
+    renderMailActionsItems(list, data.items, live);
+    return;
+  }
+  if (mode === "inbox" && data && Array.isArray(data.items) && data.items.length) {
+    renderMailInboxItems(list, data, rawLines, data.items);
+    return;
+  }
   const lines = rawLines.filter((item) => !/^inbox actuation:/i.test(String((item && item.text) || "").trim()));
   if (!lines.length) {
     const empty = document.createElement("div");
@@ -20257,6 +20578,8 @@ if ($("mail-filters")) {
     const pill = e.target.closest(".mem-pill");
     if (!pill || !pill.dataset.mode) return;
     mailMode = pill.dataset.mode;
+    mailNotice = null;
+    mailHidePreview = null;
     if (mailMode !== "search") $("mail-search").value = "";
     syncMailPills(mailMode);
     loadMailSheet();

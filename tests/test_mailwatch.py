@@ -202,3 +202,73 @@ class TestCounters:
         store.write({"mail": "d" * 64, "model": "b", "ending": "ok"})
         assert set(json.loads(next(mailverdicts.store_dir(tmp_path).glob("*/*.json"))
                               .read_text())["by_model"]) == {"a", "b"}
+
+    def test_skipped_lease_preserves_health_and_flush_can_skip_vocab_drain(self, tmp_path):
+        import datetime
+
+        from aish import maildb, mailindex
+
+        failed = mailwatch.Pass(
+            listing_ok=False,
+            sources={"gmail": mailwatch.SourcePass(listing_ok=False, failure="timeout")},
+        )
+        mailwatch.record_health(tmp_path, failed, T0)
+
+        db = maildb.MailDB(tmp_path)
+        assert db.acquire_lease("mailwatch", "other-worker", ttl_s=600.0, now=T0 + 5)
+        try:
+            skipped = mailwatch.run_once(
+                mailbox=builder_mailbox(),
+                state_dir=tmp_path,
+                owner_addresses=frozenset({OWNER}),
+                model_spec="fake",
+                charter=mailwatch.load_reader(),
+                now=lambda: T0 + 10,
+                use_lease=True,
+            )
+        finally:
+            db.release_lease("mailwatch", "other-worker")
+        assert skipped.skipped_lease is True
+
+        state = mailwatch.record_health(tmp_path, skipped, T0 + 10)
+        assert state["failed_listings"] == 1
+        assert state["sources"]["gmail"]["last_failure"] == "timeout"
+
+        vocab.reset()
+        vocab.note("mailreader.WANTED", matched=True)
+        day = datetime.datetime.fromtimestamp(T0 + 10).strftime("%Y%m%d")
+        mailwatch.flush_counters(tmp_path, skipped, T0 + 10)
+        assert not (mailindex.mail_dir(tmp_path) / f"runs-{day}.jsonl").exists()
+        # Non-skipped run with drain_vocab=False keeps vocab tallies for an active Agent.
+        ok_pass = mailwatch.Pass(listing_ok=True)
+        mailwatch.flush_counters(tmp_path, ok_pass, T0 + 20, drain_vocab=False)
+        still = vocab.drain()
+        assert still["mailreader.WANTED"]["asked"] == 1
+
+    def test_gmail_account_is_recorded_and_resolved_in_order(self, tmp_path, monkeypatch):
+        from aish import mailactor
+
+        accounts = tmp_path / "gws"
+        (accounts / "first@example.org").mkdir(parents=True)
+        (accounts / "second@example.org").mkdir(parents=True)
+        monkeypatch.setenv("GWS_ACCOUNTS_ROOT", str(accounts))
+        monkeypatch.setenv("AISH_CONFIG_HOME", str(tmp_path / "cfg"))
+        monkeypatch.delenv("AISH_MAIL_ACCOUNT", raising=False)
+
+        # Two dirs with no env, config, or health → refuses to guess.
+        assert mailactor.resolve_gmail_account(tmp_path) == ""
+
+        env, _why = mailwatch.account_env("second@example.org")
+        assert env is not None
+        box = mailwatch.GwsMailbox(env)
+        assert box.account == "second@example.org"
+        sp = mailwatch.SourcePass(account=box.account)
+        mailwatch.record_health(tmp_path, mailwatch.Pass(sources={"gmail": sp}), T0)
+        assert mailactor.resolve_gmail_account(tmp_path) == "second@example.org"
+
+        (tmp_path / "cfg").mkdir(parents=True)
+        (tmp_path / "cfg" / "config.toml").write_text('[mail]\naccount = "cfg@example.org"\n')
+        assert mailactor.resolve_gmail_account(tmp_path) == "cfg@example.org"
+
+        monkeypatch.setenv("AISH_MAIL_ACCOUNT", "env@example.org")
+        assert mailactor.resolve_gmail_account(tmp_path) == "env@example.org"
