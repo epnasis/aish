@@ -364,14 +364,21 @@ _PLUGIN_FALLBACK_BIN_DIRS = (
 )
 
 
-def _augmented_plugin_path(path_env: str | None = None) -> str:
+def _augmented_plugin_path(
+    path_env: str | None = None,
+    allowed_venvs: Iterable[str] = (),
+) -> str:
     """Ensure `~/.local/bin` and `/opt/homebrew/bin` sit ahead of `/usr/bin`.
 
     Entries already before `/usr/bin` keep priority; fallback dirs are inserted
     immediately before `/usr/bin` (and moved if they sat after it) so Apple's
-    `/usr/bin/python3` xcrun stub never shadows the owner's Python.
+    `/usr/bin/python3` xcrun stub never shadows the owner's Python. Foreign
+    virtualenv `bin/` entries (e.g. aish's own `.venv/bin` injected by `uv run`)
+    are stripped unless explicitly declared via `allowed_venvs`, because
+    Seatbelt denies reading an undeclared `pyvenv.cfg`.
     """
     base = os.environ.get("PATH", "") if path_env is None else path_env
+    base = _strip_foreign_venvs(base, allowed_venvs)
     existing = [p for p in base.split(os.pathsep) if p]
     fallbacks = [
         os.path.expanduser(raw)
@@ -444,7 +451,9 @@ def resolve_plugin_runtime(
     """
     from . import skill_env
 
-    search_path = _augmented_plugin_path(path_env)
+    search_path = _augmented_plugin_path(
+        path_env, allowed_venvs=(venv_dir,) if venv_dir else ()
+    )
     extra_exec: list[str] = []
     extra_read: list[str] = []
     extra_map: list[str] = []
@@ -1394,7 +1403,8 @@ class PluginConfinement(Confinement):
         env = clean_env(self.plugin_paths.scratch)
         os.makedirs(env["TMPDIR"], exist_ok=True)
         os.makedirs(env["XDG_CACHE_HOME"], exist_ok=True)
-        path_val = _augmented_plugin_path(env.get("PATH"))
+        allowed = (self.plugin_paths.venv_dir,) if self.plugin_paths.venv_dir else ()
+        path_val = _augmented_plugin_path(env.get("PATH"), allowed_venvs=allowed)
         if self.plugin_paths.extra_bin_dirs:
             path_val = os.pathsep.join([*self.plugin_paths.extra_bin_dirs, path_val])
         env["PATH"] = path_val

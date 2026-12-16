@@ -1577,3 +1577,47 @@ class TestTheRealPluginProfile:
         for label in ("SESSION", "KNOWLEDGE", "AUTO", "TOOLDIR", "DOTENV"):
             assert f"{label}:BLOCKED" in out, out
         assert "pwn" not in sessions.read_text()
+
+    @macos_sandbox
+    def test_plugin_runtime_strips_foreign_venv_from_ambient_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`uv run` puts aish's own `.venv/bin` first on PATH; plugins must skip it."""
+        box = sandbox.SeatbeltSandbox()
+        foreign_venv = tmp_path / "host_venv"
+        foreign_bin = foreign_venv / "bin"
+        foreign_bin.mkdir(parents=True)
+        (foreign_venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+        (foreign_bin / "python3").symlink_to(os.path.realpath(sys.executable))
+        monkeypatch.setenv("PATH", f"{foreign_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        work = tmp_path / "work"
+        work.mkdir()
+        tool_dir = tmp_path / "tool"
+        tool_dir.mkdir()
+        run_py = tool_dir / "run.py"
+        run_py.write_text("#!/usr/bin/env python3\nimport sys\nprint('PY:' + sys.prefix)\n")
+        run_py.chmod(0o755)
+
+        prep = box.prepare_plugin(
+            tool_dir=str(tool_dir),
+            scratch=str(scratch),
+            cwd=str(work),
+            exec_literals=[str(run_py)],
+        )
+        assert isinstance(prep, sandbox.PluginConfinement), prep
+        argv, env = prep.launch_argv([str(run_py)])
+        assert str(foreign_bin) not in env["PATH"].split(os.pathsep)
+        proc = subprocess.run(
+            argv,
+            env=env,
+            cwd=str(work),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "PY:" in proc.stdout
+        assert str(foreign_venv) not in proc.stdout
