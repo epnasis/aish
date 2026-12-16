@@ -1085,7 +1085,8 @@ def _prepare_plugin_launch(
         env = sandbox.clean_env(scratch_path)
         os.makedirs(env["TMPDIR"], exist_ok=True)
         os.makedirs(env["XDG_CACHE_HOME"], exist_ok=True)
-        path_val = sandbox._augmented_plugin_path(env.get("PATH"))
+        allowed = (tool.venv,) if tool.venv else ()
+        path_val = sandbox._augmented_plugin_path(env.get("PATH"), allowed_venvs=allowed)
         if tool.venv:
             venv_bin = Path(tool.venv) / "bin"
             if venv_bin.is_dir():
