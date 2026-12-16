@@ -1801,6 +1801,20 @@ class TestSandboxBlockedAndScheduledChecks:
         assert verdict.passed is False
         assert "bank_transactions" in verdict.evidence
 
+        # Degraded ok tool whose output still reports a hard file-write-/process-exec block -> False
+        degraded_log = write_log(tmp_path / "degraded.jsonl", [
+            TASK, call(1, "bank_transactions", {"limit": 1}),
+            result(1, "bank_transactions", status="ok"),
+            output(
+                "[aish: sandbox blocked: python3.10 file-write-create /tmp/x.pem]",
+                tool="bank_transactions",
+            ),
+            answer("cached"), END,
+        ])
+        verdict = replay_checks.no_sandbox_blocked_tools(replay_checks.load_run(degraded_log))
+        assert verdict.passed is False
+        assert "bank_transactions" in verdict.evidence
+
     def test_drive_triggered_executes_schedule_origin_over_trigger(self, tmp_path, monkeypatch):
         from starlette.testclient import TestClient
 

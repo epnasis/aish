@@ -11,6 +11,7 @@
 #   scripts/ship.sh              # test, install, restart, health-check
 #   scripts/ship.sh --no-test    # skip the suite (you just ran it)
 #   scripts/ship.sh --dirty      # ship uncommitted work ON PURPOSE
+#   scripts/ship.sh --untagged   # ship untagged main ON PURPOSE (overrides Rule A)
 #   scripts/ship.sh --check      # run the preflight only, change nothing
 set -euo pipefail
 
@@ -21,13 +22,15 @@ MAIN_BRANCH="main"
 
 run_tests=1
 allow_dirty=0
+allow_untagged=0
 check_only=0
 for arg in "$@"; do
     case "$arg" in
         --no-test) run_tests=0 ;;
         --dirty) allow_dirty=1 ;;
+        --untagged) allow_untagged=1 ;;
         --check) check_only=1 ;;
-        -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -83,6 +86,22 @@ else
     echo "→ shipping ${head_sha} ${head_subject}"
 fi
 [ -n "$dirty" ] && echo "  ⚠ plus uncommitted changes (--dirty)"
+
+if [ "$branch" = "$MAIN_BRANCH" ] && [ -n "$pkg_ver" ]; then
+    exact_tag="$(git describe --tags --exact-match HEAD 2>/dev/null || true)"
+    expected_tag="v${pkg_ver}"
+    if [ "$exact_tag" != "$expected_tag" ]; then
+        if [ "$allow_untagged" -eq 1 ] || [ "$allow_dirty" -eq 1 ]; then
+            echo "  ⚠ HEAD (${head_sha}) is not tagged ${expected_tag} (Rule A overridden)"
+        else
+            echo "✗ refusing to ship untagged ${MAIN_BRANCH} under Rule A: HEAD (${head_sha}) is not tagged ${expected_tag}." >&2
+            echo "  Bump and tag first: make release TARGET=patch (or minor / major)" >&2
+            echo "  Then run: make ship && git push origin ${MAIN_BRANCH} v<next>" >&2
+            echo "  (Pass --untagged to ship an untagged build on purpose.)" >&2
+            exit 1
+        fi
+    fi
+fi
 
 # A word list aish LEANED ON and that never once matched — reported here and
 # nowhere else that gets walked. `browse._FORWARD` sat at 7 asked / 0 matched
@@ -164,7 +183,7 @@ PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
 # × 0.5 s. The plist sets no ExitTimeOut, so launchd's default applies; how long
 # aish-web actually takes to exit was not measured — 60 s is a generous bound.
 UNLOAD_TIMEOUT_POLLS=120
-HEALTH_SECONDS=10
+HEALTH_SECONDS=25
 
 if [ ! -f "$PLIST" ]; then
     echo "✗ ${PLIST} not found — run scripts/install-web-service.sh once" >&2

@@ -139,6 +139,41 @@ class TestShipGuard:
         assert result.returncode == 2
         assert "unknown option" in result.stderr
 
+    def test_untagged_main_refuses_under_rule_a(self, repo):
+        (repo / "pyproject.toml").write_text('[project]\nname="x"\nversion = "0.2.1"\n')
+        _git(repo, "add", "pyproject.toml")
+        _git(repo, "commit", "-q", "-m", "set version")
+        result = check(repo)
+        assert result.returncode == 1
+        assert "Rule A" in result.stderr
+        assert "make release TARGET=patch" in result.stderr
+
+    def test_tagged_main_passes_rule_a(self, repo):
+        (repo / "pyproject.toml").write_text('[project]\nname="x"\nversion = "0.2.1"\n')
+        _git(repo, "add", "pyproject.toml")
+        _git(repo, "commit", "-q", "-m", "release: v0.2.1")
+        _git(repo, "tag", "-a", "v0.2.1", "-m", "v0.2.1")
+        result = check(repo)
+        assert result.returncode == 0, result.stderr
+        assert "preflight passed" in result.stdout
+
+    def test_untagged_flag_overrides_rule_a(self, repo):
+        (repo / "pyproject.toml").write_text('[project]\nname="x"\nversion = "0.2.1"\n')
+        _git(repo, "add", "pyproject.toml")
+        _git(repo, "commit", "-q", "-m", "set version")
+        result = check(repo, "--untagged")
+        assert result.returncode == 0, result.stderr
+        assert "Rule A overridden" in result.stdout
+
+    def test_untagged_feature_branch_warns_without_rule_a_refusal(self, repo):
+        (repo / "pyproject.toml").write_text('[project]\nname="x"\nversion = "0.2.1"\n')
+        _git(repo, "add", "pyproject.toml")
+        _git(repo, "commit", "-q", "-m", "set version")
+        _git(repo, "checkout", "-q", "-b", "feature")
+        result = check(repo)
+        assert result.returncode == 0, result.stderr
+        assert "not 'main'" in result.stdout
+
 
 # ------------------------------------------------------- install and restart
 #
